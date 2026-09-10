@@ -121,8 +121,17 @@ def bash_targets(cmd: str, cwd: str) -> list[tuple[str, str, str]]:
             cur.append(t)
     if cur:
         segs.append(cur)
-    out = []
+    out, local = [], {}
     for tok in segs:
+        # VAR=value words set shell variables for the rest of the command (and `VAR=x cmd` for that command):
+        # remember them so $VAR in a later path resolves. On 2026-09-10 `SP=/tmp/.../scratchpad cat > $SP/x.sh`
+        # left $SP literal, and a scratchpad write was taken for an edit inside the platform checkout.
+        while tok and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok[0]):
+            k, v = tok[0].split("=", 1)
+            local[k] = v
+            tok = tok[1:]
+        if local:
+            tok = [re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: local.get(m.group(1), m.group(0)), t) for t in tok]
         # redirections first, from tokens only: "> f", ">> f", "&> f", "2 > f"; ">&" and "2>&1" are fd copies
         words = []
         i = 0
@@ -182,7 +191,9 @@ def bash_targets(cmd: str, cwd: str) -> list[tuple[str, str, str]]:
                 out.append((resolve(a, cwd), "edit", cmd0))
         if cmd0 == "tee":
             out += [(resolve(t, cwd), "edit", "tee") for t in words[1:] if not t.startswith("-")]
-    return out
+    # A path that still holds $VAR or `...` cannot be placed: skip it rather than guess, since a guess lands on
+    # whatever repo the terminal is in and blocks or leases the wrong checkout.
+    return [t for t in out if "$" not in t[0] and "`" not in t[0]]
 
 
 def main() -> int:
