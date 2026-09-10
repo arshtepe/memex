@@ -637,6 +637,29 @@
    "must_not": [],
    "context": "working in: platform, branch artem/pla-11922-etsy-email-identity\nrecent asks: but use same task as for prev PR | [Request interrupted by user] | wait do we need to update our ouath app on etsy side to get new scope?\nlast reply ended: ...-prefix fallback for shopless accounts, plus the two carried-over fixes and the JSDoc I'd deleted restored. I stopped before `generate:openapi` and the commit when you interrupted. Want me to finish the PR so you can deploy to dev and settle the scope question with one reconnect?",
    "_note": "live miss 2026-09-10 13:37Z, session 7b489935: selector answered NONE. 'finish' = commit + PR in platform, 'test it on dev' = verify a dev deploy as Artem (94223be9); d79a1666 is the platform ticket/PR/dev-deploy reference."
+  },
+  {
+   "id": "REAL-deploy-dev-again",
+   "task": "as you made a lof of changes once you get 5/5 deploy to dev again",
+   "must": [
+    "d79a1666"
+   ],
+   "allow": [
+    "94223be9",
+    "3a9565e7",
+    "68662f01",
+    "813c50da",
+    "91f09a7f",
+    "4b899107",
+    "d103a1d2",
+    "510df6c3",
+    "c0f93126"
+   ],
+   "must_not": [
+    "0e86a609"
+   ],
+   "context": "working in: platform, branch artem/pla-11922-etsy-email-identity\nrecent asks: why did you stop it is still not 5/5 | The PR is not yet safe to merge because the outstanding stale-shop issue remains reachable when Etsy confirms there is no shop but the profile lookup also fails or returns no displ\nlast reply ended: ...Confirmed \u2014 the guard returns before `hasNoShop` is even computed, so the fact that the shop is gone gets discarded, the callback falls through to `existing?.metadata`, and the dead shop survives. Greptile is correct; fixing.",
+   "_note": "live 2026-09-10 14:21Z, session 7b489935 (integration service, PLA-11922): selector picked 0e86a609 (llm evals) and not d79a1666 (platform dev deploy). Same weak spot as REAL-finish-test-dev."
   }
  ]
 }
