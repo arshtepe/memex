@@ -53,116 +53,43 @@ def seen_path(session_id: str) -> str:
 
 
 def drop_seen(block: str, path: str) -> str:
-    """Remove records this session has already been shown; returns '' if nothing new is left."""
+    """Remove records this session has already been shown; returns '' if nothing new is left.
+
+    Works section by section (each starts with "## "). It used to split the whole block on items, so a section
+    heading travelled with the item before it: deduping that item deleted the next heading too, and on
+    2026-09-10 six unrelated memories appeared under "From memory, before you act". A section that never had
+    items (guidance text) is kept; one whose items were all seen is dropped whole."""
     try:
         already = set(open(path).read().split()) if os.path.exists(path) else set()
     except OSError:
         already = set()
-    chunks = re.split(r"\n(?=- \[)", block)
-    head, kept, ids = chunks[0], [], []
-    for c in chunks[1:]:
-        m = re.match(r"- \[([0-9a-f-]{8,})\]", c)
-        mid = m.group(1) if m else None
-        if mid and mid in already:
+    sections = re.split(r"\n(?=## )", block.strip())
+    kept_sections, new_ids = [], []
+    for sec in sections:
+        parts = re.split(r"\n(?=- \[)", sec)
+        head, items = parts[0], parts[1:]
+        if not items:
+            kept_sections.append(sec)
             continue
-        if mid:
-            ids.append(mid)
-        kept.append(c)
-    if not kept:
-        return ""
+        fresh = []
+        for it in items:
+            m = re.match(r"- \[([0-9a-f-]{8,})\]", it)
+            mid = m.group(1) if m else None
+            if mid and mid in already:
+                continue
+            if mid:
+                new_ids.append(mid)
+            fresh.append(it)
+        if fresh:
+            kept_sections.append(head + "\n" + "\n".join(fresh))
+    if not new_ids:
+        return ""                      # guidance alone is not worth interrupting for
     try:
         with open(path, "a") as fh:
-            fh.write("\n".join(ids) + "\n")
+            fh.write("\n".join(new_ids) + "\n")
     except OSError:
         pass
-    return head + "\n" + "\n".join(kept)
-
-
-WHERE: dict = {}      # filled by session_context(): the folder and branch the session is really working in
-
-
-def session_context(cwd: str, transcript: str, current: str) -> str:
-    """What a short prompt refers to. "push it" alone matches any push-shaped memory; "push it" from the
-    platform repo on artem/pla-11912, right after "fix the lint error in the llm service", matches one.
-
-    Repo and branch are read live (never from memory). The transcript is read from its tail only: these files
-    reach several MB and this runs before every prompt."""
-    import collections
-    import subprocess
-
-    def git(d: str, *args: str) -> str:
-        try:
-            return subprocess.run(["git", "-C", d, *args], capture_output=True, text=True, timeout=1).stdout.strip()
-        except Exception:
-            return ""
-
-    parts = []
-    asks, reply, touched = [], "", collections.Counter()
-    try:
-        with open(transcript, "rb") as fh:
-            fh.seek(0, 2)
-            fh.seek(max(0, fh.tell() - 400_000))
-            tail = fh.read().decode("utf-8", "ignore").splitlines()[1:]
-        for ln in tail:
-            try:
-                d = json.loads(ln)
-            except Exception:
-                continue
-            m = d.get("message")
-            if not isinstance(m, dict):
-                continue
-            c = m.get("content")
-            if isinstance(c, list):
-                # Where the work actually is: the files this session reads and edits. The terminal directory
-                # is weak evidence; on 2026-09-10 a session opened in mobile-app spent its day in platform.
-                for b in c:
-                    if isinstance(b, dict) and b.get("type") == "tool_use":
-                        inp = b.get("input") or {}
-                        for k in ("file_path", "path", "notebook_path"):
-                            v = inp.get(k)
-                            if isinstance(v, str) and (v.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", v)):
-                                touched[os.path.dirname(v)] += 1
-                        cmd = inp.get("command")
-                        if isinstance(cmd, str):
-                            for mm in re.finditer(r"(?:^|\s|;|&&)cd\s+(\"?)((?:/|[A-Za-z]:[\\/])[^\s\";&]+)\1", cmd):
-                                touched[mm.group(2)] += 1
-            t = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c
-                                                       if isinstance(b, dict) and b.get("type") == "text")
-            t = " ".join((t or "").split())
-            if not t:
-                continue
-            if d.get("type") == "user" and not MACHINE.match(t) and "From memory, before you act" not in t \
-                    and not t.startswith("Stop hook") and t != " ".join(current.split()):
-                asks.append(t[:180])
-            elif d.get("type") == "assistant":
-                reply = t
-    except Exception:
-        pass
-    term = git(cwd, "rev-parse", "--show-toplevel")
-    work = ""
-    for d, _ in touched.most_common(4):
-        top = git(d, "rev-parse", "--show-toplevel") if os.path.isdir(d) else ""
-        if top:
-            work = top
-            break
-    WHERE.update({"root": work or term or "", "cwd": cwd})
-    if WHERE["root"]:
-        WHERE["branch"] = git(WHERE["root"], "rev-parse", "--abbrev-ref", "HEAD")
-    if work and work != term:
-        br = git(work, "rev-parse", "--abbrev-ref", "HEAD")
-        parts.append(f"working in (from files this session touched): {os.path.basename(work)}"
-                     + (f", branch {br}" if br else ""))
-        parts.append(f"terminal opened in: {os.path.basename(term or cwd)} (not the project being worked on)")
-    else:
-        root = work or term
-        br = git(root, "rev-parse", "--abbrev-ref", "HEAD") if root else ""
-        label = "working in" if work else "terminal opened in (no files touched yet)"
-        parts.append(f"{label}: {os.path.basename(root or cwd)}" + (f", branch {br}" if br else ""))
-    if asks:
-        parts.append("recent asks: " + " | ".join(asks[-3:]))
-    if reply:
-        parts.append("last reply ended: ..." + reply[-280:])
-    return "\n".join(parts)
+    return "\n\n".join(kept_sections)
 
 
 def post(path: str, body: dict, timeout: float = 5.0) -> str:

@@ -915,17 +915,13 @@ async def _prompt(request: Request) -> Response:
     if sess:
         presence.update(sess, ask=text, root=pr.get("root"), branch=pr.get("branch"), cwd=pr.get("cwd"))
     if extra:
-        rows = []
-        for s in extra:
-            rows += [l for l in all_lessons([s], "active") if l["scope"] == s and l["kind"] != "note"]
-        rows.sort(key=lambda l: -l["confidence"])
-        if rows:
-            tgt = primary_scope(extra)
-            out.append(f"## Your prompt names {', '.join(extra)}, but this session started in "
-                       f"{primary_scope(scopes)}\n\nWork scope follows the project, not the directory. While "
-                       f"on this task recall with `scope=\"{','.join(extra + scopes)}\"`, and record anything "
-                       f"you learn with `scope=\"{tgt}\"` so a future session in that repo actually sees it.\n\n"
-                       + "\n\n".join(fmt(l, brief=True) for l in rows[:6]))
+        # Only the recording guidance. This used to append the top six memories of the named scope with no relevance
+        # check at all: on 2026-09-10 a question about lock policy that said "platform" got 6,970 characters of GCP
+        # logging and eval rules. The selector already searches every scope, so relevance comes from it alone.
+        tgt = primary_scope(extra)
+        out.append(f"## Your prompt names {', '.join(extra)}, but this session started in {primary_scope(scopes)}\n\n"
+                   f"Work scope follows the project, not the directory: record anything you learn about it with "
+                   f"`scope=\"{tgt}\"` so a future session in that repo actually sees it.")
     return PlainTextResponse("\n\n".join(out) + ("\n" if out else ""))
 
 
