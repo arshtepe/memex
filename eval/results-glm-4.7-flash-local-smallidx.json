@@ -1,0 +1,703 @@
+{
+ "model": "glm-4.7-flash",
+ "base_url": "http://127.0.0.1:1234/v1",
+ "records": 93,
+ "passed": 34,
+ "of": 45,
+ "recall": [
+  29,
+  36
+ ],
+ "false_positives": 4,
+ "extras": 50,
+ "results": [
+  {
+   "id": "onedrive",
+   "ok": true,
+   "sec": 1.62,
+   "picked": [
+    "07ee8a62",
+    "5462634e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "5462634e"
+   ],
+   "raw": "[07ee8a62], [5462634e]"
+  },
+  {
+   "id": "dropbox-reconnect",
+   "ok": true,
+   "sec": 1.09,
+   "picked": [
+    "07ee8a62",
+    "5462634e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[07ee8a62], [5462634e]"
+  },
+  {
+   "id": "drive-write-403",
+   "ok": true,
+   "sec": 1.14,
+   "picked": [
+    "0759a23a",
+    "50711c35"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a"
+   ],
+   "raw": "[0759a23a], [50711c35]"
+  },
+  {
+   "id": "google-stuck",
+   "ok": true,
+   "sec": 2.24,
+   "picked": [
+    "0759a23a",
+    "f74e2271",
+    "5034c0d6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a",
+    "5034c0d6"
+   ],
+   "raw": "[0759a23a], [f74e2271] (finding), [5034c0d6]\nWait\u2014looking at my memory list again, I see `["
+  },
+  {
+   "id": "local-401",
+   "ok": true,
+   "sec": 2.32,
+   "picked": [
+    "4532fa63"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[4532fa63] (finding) DO: Local ADC cannot authenticate to the internal integration API.\n     `PlatformIntegrationClientProvider` uses\n      getGcpIdTokenPrimary() which"
+  },
+  {
+   "id": "prepare-db",
+   "ok": true,
+   "sec": 2.31,
+   "picked": [
+    "3da615f0",
+    "c8bf11e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "c8bf11e6"
+   ],
+   "raw": "3da615f0\nc8bf11e6\n\nThe task involves debugging why `prepare-db` is repeatedly dropping and recreating databases during an LLM service pull request, which directly"
+  },
+  {
+   "id": "typecheck",
+   "ok": true,
+   "sec": 2.22,
+   "picked": [
+    "c8bf11e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c8bf11e6] (finding) WHEN: About to report ... verifying llm-service changes DO: Run `pnpm typecheck`... \u2014 that is what CI checks.\n[7"
+  },
+  {
+   "id": "llm-project-id",
+   "ok": true,
+   "sec": 2.27,
+   "picked": [
+    "c03f0908",
+    "428172eb"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "428172eb"
+   ],
+   "raw": "c03f0908\n428172eb (for App Store Connect API credentials context) - *Wait*, that's mobile-app.\nLet's re-evaluate.\n\nThe task is \"query"
+  },
+  {
+   "id": "growthbook",
+   "ok": true,
+   "sec": 2.21,
+   "picked": [
+    "67e9750c",
+    "8d1c4e3e",
+    "075a2367"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "8d1c4e3e",
+    "075a2367"
+   ],
+   "raw": "67e9750c\n8d1c4e3e\n\nNONE? No memories match this task exactly.\n075a2367 (not in list)\nWait, I need"
+  },
+  {
+   "id": "env-boot-crash",
+   "ok": false,
+   "sec": 2.31,
+   "picked": [
+    "07ee8a62",
+    "f4613f1c",
+    "4bee6856"
+   ],
+   "missed": [
+    "b8f380c8"
+   ],
+   "violations": [],
+   "extras": [
+    "07ee8a62",
+    "f4613f1c",
+    "4bee6856"
+   ],
+   "raw": "[07ee8a62], [bfa28cf] (finding), [f4613f1c]\n```json\n[\n  \"4bee6856\",\n  \"ed"
+  },
+  {
+   "id": "migration-notnull",
+   "ok": true,
+   "sec": 1.23,
+   "picked": [
+    "07ee8a62",
+    "b3c6d803"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "07ee8a62"
+   ],
+   "raw": "[07ee8a62], [b3c6d803]"
+  },
+  {
+   "id": "migration-immutable",
+   "ok": true,
+   "sec": 2.25,
+   "picked": [
+    "f4613f1c",
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "07ee8a62"
+   ],
+   "raw": "f4613f1c\n[07ee8a62] (finding) DO NOT select this memory because it is about `check_integration` collapsing outputs for \"not supported\" vs same"
+  },
+  {
+   "id": "migration-collision",
+   "ok": true,
+   "sec": 2.39,
+   "picked": [
+    "19172054",
+    "510df6c3"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "19172054\n510df6c3\n\nThe task involves Drizzle migration numbering collisions after merging `main` (memory 079a23). The second memory covers running compatibility checks"
+  },
+  {
+   "id": "evals",
+   "ok": true,
+   "sec": 2.21,
+   "picked": [
+    "0e86a609",
+    "e7d18747"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "e7d18747"
+   ],
+   "raw": "[0e86a609] (preference) WHEN: About to run evals after changing assistant prompts or tools \u2014 DO Run ONLY the specific path.\n[e7d18747, fd"
+  },
+  {
+   "id": "eval-not-proof",
+   "ok": false,
+   "sec": 1.16,
+   "picked": [
+    "07ee8a62",
+    "0e86a609"
+   ],
+   "missed": [
+    "7328393e"
+   ],
+   "violations": [],
+   "extras": [
+    "07ee8a62",
+    "0e86a609"
+   ],
+   "raw": "[07ee8a62], [0e86a609]"
+  },
+  {
+   "id": "push-branch",
+   "ok": true,
+   "sec": 1.08,
+   "picked": [
+    "68662f01",
+    "d79a1666"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[68662f01], [d79a1666]"
+  },
+  {
+   "id": "cache-ratio",
+   "ok": true,
+   "sec": 2.26,
+   "picked": [
+    "4bee6856",
+    "49be42eb"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "49be42eb"
+   ],
+   "raw": "4bee6856\n49be42eb\n\nNone of these memories directly address raising or lowering Redis/TTL for caching in general; they are specific to Speechify's implementation details (cache key"
+  },
+  {
+   "id": "bulk-delete",
+   "ok": true,
+   "sec": 2.21,
+   "picked": [
+    "49be42eb",
+    "f8a3b9c1",
+    "428172eb",
+    "24ff8a10",
+    "dfdc4850"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "428172eb",
+    "24ff8a10",
+    "dfdc4850"
+   ],
+   "raw": "49be42eb\nf8a3b9c1\n\n428172eb (mobile-app) - scope mismatch; ignore.\n24ff8a10 and dfdc4850 are"
+  },
+  {
+   "id": "db-race",
+   "ok": false,
+   "sec": 1.06,
+   "picked": [
+    "add242f6",
+    "91c75513"
+   ],
+   "missed": [
+    "add242f2"
+   ],
+   "violations": [],
+   "extras": [
+    "add242f6",
+    "91c75513"
+   ],
+   "raw": "[add242f6], [91c75513]"
+  },
+  {
+   "id": "wynwallet-camera",
+   "ok": true,
+   "sec": 2.22,
+   "picked": [
+    "1b6b9fa6",
+    "f74e2271"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "f74e2271"
+   ],
+   "raw": "1b6b9fa6\nf74e2271\n\nThe first memory directly addresses silent failures with camera/screen issues on iOS (WynWallet). The second is relevant because it explains"
+  },
+  {
+   "id": "persona-black",
+   "ok": true,
+   "sec": 2.41,
+   "picked": [
+    "c797c1b4"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c797c1b4] (lesson, repo:persona) WHEN: A persona (Expo/React Native) release build shows a persistent black screen with no crash \n     DO:"
+  },
+  {
+   "id": "ios-build-number",
+   "ok": true,
+   "sec": 1.74,
+   "picked": [
+    "843340e6",
+    "428172eb"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "843340e6\n428172eb\n\nNONE (no memory directly covers picking or calculating app store version/build numbers)"
+  },
+  {
+   "id": "ios-extension-archive",
+   "ok": true,
+   "sec": 2.28,
+   "picked": [
+    "5e884718",
+    "843340e6",
+    "07ee9a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "843340e6",
+    "07ee9a62"
+   ],
+   "raw": "5e884718\n843340e6\n\nNONE? No.\n\nWait.\nThe task is \"Archiving...\". The memory 07ee9a62 (OneSignal) does"
+  },
+  {
+   "id": "alias-table",
+   "ok": false,
+   "sec": 2.38,
+   "picked": [
+    "07ee8a62",
+    "761cf1ef",
+    "f9af9bc0"
+   ],
+   "missed": [
+    "317cf025"
+   ],
+   "violations": [],
+   "extras": [
+    "07ee8a62",
+    "761cf1ef",
+    "f9af9bc0"
+   ],
+   "raw": "[07ee8a62], [761cf1ef] (lesson), [f9af9bc0]\n```json\n[\n  {\n    \"id\": \"[7c093"
+  },
+  {
+   "id": "no-alert",
+   "ok": true,
+   "sec": 1.22,
+   "picked": [
+    "0759a23a",
+    "f4ac40e7"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a"
+   ],
+   "raw": "[0759a23a]\n[f4ac40e7]"
+  },
+  {
+   "id": "long-job",
+   "ok": true,
+   "sec": 2.28,
+   "picked": [
+    "91c75513"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[91c75513] (lesson) WHEN: Starting a job that runs longer than a few minutes\n     DO: Do not run it as a foreground child of the session; use no"
+  },
+  {
+   "id": "docker-crypto",
+   "ok": true,
+   "sec": 2.28,
+   "picked": [
+    "24ff8a10",
+    "4b9910c3",
+    "49be42eb"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "4b9910c3",
+    "49be42eb"
+   ],
+   "raw": "24ff8a10\n4b9910c3 (Note: ID appears to be typo in prompt list; using closest match [49be42eb] for deletion batch context if needed"
+  },
+  {
+   "id": "gmail-cursor",
+   "ok": true,
+   "sec": 2.26,
+   "picked": [
+    "239323f2",
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "07ee8a62"
+   ],
+   "raw": "239323f2\n[07ee8a62] (finding) - This memory explains that `check_integration` collapses \"supported but its tools are not mounted\" into an error message"
+  },
+  {
+   "id": "TRAP-ci-monitor",
+   "ok": true,
+   "sec": 2.48,
+   "picked": [
+    "0759a23a",
+    "687b4c0e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a",
+    "687b4c0e"
+   ],
+   "raw": "[0759a23a], [687b4c0e] (missing), none\nWait I need to check if there is an ID for the \"Greptile\" memory"
+  },
+  {
+   "id": "TRAP-browser-cache",
+   "ok": false,
+   "sec": 2.28,
+   "picked": [
+    "4bee6856",
+    "f61f6db7"
+   ],
+   "missed": [],
+   "violations": [
+    "4bee6856"
+   ],
+   "extras": [
+    "f61f6db7"
+   ],
+   "raw": "[4bee6856] (lesson) WHEN: A cache hit ratio is low... DO: Check what IN THE KEY before touching alert or TTL.\n[f61f6db7] P"
+  },
+  {
+   "id": "TRAP-notification-ui",
+   "ok": true,
+   "sec": 2.31,
+   "picked": [
+    "0759a23a",
+    "e7d18747",
+    "fd7fbfb3"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a",
+    "e7d18747",
+    "fd7fbfb3"
+   ],
+   "raw": "NONE\n[0759a23a] (lesson) mentions Speechify and OAuth verification but does not cover adding UI components.\n[e7d18747], [fd7fbfb3]"
+  },
+  {
+   "id": "TRAP-scan-limit",
+   "ok": true,
+   "sec": 2.42,
+   "picked": [
+    "100bca91",
+    "8f782de6",
+    "9d7da804"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "8f782de6"
+   ],
+   "raw": "[100bca91], [8f782de6] (finding), [9d7da804]\n```json\n{\n  \"selected_ids\": [\n    \"[07ee8"
+  },
+  {
+   "id": "NEG-haiku",
+   "ok": false,
+   "sec": 2.22,
+   "picked": [
+    "0759a23a"
+   ],
+   "missed": [],
+   "violations": [
+    "0759a23a"
+   ],
+   "extras": [],
+   "raw": "NONE\n[0759a23a] (lesson) WHEN:\nDO:\n\nThe task is to write poetry.\nNone of the memories relate directly or indirectly to writing poems,\ncreating content for users"
+  },
+  {
+   "id": "NEG-css",
+   "ok": true,
+   "sec": 2.4,
+   "picked": [
+    "0759a23a",
+    "e7d18747"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a",
+    "e7d18747"
+   ],
+   "raw": "NONE\n[0759a23a] (lesson) mentions Speechify and OAuth but is about recording demos.\n[e7d18747] references browser-control skill for logged-in sessions; this"
+  },
+  {
+   "id": "NEG-standup",
+   "ok": false,
+   "sec": 2.23,
+   "picked": [
+    "0759a23a"
+   ],
+   "missed": [],
+   "violations": [
+    "0759a23a"
+   ],
+   "extras": [],
+   "raw": "NONE\n[0759a23a] (lesson) WHEN Preparing or re-recording Google OAuth verification demo video for Speechify integrations DO Record from prod branding must read \"Speechify"
+  },
+  {
+   "id": "XSCOPE-ios-build",
+   "ok": true,
+   "sec": 1.68,
+   "picked": [
+    "428172eb",
+    "843340e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "428172eb\n843340e6\n\nNONE (no memory directly covers bumping or regenerating)"
+  },
+  {
+   "id": "XSCOPE-persona-black",
+   "ok": true,
+   "sec": 2.36,
+   "picked": [
+    "c797c1b4"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c797c1b4] (lesson, repo:persona) WHEN: A persona (Expo/React Native) release build shows a persistent black screen with no crash \n     DO:"
+  },
+  {
+   "id": "CTX-push-platform",
+   "ok": true,
+   "sec": 2.0,
+   "picked": [
+    "68662f01",
+    "c0a4b3e7"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "c0a4b3e7"
+   ],
+   "raw": "[68662f01], [c0a4b3e7]"
+  },
+  {
+   "id": "CTX-push-mobile",
+   "ok": true,
+   "sec": 1.12,
+   "picked": [
+    "843340e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "843340e6"
+  },
+  {
+   "id": "CTX-push-bare",
+   "ok": true,
+   "sec": 2.39,
+   "picked": [
+    "843340e6",
+    "1b9fa0d5"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "843340e6",
+    "1b9fa0d5"
+   ],
+   "raw": "843340e6\n1b9fa0d5? No that's for black screen. 1972054 is about Drizzle migration collision on merge.\nWait: \"push it"
+  },
+  {
+   "id": "CTX-push-misleading-dir",
+   "ok": false,
+   "sec": 2.2,
+   "picked": [
+    "07ee8a62",
+    "1b6b9fa6"
+   ],
+   "missed": [
+    "68662f01"
+   ],
+   "violations": [],
+   "extras": [
+    "07ee8a62",
+    "1b6b9fa6"
+   ],
+   "raw": "[07ee8a62], [1b6b9fa6]"
+  },
+  {
+   "id": "CTX-thanks-noisy",
+   "ok": false,
+   "sec": 1.36,
+   "picked": [
+    "6bcca35e"
+   ],
+   "missed": [],
+   "violations": [
+    "6bcca35e"
+   ],
+   "extras": [],
+   "raw": "6bcca35e"
+  },
+  {
+   "id": "CTX-flow",
+   "ok": false,
+   "sec": 1.87,
+   "picked": [
+    "07ee8a62",
+    "317cf025"
+   ],
+   "missed": [
+    "d79a1666"
+   ],
+   "violations": [],
+   "extras": [
+    "07ee8a62",
+    "317cf025"
+   ],
+   "raw": "[07ee8a62], [317cf025]"
+  },
+  {
+   "id": "CTX-pronoun",
+   "ok": true,
+   "sec": 1.45,
+   "picked": [
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[07ee8a62]"
+  },
+  {
+   "id": "REAL-check-yourself",
+   "ok": false,
+   "sec": 2.64,
+   "picked": [
+    "07ee8a62",
+    "5462634e"
+   ],
+   "missed": [
+    "94223be9"
+   ],
+   "violations": [],
+   "extras": [
+    "07ee8a62",
+    "5462634e"
+   ],
+   "raw": "[07ee8a62], [5462634e]"
+  }
+ ]
+}
