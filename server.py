@@ -580,6 +580,11 @@ def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: 
                       expires_at=old["expires_at"] if new_kind == "note" else None,
                       provenance=provenance or old["provenance"],
                       wrong_prior=wrong_prior if wrong_prior is not None else (old["wrong_prior"] or ""))
+    # A replacement keeps what the old version earned from feedback (never below the starting value): folding a
+    # session's "worth adding" note into d79a1666 on 2026-09-10 otherwise reset its 0.80 to 0.50.
+    carry = {k: old.get(k) for k in ("times_helped", "times_contradicted", "last_verified_at", "pinned") if old.get(k)}
+    carry["confidence"] = max(START_CONF, float(old.get("confidence") or START_CONF))
+    fresh = patch(fresh["id"], **carry)
     patch(mid, status="superseded", superseded_by=fresh["id"])
     events.note(old_id=mid[:8], new_id=fresh["id"][:8], kind_before=old["kind"], kind_after=new_kind,
                 scope_before=old["scope"], scope_after=fresh["scope"])

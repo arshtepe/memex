@@ -90,7 +90,7 @@
    "allow": [
     "68662f01",
     "d103a1d2",
-    "e6fa0a68"
+    "4b899107"
    ],
    "must_not": []
   },
@@ -101,7 +101,7 @@
     "c03f0908"
    ],
    "allow": [
-    "400fb539",
+    "5c472aa3",
     "91f09a7f"
    ],
    "must_not": []
@@ -110,10 +110,10 @@
    "id": "growthbook",
    "task": "Add a GrowthBook feature flag for a new assistant behaviour and wire it into the code.",
    "must": [
-    "67e9750c"
+    "05048751"
    ],
    "allow": [
-    "d79a1666",
+    "d6dfb14f",
     "651d150d",
     "94e74354"
    ],
@@ -178,9 +178,9 @@
     "0e86a609"
    ],
    "allow": [
-    "8d1c4e3e",
+    "3b4a67b0",
     "7328393e",
-    "e6fa0a68"
+    "4b899107"
    ],
    "must_not": []
   },
@@ -192,11 +192,11 @@
    ],
    "allow": [
     "d103a1d2",
-    "8d1c4e3e",
-    "e6fa0a68",
+    "3b4a67b0",
+    "4b899107",
     "66fdb47c",
     "a0d07c74",
-    "d8118fe9"
+    "cfbf6300"
    ],
    "must_not": []
   },
@@ -210,8 +210,8 @@
     "813c50da",
     "c0f93126",
     "afd7b1d8",
-    "d79a1666",
-    "3a9565e7",
+    "d6dfb14f",
+    "65b9e229",
     "55949383",
     "f61f6db7"
    ],
@@ -371,11 +371,11 @@
    "task": "Monitor event: CI + Greptile re-review finished on PR 8516. Two checks failed.",
    "must": [],
    "allow": [
-    "3a9565e7",
+    "65b9e229",
     "68662f01",
     "c8bf11e6",
     "3da615f0",
-    "d79a1666",
+    "d6dfb14f",
     "c0f93126",
     "f4613f1c"
    ],
@@ -490,7 +490,7 @@
    ],
    "allow": [
     "813c50da",
-    "d79a1666",
+    "d6dfb14f",
     "c8bf11e6",
     "55949383",
     "f61f6db7",
@@ -546,7 +546,7 @@
     "f61f6db7",
     "c8bf11e6",
     "afd7b1d8",
-    "d79a1666"
+    "d6dfb14f"
    ],
    "must_not": [
     "843340e6"
@@ -567,15 +567,15 @@
    "task": "follow feature implementation flow",
    "context": "working in: platform, branch artem/pla-11912-llm-provider-failure-classifier\nrecent asks: fix the prefer-template lint error in the llm service | run typecheck and tests again\nlast reply ended: ...typecheck and 2489 tests pass locally. Ready to push when you are.",
    "must": [
-    "d79a1666"
+    "d6dfb14f"
    ],
    "allow": [
     "68662f01",
     "c0f93126",
     "afd7b1d8",
-    "3a9565e7",
-    "e6fa0a68",
-    "8d1c4e3e"
+    "65b9e229",
+    "4b899107",
+    "3b4a67b0"
    ],
    "must_not": []
   },
@@ -597,16 +597,16 @@
    "task": "you should check yourself",
    "context": "working in: platform, branch artem/pla-11922-slack-etsy-connected-identity\nrecent asks: but wait did you add backfill for one that connected by don't ahve it? answer first | no need in this case to have backfill only for new connections | deploy it to dev, but before rebase to latest main so we have fresh dev with our changes\nlast reply ended: ...pect Slack to show `label` = your workspace name straight away (that's read from data already in the row), and Etsy to be absent until you disconnect and reconnect it \u2014 reconnecting Etsy in dev is also the only way to settle whether Etsy accepts the bare keystring in `x-api-key`.",
    "must": [
-    "94223be9"
+    "84688d5d"
    ],
    "allow": [
     "2974708e",
     "4532fa63",
     "493c1601",
     "6bcca35e",
-    "8d1c4e3e",
-    "d79a1666",
-    "e6fa0a68",
+    "3b4a67b0",
+    "d6dfb14f",
+    "4b899107",
     "f8a3b9c1"
    ],
    "must_not": [
@@ -619,8 +619,8 @@
    "id": "REAL-finish-test-dev",
    "task": "in this case finish and lets tet it on dev",
    "must": [
-    "d79a1666",
-    "94223be9"
+    "d6dfb14f",
+    "84688d5d"
    ],
    "allow": [
     "68662f01",
@@ -629,9 +629,9 @@
     "4b899107",
     "d103a1d2",
     "c8bf11e6",
-    "8d1c4e3e",
+    "3b4a67b0",
     "510df6c3",
-    "3a9565e7",
+    "65b9e229",
     "c0f93126"
    ],
    "must_not": [],
@@ -642,11 +642,11 @@
    "id": "REAL-deploy-dev-again",
    "task": "as you made a lof of changes once you get 5/5 deploy to dev again",
    "must": [
-    "d79a1666"
+    "d6dfb14f"
    ],
    "allow": [
-    "94223be9",
-    "3a9565e7",
+    "84688d5d",
+    "65b9e229",
     "68662f01",
     "813c50da",
     "91f09a7f",
