@@ -293,7 +293,20 @@ def base_filters(scopes: list[str] | None = None, status: str | None = "active",
     return f
 
 
+def resolve_id(mid: str) -> str:
+    """Full id for a unique prefix. Hooks, reports and the Stop-hook check-in all show 8-character ids, and on
+    2026-09-10 lesson_feedback and lesson_supersede both failed with "no memory with id" when handed one."""
+    mid = (mid or "").strip()
+    if len(mid) >= 36 or not re.fullmatch(r"[0-9a-f-]{6,36}", mid):
+        return mid
+    hits = [l["id"] for l in all_lessons(None, None, None) if l["id"].startswith(mid)]
+    if len(hits) > 1:
+        raise ValueError(f"id prefix {mid} matches {len(hits)} memories; pass more of it")
+    return hits[0] if hits else mid
+
+
 def get_lesson(mid: str) -> dict:
+    mid = resolve_id(mid)
     try:
         r = memory.get(mid)
     except Exception:  # noqa: BLE001  (Qdrant rejects non-UUID ids with a raw 400)
@@ -490,6 +503,7 @@ def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
 def do_feedback(mid: str, outcome: str, note: str, source: str = "", account: str = "") -> dict:
     if outcome not in DELTA:
         raise ValueError(f"outcome must be one of: {', '.join(DELTA)}")
+    mid = resolve_id(mid)
     l = get_lesson(mid)
     if outcome == "not_used":
         events.note(id=mid[:8], outcome=outcome, kind=l["kind"], scope=l["scope"], account=account or None)
@@ -531,6 +545,7 @@ def do_judged_feedback(mid: str, verdict: str, delivery: str) -> dict:
     retires anything on its own; a memory judged bad enough is flagged for a person instead. `delivery`
     identifies the (session, time) so the same delivery cannot be counted twice."""
     outcome = JUDGE_VERDICTS.get(verdict)
+    mid = resolve_id(mid)
     l = get_lesson(mid)
     seen = [x for x in str(l.get("judged") or "").split(",") if x]
     if delivery in seen:
@@ -555,6 +570,7 @@ def do_judged_feedback(mid: str, verdict: str, delivery: str) -> dict:
 def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: str | None,
                  kind: str | None = None, scope: str | None = None, provenance: str | None = None,
                  wrong_prior: str | None = None) -> dict:
+    mid = resolve_id(mid)
     old = get_lesson(mid)
     new_kind = kind or old["kind"]
     evidence = ((old["evidence"] or "") + f"\nSuperseded {mid}: {reason}").strip()
