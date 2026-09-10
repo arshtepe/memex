@@ -14,6 +14,7 @@ to stop repeating.
 
 Everything served back is framed as guidance from the past, not the current state of the world.
 """
+import asyncio
 import datetime as dt
 import functools
 import hashlib
@@ -885,7 +886,10 @@ def lessons_review() -> str:
 
 
 # ---- plain HTTP routes (hooks) ------------------------------------------------
-async def _context(request: Request) -> Response:
+# These handlers run on the event loop, so anything slow goes through asyncio.to_thread (which carries the event
+# span along). Before that, one 10s selector call on /prompt held up every /lock/check behind it: on 2026-09-10 the
+# path guard of a live session gave up after 2.5s and let a Bash command through unchecked.
+def _context(request: Request) -> Response:
     scopes = parse_scopes(request.query_params.get("scope", "global"))
     specific = [s for s in scopes if s != "global"]
     others = [x for x in known_scopes() if x not in scopes and x != "global"]
@@ -947,7 +951,7 @@ async def _prompt(request: Request) -> Response:
     out = []
     if text.strip():
         trigger = body.get("trigger") or "risk"      # older hooks send none; treat them as the old gated path
-        hits = do_recall(text, scopes, 3, None, min_score=GUARDRAIL_MIN_SCORE, count=False,
+        hits = await asyncio.to_thread(do_recall, text, scopes, 3, None, min_score=GUARDRAIL_MIN_SCORE, count=False,
                          timeout=selector.PROMPT_TIMEOUT, cosine_fallback=trigger in ("risk", "extra_scope"),
                          purpose="prompt", context=(body.get("context") or "")[:2000] or None)
         # Only notes are held back: they are session carry-over, and on 2026-09-09 a 2-day-old handoff note
@@ -979,7 +983,7 @@ async def _write_note(request: Request) -> Response:
     """Automatic note writing for the PreCompact / SessionEnd / constraint-capture hooks."""
     body = await request.json()
     try:
-        l = do_note(body.get("text", ""), primary_scope(parse_scopes(body.get("scope"))),
+        l = await asyncio.to_thread(do_note, body.get("text", ""), primary_scope(parse_scopes(body.get("scope"))),
                     int(body.get("ttl_days", 2)), body.get("tags") or ["auto"],
                     body.get("constraints"), body.get("decisions"), body.get("artifacts"),
                     body.get("next_step", ""))
@@ -1002,7 +1006,7 @@ async def _gc(request: Request) -> Response:
         body = await request.json()
     except Exception:  # noqa: BLE001
         body = {}
-    return JSONResponse(do_gc(bool(body.get("dry_run", False))))
+    return JSONResponse(await asyncio.to_thread(do_gc, bool(body.get("dry_run", False))))
 
 
 # ---- sessions: cooperation in shared checkouts, and live status ---------------
@@ -1175,7 +1179,7 @@ def resp_chars(resp: Response) -> int:
 @mcp.custom_route("/context", methods=["GET"])
 async def context(request: Request) -> Response:
     with events.span("http.context", scope=request.query_params.get("scope"), **hook_fields(request)):
-        resp = await _context(request)
+        resp = await asyncio.to_thread(_context, request)
         events.note(result_chars=resp_chars(resp), result_tok_est=resp_chars(resp) // 4)
         return resp
 
