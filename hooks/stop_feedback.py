@@ -51,7 +51,9 @@ def scan(transcript: str) -> tuple[int, set[str]]:
         c = (m.get("message") or {}).get("content")
         if m.get("type") == "user":
             text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c or [] if isinstance(b, dict) and b.get("type") == "text")
-            if text.strip() and not text.lstrip().startswith(("<", "[Request interrupted")):
+            # a Stop hook's own "Stop hook feedback:" message comes back as a user entry; counting it as a prompt
+            # let the check-in ask again the very next turn (2026-09-10)
+            if text.strip() and not text.lstrip().startswith(("<", "[Request interrupted", "Stop hook")):
                 n += 1
         elif m.get("type") == "assistant" and isinstance(c, list):
             for b in c:
@@ -101,8 +103,10 @@ def main() -> int:
         run.done(decision="allowed_server_error", error=f"{type(e).__name__}: {e}"[:200])
         return 0
     ask = [i for i in ask if (brief.get(i) or {}).get("status") == "active"]
-    # record the ask before making it: whatever the session does, it is never asked about these again
-    st = {"asked": st["asked"] + ask + [i for i in pending if i not in ask and i in brief], "last_ask_at_prompt": n_prompts}
+    # record the ask before making it: whatever the session does, it is never asked about these again. Older
+    # pending ids beyond MAX_IDS are marked too and left to tools/auto_signals.py: in a 46-prompt session the
+    # check-in otherwise worked through a 12-id backlog, six at a time, every other turn.
+    st = {"asked": st["asked"] + pending, "last_ask_at_prompt": n_prompts}
     try:
         os.makedirs(os.path.dirname(asked_path), exist_ok=True)
         with open(asked_path, "w") as fh:

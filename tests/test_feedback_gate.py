@@ -61,6 +61,13 @@ transcript(4); rc, d, reason = run(); check("two prompts later: asks about the n
 clean(); seen(A, B); transcript(4, reported=["3a9565e7"]); rc, d, reason = run()
 check("already reported by the session: skipped", (d, "[3a9565e7]" in reason, "[d79a1666]" in reason), ("block", False, True))
 clean(); seen(A); transcript(4); check("another Stop hook already blocked: no ask", run(active=True)[1], None)
+clean(); seen(*[f"{m}-0000" for m in ("0e86a609", "07ee8a62", "f9af9bc0", "25f8d59e", "1ec6401b", "81e8ba33", "91c75513", "add242f2")])
+transcript(2); rc, d, reason = run(); check("backlog of 8: asks about the newest 6", (d, "[add242f2]" in reason, "[0e86a609]" in reason), ("block", True, False))
+transcript(4); check("older 2 of the backlog are never asked", run()[1], None)
+clean(); seen(A); transcript(1)
+with open(TR, "a") as fh:
+    fh.write(json.dumps({"type": "user", "message": {"content": "Stop hook feedback:\nBefore finishing..."}}) + "\n")
+check("a Stop hook's own message is not a prompt", run()[1], None)
 clean()
 print("ALL OK" if not bad else f"{bad} FAILURES")
 sys.exit(1 if bad else 0)
