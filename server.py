@@ -124,7 +124,7 @@ FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "pro
           "confidence", "times_recalled", "times_helped", "times_contradicted", "status", "superseded_by",
           "created_at", "last_verified_at", "expires_at", "updated_at",
           "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
-          "times_unused", "judge_misfit")
+          "times_unused", "judge_misfit", "judge_checked")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -542,6 +542,8 @@ def do_judged_feedback(mid: str, verdict: str, delivery: str) -> dict:
         fields.update(confidence=conf, judge_helped=int(l.get("judge_helped") or 0) + 1)
     elif verdict == "wrong_memory":
         fields["judge_misfit"] = int(l.get("judge_misfit") or 0) + 1
+    elif verdict == "checked":           # the session ran this memory's CHECK command after it was delivered
+        fields["judge_checked"] = int(l.get("judge_checked") or 0) + 1
     elif verdict == "contradicted":
         fields.update(judge_contradicted=int(l.get("judge_contradicted") or 0) + 1,
                       needs_review=f"judge saw a session act against it ({delivery}); check whether it is still true")

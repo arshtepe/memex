@@ -26,6 +26,8 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import judge_feedback as J  # noqa: E402  (transcript and model helpers)
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+from scopes import org_for, repo_for  # noqa: E402
 ROOT = J.ROOT
 PREFILTER = re.compile(r"\b(you (didn'?t|did not|missed|forgot|should|need to|haven'?t)|why (did|didn'?t|is|are|you|do)|wrong|not what|"
                        r"are you sure|stop|how did you|bs\b|check (it )?yourself|i told|i asked|always|never|don'?t|wait|instead|"
@@ -91,6 +93,7 @@ def main() -> int:
         if p["payload"].get("kind") != "note":
             mems[p["id"][:8]] = p["payload"]
     cands = [t for t in turns(files[0], a.since) if PREFILTER.search(t["human"])][: a.limit]
+    start_cwd = next((json.loads(l).get("cwd") for l in open(files[0], errors="ignore") if '"cwd"' in l), None) or ROOT
     out_dir = os.path.join(ROOT, "state", f"corrections-{a.session[:8]}")
     os.makedirs(out_dir, exist_ok=True)
     res_path = os.path.join(out_dir, "results.jsonl")
@@ -113,8 +116,8 @@ def main() -> int:
                   f"WHAT THE ASSISTANT DID:\n{t['prev']}\n\nTHE USER'S CORRECTION: {t['human']}\n\nTHE MISTAKE: {cj.get('what_was_wrong')}", 48)
         picks = [] if re.search(r"\bNONE\b", ans) and not re.search(r"[0-9a-f]{8}", ans) else \
             [x for x in dict.fromkeys(re.findall(r"\b[0-9a-f]{8}\b", ans)) if x in existed][:3]
-        # in context = delivered that turn, or loaded at start: this session started in repo:mobile-app,org:wywallet
-        startup_scopes = {"global", "repo:mobile-app", "org:wywallet"}
+        # in context = delivered that turn, or loaded at start in the scope of the folder the session started in
+        startup_scopes = {"global", repo_for(start_cwd), org_for(start_cwd)}
         def where(i):
             m = existed[i]
             if i in t["injected"]:

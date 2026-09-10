@@ -236,6 +236,33 @@ def session_behaviour(day: str) -> dict:
             "stop_blocks": stop_blocks, "stop_blocks_still_valid": stop_would_block}
 
 
+def feedback_signals(day: str, points: list[dict]) -> dict:
+    """Is anyone telling the store which memories were right? Session reports, the Stop-hook gate, auto signals."""
+    logs = os.path.join(ROOT, "logs")
+    fb, asked = [], []
+    for f in glob.glob(os.path.join(logs, "events.jsonl*")):
+        for l in open(f, errors="ignore"):
+            if day in l[:20] and '"tool.lesson_feedback"' in l:
+                e = json.loads(l)
+                if not str(e.get("id") or "").startswith("fake"):
+                    fb.append(e)
+    for l in open(os.path.join(logs, "hooks.jsonl"), errors="ignore"):
+        if day in l[:20] and '"stop_feedback"' in l:
+            e = json.loads(l)
+            if e.get("decision") == "asked" and not str(e.get("session") or "").upper().startswith(("TST", "HOOKSMOKE")):
+                asked += e.get("asked") or []
+    answered = {str(e.get("id"))[:8] for e in fb} & set(asked)
+    pay = [p["payload"] for p in points if p["payload"].get("status") == "active"]
+    auto = json.load(open(os.path.join(ROOT, "state", "auto-signals.json"))) if os.path.exists(os.path.join(ROOT, "state", "auto-signals.json")) else {}
+    queues = {os.path.basename(f)[:-6]: sum(1 for _ in open(f)) for f in glob.glob(os.path.join(ROOT, "state", "review", "*.jsonl"))}
+    return {"session_reports": len(fb), "by_outcome": dict(collections.Counter(e.get("outcome") for e in fb)),
+            "with_account": sum(1 for e in fb if e.get("account")),
+            "gate_asked": len(asked), "gate_answered": len(answered),
+            "auto_last_run": auto.get("last_run"), "auto_counts": {k: auto.get(k) for k in ("judged", "posted", "checked", "self_reported", "selector_cases")} if auto else {},
+            "store_counters": {k: sum(int(x.get(k) or 0) for x in pay) for k in ("judge_helped", "judge_misfit", "judge_checked", "times_unused")},
+            "needs_review": sum(1 for x in pay if x.get("needs_review")), "review_queues": queues}
+
+
 # ---- judgement ---------------------------------------------------------------
 JUDGE = """You are reviewing the health of a personal memory system used by an AI coding assistant.
 Below are yesterday's measurements. Do not restate the numbers back. Answer three things, briefly:
@@ -268,7 +295,7 @@ def judge(data: dict) -> str:
 
 
 # ---- report ------------------------------------------------------------------
-def render(day: str, store: dict, sess: dict, blocks: dict, verdict: str) -> str:
+def render(day: str, store: dict, sess: dict, blocks: dict, verdict: str, fbs: dict | None = None) -> str:
     L = [f"# Memory review for {day}", ""]
     L.append(f"Generated {dt.datetime.now().strftime('%Y-%m-%d %H:%M')} by `tools/daily_review.py`. "
              f"Everything above the verdict is measured; the verdict is a local model reading those numbers.")
@@ -290,6 +317,14 @@ def render(day: str, store: dict, sess: dict, blocks: dict, verdict: str) -> str
     if sess["repeated_within_session"]:
         L.append(f"- **same memory injected twice in one session: {len(sess['repeated_within_session'])}** "
                  f"{list(sess['repeated_within_session'].items())[:5]}")
+
+    if fbs:
+        L += ["", "## Feedback", "",
+              f"- session reports: **{fbs['session_reports']}** {fbs['by_outcome']} ({fbs['with_account']} carry the account)",
+              f"- Stop-hook check-in: asked about {fbs['gate_asked']} memories, answered {fbs['gate_answered']}",
+              f"- auto signals, last run {fbs['auto_last_run'] or 'never'}: {fbs['auto_counts'] or '-'}",
+              f"- store counters: {fbs['store_counters']} | flagged for review: {fbs['needs_review']}",
+              f"- review queues: {fbs['review_queues'] or 'empty'}"]
 
     def section(title, rows, fmt):
         if not rows:
@@ -321,11 +356,12 @@ def main() -> int:
     store = store_health(points)
     sess = session_behaviour(a.date)
     blocks = block_sizes()
-    payload = {"store": {k: v for k, v in store.items() if k != "duplicate_pairs"} |
+    fbs = feedback_signals(a.date, points)
+    payload = {"feedback": fbs, "store": {k: v for k, v in store.items() if k != "duplicate_pairs"} |
                         {"duplicate_pairs": store["duplicate_pairs"][:6]},
                "sessions": sess, "block_tokens": blocks}
     verdict = "_Skipped (--no-llm)._" if a.no_llm else judge(payload)
-    text = render(a.date, store, sess, blocks, verdict)
+    text = render(a.date, store, sess, blocks, verdict, fbs)
 
     os.makedirs(REPORTS, exist_ok=True)
     path = os.path.join(REPORTS, f"{a.date}.md")
