@@ -36,7 +36,6 @@ for _v in ("TEMP", "TMP", "TMPDIR"):                       # the OS temp dir, wh
 SKIP_PREFIXES = tuple(pathkey.key(p) for p in os.environ.get("LESSONS_GUARD_SKIP", ",".join(_DEFAULT_SKIP)).split(",") if p)
 WHOLE_CHECKOUT = {"checkout", "switch", "reset", "rebase", "pull", "merge", "stash", "cherry-pick",
                   "revert", "am", "clean"}
-SHELL_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
 _git_cache: dict[str, tuple[str, str, str]] = {}
 
 
@@ -73,36 +72,95 @@ def skipped(path: str) -> bool:
     return not path or k in ("/",) or bool(re.match(r"^[a-z]:/?$", k)) or k.startswith(SKIP_PREFIXES)
 
 
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+SEPARATORS = {";", "&&", "||", "|", "&", "\n"}
+REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>"}
+
+
+def strip_heredocs(cmd: str) -> str:
+    """Drop heredoc bodies before parsing. Their text is data (Python, JSON, prose), and a ">" inside one was
+    read as a redirect: on 2026-09-10 a test script's body leased the terminal's repo for this session."""
+    out, lines, i = [], cmd.split("\n"), 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        delims = [m.group(2) for m in HEREDOC.finditer(line)]
+        i += 1
+        for d in delims:
+            while i < len(lines) and lines[i].strip() != d:
+                i += 1
+            i += 1                       # skip the terminator line itself
+    return "\n".join(out)
+
+
+def tokenize(cmd: str) -> list[str] | None:
+    """Quote-aware tokens with shell punctuation split out, so `echo a>b` yields ">" and a quoted "->" stays
+    inside its string. None when the command cannot be parsed: then nothing is leased (a missing lease only
+    fails to protect this session; a wrong one blocks somebody else)."""
+    try:
+        lex = shlex.shlex(strip_heredocs(cmd).replace("\n", " ; "), posix=True, punctuation_chars=";&|<>")
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return None
+
+
 def bash_targets(cmd: str, cwd: str) -> list[tuple[str, bool, str]]:
     """[(path, whole_checkout, why)] for the parts of a shell command that change files."""
+    toks = tokenize(cmd)
+    if toks is None:
+        return []
+    segs, cur = [], []
+    for t in toks:
+        if t in SEPARATORS:
+            if cur:
+                segs.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    if cur:
+        segs.append(cur)
     out = []
-    for seg in SHELL_SPLIT.split(cmd):
-        seg = seg.strip()
-        if not seg:
+    for tok in segs:
+        # redirections first, from tokens only: "> f", ">> f", "&> f", "2 > f"; ">&" and "2>&1" are fd copies
+        words = []
+        i = 0
+        while i < len(tok):
+            t = tok[i]
+            if t in REDIRECT_OPS and i + 1 < len(tok):
+                tgt = tok[i + 1]
+                if not tgt.startswith("&"):
+                    out.append((resolve(tgt, cwd), False, "redirect"))
+                i += 2
+                continue
+            if t in (">&", "<", "<<", "<<<", "<&"):
+                i += 2
+                continue
+            if t.isdigit() and i + 1 < len(tok) and tok[i + 1] in REDIRECT_OPS | {">&"}:
+                i += 1                   # the fd number in "2 > file"
+                continue
+            words.append(t)
+            i += 1
+        if not words:
             continue
-        try:
-            tok = shlex.split(seg, posix=True)
-        except ValueError:
-            tok = seg.split()
-        if not tok:
-            continue
-        if tok[0] == "cd" and len(tok) > 1:
-            cwd = resolve(tok[1], cwd)
-            if "$" in cwd or "`" in cwd:        # still unexpanded (e.g. $(...)): do not guess where we are
+        cmd0 = words[0]
+        if cmd0 == "cd" and len(words) > 1:
+            cwd = resolve(words[1], cwd)
+            if "$" in cwd or "`" in cwd:     # still unexpanded (e.g. $(...)): do not guess where we are
                 return []
             continue
-        if tok[0] == "git":
+        if cmd0 == "git":
             gdir, i = cwd, 1
-            while i < len(tok) and tok[i].startswith("-"):
-                if tok[i] == "-C" and i + 1 < len(tok):
-                    gdir = resolve(tok[i + 1], cwd)
+            while i < len(words) and words[i].startswith("-"):
+                if words[i] == "-C" and i + 1 < len(words):
+                    gdir = resolve(words[i + 1], cwd)
                     i += 2
                     continue
                 i += 1
-            sub = tok[i] if i < len(tok) else ""
-            rest = tok[i + 1:]
+            sub = words[i] if i < len(words) else ""
+            rest = words[i + 1:]
             if sub in WHOLE_CHECKOUT:
-                if sub in ("checkout", "restore") and "--" in rest:        # path-level: git checkout -- <files>
+                if sub in ("checkout", "restore") and "--" in rest:
                     out += [(resolve(p, gdir), False, f"git {sub} -- path") for p in rest[rest.index("--") + 1:]]
                 else:
                     out.append((gdir, True, f"git {sub}"))
@@ -113,18 +171,16 @@ def bash_targets(cmd: str, cwd: str) -> list[tuple[str, bool, str]]:
             elif sub == "add":
                 out += [(resolve(p, gdir), False, "git add") for p in rest if not p.startswith("-")]
             continue
-        if tok[0] in ("sed", "perl") and any(t == "-i" or t.startswith("-i") for t in tok[1:]):
-            files = [t for t in tok[1:] if not t.startswith("-") and not re.match(r"^s[/|#]|^\d|^'|^/.*/", t)]
+        if cmd0 in ("sed", "perl") and any(t == "-i" or t.startswith("-i") for t in words[1:]):
+            files = [t for t in words[1:] if t and not t.startswith("-") and not re.match(r"^s[/|#]|^\d|^/.*/", t)]
             if files:
-                out.append((resolve(files[-1], cwd), False, f"{tok[0]} -i"))
-        if tok[0] in ("mv", "cp", "rm", "touch", "mkdir") and len(tok) > 1:
-            args = [t for t in tok[1:] if not t.startswith("-")]
-            for a in (args if tok[0] in ("rm", "touch", "mkdir") else args[-1:]):
-                out.append((resolve(a, cwd), False, tok[0]))
-        if tok[0] == "tee":
-            out += [(resolve(t, cwd), False, "tee") for t in tok[1:] if not t.startswith("-")]
-        for m in re.finditer(r"(?<![0-9&])>>?\s*([^\s|;&<>]+)", seg):        # > file, >> file (not 2>&1)
-            out.append((resolve(m.group(1), cwd), False, "redirect"))
+                out.append((resolve(files[-1], cwd), False, f"{cmd0} -i"))
+        if cmd0 in ("mv", "cp", "rm", "touch", "mkdir") and len(words) > 1:
+            args = [t for t in words[1:] if not t.startswith("-")]
+            for a in (args if cmd0 in ("rm", "touch", "mkdir") else args[-1:]):
+                out.append((resolve(a, cwd), False, cmd0))
+        if cmd0 == "tee":
+            out += [(resolve(t, cwd), False, "tee") for t in words[1:] if not t.startswith("-")]
     return out
 
 
