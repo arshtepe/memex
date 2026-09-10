@@ -45,6 +45,16 @@ except Exception as e:
     run.set(context_error=f"{type(e).__name__}: {e}"[:200])
 
 # Once a day, sweep memory that has gone stale. Cheap, and the store has to shrink as well as grow.
+try:
+    with urllib.request.urlopen("http://127.0.0.1:8765/presence?" + urllib.parse.urlencode({"session": sess}),
+                                timeout=3) as r:
+        board = r.read().decode()
+    if board.strip():
+        print("\n## Sessions\n\n" + board)
+    run.set(presence_lines=board.count("\n"))
+except Exception as e:
+    run.set(presence_error=f"{type(e).__name__}: {e}"[:200])
+
 STAMP = os.path.join(HERE, "..", ".last_gc")
 try:
     last = os.path.getmtime(STAMP) if os.path.exists(STAMP) else 0

@@ -167,6 +167,8 @@ def relative_day(iso: str | None) -> str:
 
 
 import events  # noqa: E402
+import locks  # noqa: E402
+import presence  # noqa: E402
 import selector  # noqa: E402  (fails soft; every path falls back to cosine)
 
 events.set_redactor(redact)
@@ -905,6 +907,10 @@ async def _prompt(request: Request) -> Response:
         if hits:
             out.append("## From memory, before you act\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits))
     events.note(extra_scopes=extra or None, **events.text_fields("prompt", text))
+    pr = body.get("presence") or {}
+    sess = (body.get("session_id") or "")[:12]
+    if sess:
+        presence.update(sess, ask=text, root=pr.get("root"), branch=pr.get("branch"), cwd=pr.get("cwd"))
     if extra:
         rows = []
         for s in extra:
@@ -948,6 +954,106 @@ async def _gc(request: Request) -> Response:
     except Exception:  # noqa: BLE001
         body = {}
     return JSONResponse(do_gc(bool(body.get("dry_run", False))))
+
+
+# ---- sessions: path locks and live status -----------------------------------
+# Two Claude sessions sharing a checkout switched branches under each other on 2026-09-10. These tools let a
+# session claim the paths it works in and say what it is doing; hooks/path_guard.py enforces the claims.
+
+def holder_lines(holders: list[dict]) -> list[str]:
+    out = []
+    for h in holders:
+        p = presence.get(h["session"])
+        who = presence.describe(p) if p else f"{h['session'][:8]} (no status reported)"
+        kind = f"lock: {h['purpose']}" if h.get("kind") == "lock" and h.get("purpose") else h.get("kind")
+        out.append(f"{h['path']} [{kind}, idle {round(h['idle_s'] / 60)}m, lapses in {round(h['expires_in_s'] / 60)}m] "
+                   f"held by {who}")
+    return out
+
+
+def checkout_for(path: str) -> dict:
+    """The registered checkout containing `path`: the guard reports every checkout it sees, since the server
+    (in a container) cannot run git on host paths."""
+    best = None
+    for root, info in locks._checkouts.items():
+        if locks.contains(root, path) and (best is None or len(root) > len(best[0])):
+            best = (root, info)
+    return {"root": best[0], **best[1]} if best else {}
+
+
+def conflict_text(target: str, holders: list[dict], free: list[dict], whole: bool) -> str:
+    what = "switch branches or rewrite the tree of" if whole else "edit"
+    lines = [f"BLOCKED: another Claude session is working in {target}, so this session must not {what} it.", ""]
+    lines += [f"  - {l}" for l in holder_lines(holders)]
+    lines += ["", "Do not force it. Ask Artem which he wants:",
+              "  1. wait: the claim lapses on its own after the idle time above, or when that session ends"]
+    idle = [c for c in free if not c.get("busy_by")]
+    if idle:
+        lines.append("  2. work in another checkout of the same repo that nobody is using, then pull the branch there:")
+        lines += [f"       {c['root']}  (currently on {c.get('branch') or '?'})" for c in idle[:4]]
+    else:
+        lines.append("  2. clone the repo into a new folder and pull the branch there")
+    lines.append("  3. make a worktree from this checkout: git worktree add ../wt-<branch> <branch>")
+    lines.append("Only call path_lock(..., force=true) after Artem explicitly says to take the path over.")
+    return "\n".join(lines)
+
+
+@mcp.tool()
+@safe
+def path_lock(session: str, path: str, purpose: str, ttl_minutes: int = 120, force: bool = False) -> str:
+    """Claim a folder or a file so other Claude sessions do not edit it or switch its branch while you work.
+    session: the id printed at session start. path: absolute; a whole checkout, or part of one such as
+    <checkout>/services/llm. Locks are per PATH, never per project: the same repo in another folder is not
+    affected. Editing already takes a short lease automatically; lock explicitly for longer work, or before
+    a branch switch, rebase or pull. force=true takes the path from another session: only with Artem's
+    explicit say-so."""
+    co = checkout_for(path)
+    r = locks.acquire(session[:12], path, purpose, ttl_minutes * 60, force, co.get("root"), co.get("remote"), co.get("branch"))
+    events.note(granted=r["granted"], path=r["path"], forced=force, stolen=bool(r.get("stolen_from")))
+    if not r["granted"]:
+        return conflict_text(r["path"], r["holders"], r["free_checkouts"], whole=False)
+    presence.update(session[:12], status=purpose or None)
+    msg = f"Locked {r['path']} for {ttl_minutes} min: {purpose}."
+    if r.get("stolen_from"):
+        msg += " Taken over from: " + "; ".join(holder_lines(r["stolen_from"]))
+    return msg
+
+
+@mcp.tool()
+@safe
+def path_unlock(session: str, path: str | None = None) -> str:
+    """Release your locks and leases under `path`, or all of them when path is omitted. Do it when you
+    finish in a folder, so the next session is not left waiting for the idle timeout."""
+    gone = locks.release(session[:12], path)
+    events.note(released=len(gone))
+    return f"Released {len(gone)}: " + (", ".join(g["path"] for g in gone) or "nothing was held")
+
+
+@mcp.tool()
+@safe
+def path_locks() -> str:
+    """Every active lock and lease, with what each holding session is doing."""
+    rows = locks.listing()
+    if not rows:
+        return "No paths are locked."
+    return "\n".join(holder_lines(rows))
+
+
+@mcp.tool()
+@safe
+def status_set(session: str, text: str) -> str:
+    """Say in one short line what this session is doing now, e.g. "rebasing PLA-11912 on main before the dev
+    deploy". Other sessions see it at start and in lock conflicts. Update it when your focus changes."""
+    e = presence.update(session[:12], status=text)
+    return "Status set: " + presence.describe(e)
+
+
+@mcp.tool()
+@safe
+def sessions_active() -> str:
+    """Which Claude sessions are active right now, where, and on what."""
+    rows = presence.active()
+    return "\n".join(r["line"] for r in rows) if rows else "No other session has reported activity in the last 30 minutes."
 
 
 # ---- route wrappers: one event per hook call -----------------------------------
@@ -1003,6 +1109,51 @@ async def gc(request: Request) -> Response:
     body = await json_body(request)
     with events.span("http.gc", **hook_fields(request, body)):
         return await _gc(request)
+
+
+@mcp.custom_route("/lock/check", methods=["POST"])
+async def lock_check(request: Request) -> Response:
+    """PreToolUse guard: may this session mutate these paths? Leases what it may, explains what it may not."""
+    body = await json_body(request)
+    sess = (body.get("session_id") or "")[:12]
+    targets = body.get("targets") or []
+    with events.span("http.lock_check", session=sess or None, tool=body.get("tool"), n_targets=len(targets)):
+        denied = []
+        for t in targets:
+            r = locks.check(sess, t.get("path") or "/", whole_checkout=bool(t.get("whole_checkout")),
+                            root=t.get("root"), remote=t.get("remote"), branch=t.get("branch"))
+            if not r["allowed"]:
+                denied.append(conflict_text(r["target"], r["holders"], r["free_checkouts"], r["whole_checkout"]))
+                events.note(denied_path=r["target"], holders=[h["session"][:8] for h in r["holders"]])
+        events.note(allowed=not denied)
+        return JSONResponse({"allowed": not denied, "message": "\n\n".join(denied)})
+
+
+@mcp.custom_route("/presence", methods=["GET"])
+async def presence_board(request: Request) -> Response:
+    excl = (request.query_params.get("session") or "")[:12]
+    rows = presence.active(exclude=excl or None)
+    held = locks.listing()
+    lines = []
+    if excl:
+        lines.append(f"**Your session id: `{excl}`**. Pass it as `session` to path_lock, path_unlock and status_set.")
+    if rows:
+        lines.append("Other Claude sessions active in the last 30 minutes (do not switch branches or edit where they work):")
+        for r in rows:
+            mine = [h["path"] for h in held if h["session"] == r["session"]]
+            lines.append(f"  - {r['line']}" + (f" | holds {', '.join(mine[:3])}" if mine else ""))
+    return PlainTextResponse("\n".join(lines) + ("\n" if lines else ""))
+
+
+@mcp.custom_route("/session/end", methods=["POST"])
+async def session_end(request: Request) -> Response:
+    body = await json_body(request)
+    sess = (body.get("session_id") or "")[:12]
+    with events.span("http.session_end", session=sess or None):
+        gone = locks.release(sess) if sess else []
+        presence.end(sess)
+        events.note(released=len(gone))
+        return JSONResponse({"released": len(gone)})
 
 
 @mcp.custom_route("/health", methods=["GET"])

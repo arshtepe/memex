@@ -54,7 +54,7 @@ def out(tag: str, msg: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--exclude", default="b02ebcb3,LOGTEST")
-    ap.add_argument("--slow-ms", type=int, default=2500)
+    ap.add_argument("--slow-ms", type=int, default=10000)
     a = ap.parse_args()
     excl = tuple(x for x in a.exclude.split(",") if x)
 
@@ -74,6 +74,8 @@ def main() -> int:
                 out("ISSUE", f"hook {d.get('hook')} sess={s8} {json.dumps(errs)[:220]}")
             elif d.get("hook") == "stop_check" and d.get("decision") == "blocked":
                 out("BLOCK", f"sess={s8} matched {d.get('done_match')!r}, no evidence word | ...{(d.get('report_tail') or '')[-120:]}")
+            elif d.get("hook") == "path_guard" and d.get("decision") == "denied":
+                out("LOCK", f"DENIED sess={s8} {d.get('tool')} {d.get('targets')}")
             elif d.get("hook") == "write_handoff" and d.get("decision") == "write_failed":
                 out("ISSUE", f"handoff write failed sess={s8}")
             continue
@@ -83,7 +85,7 @@ def main() -> int:
             if not d.get("ok"):
                 out("ISSUE", f"selector call failed ({d.get('purpose')}) {d.get('ms')}ms: {(d.get('error') or '')[:180]}")
             elif d.get("purpose") == "prompt" and (d.get("ms") or 0) > a.slow_ms:
-                out("ISSUE", f"selector slow on the prompt path: {d.get('ms')}ms (timeout 3000) index_age={d.get('index_age_s')}s")
+                out("SLOW", f"selector {d.get('ms')}ms on the prompt path (limit 20000) index_age={d.get('index_age_s')}s")
             continue
         if ev == "selector.index_build" and not d.get("ok"):
             out("ISSUE", f"index build failed: {d.get('error')}")
@@ -108,6 +110,9 @@ def main() -> int:
                 out("WRITE", f"{ev.split('.')[-1]} {d.get('kind')} {d.get('scope')} id={d.get('id')}")
             else:
                 out("WRITE", f"{ev.split('.')[-1]} NOT written: {d.get('reason')} {d.get('dup_ids') or ''}")
+            continue
+        if ev in ("tool.path_lock", "tool.path_unlock") or (ev == "http.lock_check" and d.get("allowed") is False):
+            out("LOCK", f"{ev} sess={s8} {json.dumps({k: d.get(k) for k in ('path', 'granted', 'forced', 'released', 'denied_path', 'holders') if d.get(k) is not None})}")
             continue
         if ev == "tool.lesson_feedback":
             out("WRITE", f"feedback {d.get('outcome')} id={d.get('id')} conf {d.get('conf_before')}->{d.get('conf_after')}")

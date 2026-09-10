@@ -78,6 +78,9 @@ def drop_seen(block: str, path: str) -> str:
     return head + "\n" + "\n".join(kept)
 
 
+WHERE: dict = {}      # filled by session_context(): the folder and branch the session is really working in
+
+
 def session_context(cwd: str, transcript: str, current: str) -> str:
     """What a short prompt refers to. "push it" alone matches any push-shaped memory; "push it" from the
     platform repo on artem/pla-11912, right after "fix the lint error in the llm service", matches one.
@@ -142,6 +145,9 @@ def session_context(cwd: str, transcript: str, current: str) -> str:
         if top:
             work = top
             break
+    WHERE.update({"root": work or term or "", "cwd": cwd})
+    if WHERE["root"]:
+        WHERE["branch"] = git(WHERE["root"], "rev-parse", "--abbrev-ref", "HEAD")
     if work and work != term:
         br = git(work, "rev-parse", "--abbrev-ref", "HEAD")
         parts.append(f"working in (from files this session touched): {os.path.basename(work)}"
@@ -204,6 +210,7 @@ if __name__ == "__main__":
             run.set(context_chars=len(ctx))
             raw = post("/prompt", {"text": text, "scope": scope, "extra_scope": ",".join(extra),
                                    "session_id": sess, "hook": "user_prompt", "context": ctx,
+                                   "presence": {k: WHERE.get(k) for k in ("root", "branch", "cwd")},
                                    "trigger": "risk" if risk else ("extra_scope" if extra else "all")},
                        timeout=24.0)      # selector may take ~20s on a cold prefix; settings.json allows 30s
             ids_in = set(re.findall(r"- \[([0-9a-f-]{8,})\]", raw))

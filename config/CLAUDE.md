@@ -46,6 +46,20 @@ relevant lesson gets missed.
 If nothing comes back, that is an answer too: say so rather than implying the memory was consulted and
 confirmed something.
 
+## Other sessions, and not stepping on them
+
+Several Claude sessions often work at once, sometimes in the same folder. Session start prints your session
+id and the sessions active now, with where they work and what they are doing.
+
+- Locks are per PATH, never per project: the same repo in `platform/1` and `platform/2` are independent.
+  Editing a file already leases its directory for you, and git commands that move HEAD (checkout, switch,
+  reset, rebase, pull, merge, stash) need the whole checkout. Before long work or a branch switch, claim
+  it explicitly with `path_lock(session, path, purpose)`, and `path_unlock` when you are done there.
+- Keep your line current with `status_set(session, "...")` when your focus changes.
+- If a tool call comes back BLOCKED because another session holds the path, do not work around it and do
+  not force it. Tell Artem who holds it and why, and ask which he wants: wait, move to another checkout of
+  the same repo (the message lists free ones) and pull the branch there, or make a worktree.
+
 ## Memory
 
 A local memory store (`lessons` MCP server) injects preferences, lessons, facts and short-term notes at

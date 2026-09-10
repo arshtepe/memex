@@ -40,6 +40,11 @@
             "type": "command",
             "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/write_handoff.py\"",
             "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/session_end.py\"",
+            "timeout": 8
           }
         ]
       }
@@ -51,6 +56,18 @@
             "type": "command",
             "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/stop_check.py\"",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/path_guard.py\"",
+            "timeout": 5
           }
         ]
       }

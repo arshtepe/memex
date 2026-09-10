@@ -1,0 +1,101 @@
+"""Who is working on what, right now.
+
+Each session has one line of status. It is set two ways: automatically from every human prompt (the folder
+and branch the session is actually working in, plus what was just asked), and explicitly by the session
+with status_set when its focus changes. The explicit line wins until it goes stale.
+
+Shown to a new session at start, returned by sessions_active, and put into lock conflicts, so a blocked
+session learns what the holder is doing rather than an opaque id.
+
+Entries older than STALE_S are not shown; SessionEnd removes them.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+
+STORE = os.environ.get("LESSONS_PRESENCE_FILE", "/data/presence.json")
+STALE_S = float(os.environ.get("LESSONS_PRESENCE_STALE", str(30 * 60)))
+EXPLICIT_WINS_S = float(os.environ.get("LESSONS_PRESENCE_EXPLICIT_WINS", str(20 * 60)))
+
+_mu = threading.Lock()
+_s: dict[str, dict] = {}
+_loaded = False
+
+
+def _load() -> None:
+    global _loaded, _s
+    if not _loaded:
+        _loaded = True
+        try:
+            _s = json.load(open(STORE))
+        except Exception:
+            _s = {}
+
+
+def _save() -> None:
+    try:
+        tmp = STORE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(_s, fh)
+        os.replace(tmp, STORE)
+    except Exception:
+        pass
+
+
+def update(session: str, *, status: str | None = None, ask: str | None = None, root: str | None = None,
+           branch: str | None = None, cwd: str | None = None) -> dict:
+    now = time.time()
+    with _mu:
+        _load()
+        e = _s.setdefault(session, {"session": session, "first_seen": now})
+        e["updated"] = now
+        if status:
+            e["status"], e["status_at"] = " ".join(status.split())[:200], now
+        if ask:
+            e["ask"], e["ask_at"] = " ".join(ask.split())[:160], now
+        for k, v in (("root", root), ("branch", branch), ("cwd", cwd)):
+            if v:
+                e[k] = v
+        _save()
+        return dict(e)
+
+
+def describe(e: dict, now: float | None = None) -> str:
+    now = now or time.time()
+    where = os.path.basename(e["root"]) if e.get("root") else (os.path.basename(e["cwd"]) if e.get("cwd") else "?")
+    if e.get("root"):
+        parent = os.path.basename(os.path.dirname(e["root"]))
+        where = f"{parent}/{where}" if parent and parent not in ("Projects", "") else where
+    br = f"@{e['branch']}" if e.get("branch") else ""
+    explicit = e.get("status") and now - e.get("status_at", 0) < EXPLICIT_WINS_S
+    what = e["status"] if explicit else (f"asked: {e['ask']}" if e.get("ask") else "no activity reported")
+    return f"{e['session'][:8]} in {where}{br}, {round((now - e['updated']) / 60)}m ago: {what}"
+
+
+def get(session: str) -> dict | None:
+    with _mu:
+        _load()
+        e = _s.get(session)
+        return dict(e) if e else None
+
+
+def active(exclude: str | None = None) -> list[dict]:
+    now = time.time()
+    with _mu:
+        _load()
+        rows = [dict(e) for k, e in _s.items() if now - e.get("updated", 0) < STALE_S and k != exclude]
+    rows.sort(key=lambda e: -e["updated"])
+    for e in rows:
+        e["line"] = describe(e, now)
+    return rows
+
+
+def end(session: str) -> bool:
+    with _mu:
+        _load()
+        gone = _s.pop(session, None) is not None
+        _save()
+        return gone
