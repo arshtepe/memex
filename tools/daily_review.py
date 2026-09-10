@@ -254,7 +254,11 @@ def suggested_edits(points: list[dict], since: str) -> list[dict]:
         if l.get("status") != "active":
             continue
         born = str(l.get("created_at") or "")[:10]
-        for line in (l.get("evidence") or "").splitlines():
+        ev = (l.get("evidence") or "").splitlines()
+        # lesson_supersede appends "Superseded <id>: ..." after the old evidence, so every note above the last such
+        # line belongs to an earlier version and was either applied or deliberately left out
+        cut = max([i for i, x in enumerate(ev) if x.startswith("Superseded ")], default=-1)
+        for line in ev[cut + 1:]:
             m = NOTE_LINE.match(line.strip())
             # a note older than this version of the memory was carried over by lesson_supersede: already handled
             if not m or m.group(2) < since or m.group(2) < born:
