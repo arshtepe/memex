@@ -33,6 +33,11 @@ class Run:
         self.t0 = time.perf_counter()
         self.rec = {"hook": hook, "session": (p.get("session_id") or "")[:12] or None,
                     "cwd": p.get("cwd"), "source": p.get("source") or p.get("trigger") or p.get("hook_event_name")}
+        try:                                  # which Claude account ran this hook (~2ms, see account.py)
+            from account import whoami
+            self.rec["account"] = whoami(p.get("cwd"))
+        except Exception:  # noqa: BLE001
+            pass
 
     def set(self, **kw) -> None:
         self.rec.update({k: v for k, v in kw.items() if v is not None})

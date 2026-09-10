@@ -116,7 +116,7 @@ GUIDANCE = ("These are memories from past sessions, not the current state of the
             "CHECK line (or the equivalent command) and read the answer before you act or claim anything "
             "that depends on it. A memory can tell you what to check and what it was last time; it cannot "
             "tell you what is true now.\n"
-            "Then report with lesson_feedback: confirmed, helped, contradicted, or noise.")
+            "Then report with lesson_feedback: confirmed, helped, contradicted, or noise, passing your session id as `session`.")
 
 FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "provenance", "wrong_prior",
           "confidence", "times_recalled", "times_helped", "times_contradicted", "status", "superseded_by",
@@ -484,7 +484,7 @@ def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
     return hits
 
 
-def do_feedback(mid: str, outcome: str, note: str, source: str = "") -> dict:
+def do_feedback(mid: str, outcome: str, note: str, source: str = "", account: str = "") -> dict:
     if outcome not in DELTA:
         raise ValueError(f"outcome must be one of: {', '.join(DELTA)}")
     l = get_lesson(mid)
@@ -495,7 +495,9 @@ def do_feedback(mid: str, outcome: str, note: str, source: str = "") -> dict:
     status = "retired" if (conf <= RETIRE_BELOW or (contra >= 2 and contra > helped)) else l["status"]
     evidence = l["evidence"] or ""
     if note:
-        evidence = f"{evidence}\n[{outcome} {now()[:10]}] {note}".strip()
+        # the account goes with the report: MCP servers and config differ between Artem's accounts, so a
+        # contradiction from one can be true only there (growthbook, 2026-09-08)
+        evidence = f"{evidence}\n[{outcome} {now()[:10]}{', ' + account if account else ''}] {note}".strip()
     fields = dict(confidence=conf, times_helped=helped, times_contradicted=contra, status=status, evidence=evidence)
     if outcome in ("helped", "confirmed"):
         fields["last_verified_at"] = now()
@@ -504,7 +506,7 @@ def do_feedback(mid: str, outcome: str, note: str, source: str = "") -> dict:
         fields["provenance"] = f"verified:{source}"
     events.note(id=mid[:8], outcome=outcome, kind=l["kind"], scope=l["scope"],
                 conf_before=round(l["confidence"], 2), conf_after=round(conf, 2),
-                retired=status == "retired" and l["status"] != "retired", has_source=bool(source))
+                retired=status == "retired" and l["status"] != "retired", has_source=bool(source), account=account or None)
     return patch(mid, **fields)
 
 
@@ -784,13 +786,16 @@ def lesson_promote(id: str, kind: str, trigger: str, rule: str | None = None, sc
 
 @mcp.tool()
 @safe
-def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "") -> str:
+def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "", session: str = "") -> str:
     """Report on a recalled memory: confirmed (checked, still true), helped (applied and it was right),
     contradicted (wrong or no longer true), noise (matched but useless). confirmed/helped refresh its
     verification date; contradictions lower confidence and eventually retire it. Pass source (a doc URL or
     the command you ran) to upgrade an `inferred` memory to verified: nothing else can promote it. For a
-    contradicted fact, follow up with lesson_supersede carrying the new value."""
-    l = do_feedback(id, outcome, note, source)
+    contradicted fact, follow up with lesson_supersede carrying the new value. Pass session (your session id,
+    printed at session start) so the report records which Claude account it came from: tools and config differ
+    between accounts, and a contradiction may hold only in one."""
+    account = (presence.get(session) or {}).get("account", "") if session else ""
+    l = do_feedback(id, outcome, note, source, account)
     tail = " (auto-retired: wrong more often than right)." if l["status"] == "retired" else "."
     hint = ("\nIf the world changed rather than the memory being wrong, lesson_supersede it with the new value."
             if outcome == "contradicted" and l["status"] != "retired" else "")
@@ -968,7 +973,8 @@ async def _prompt(request: Request) -> Response:
     pr = body.get("presence") or {}
     sess = (body.get("session_id") or "")[:12]
     if sess:
-        presence.update(sess, ask=text, root=pr.get("root"), branch=pr.get("branch"), cwd=pr.get("cwd"))
+        presence.update(sess, ask=text, root=pr.get("root"), branch=pr.get("branch"), cwd=pr.get("cwd"),
+                        account=pr.get("account"))
     if extra:
         # Only the recording guidance. This used to append the top six memories of the named scope with no relevance
         # check at all: on 2026-09-10 a question about lock policy that said "platform" got 6,970 characters of GCP
@@ -1163,7 +1169,8 @@ def hook_fields(request: Request, body: dict | None = None) -> dict:
     """Hooks identify themselves and their Claude session, so server events can be tied to a chat."""
     q, b = request.query_params, body or {}
     sess = q.get("session") or b.get("session_id") or ""
-    return {"session": sess[:12] or None, "hook": q.get("hook") or b.get("hook") or None}
+    return {"session": sess[:12] or None, "hook": q.get("hook") or b.get("hook") or None,
+            "account": q.get("account") or b.get("account") or None}
 
 
 async def json_body(request: Request) -> dict:

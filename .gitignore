@@ -1,20 +1,19 @@
-# secrets
-.llm_key
-*.key
-.env
 
+# hand-made backups from before this was a repo; git is the history now
 # runtime output, not source
+# secrets
+# transcript-derived data (distilled from private sessions; memories live in Qdrant, not here)
+*.bak
+*.bak.*
+*.key
+*.pyc
+.env
+.last_gc
+.last_report_seen
+.llm_key
+__pycache__/
 logs/
 reports/
 state/
-.last_gc
-.last_report_seen
-__pycache__/
-*.pyc
-
-# hand-made backups from before this was a repo; git is the history now
-*.bak
-*.bak.*
-
-# transcript-derived data (distilled from private sessions; memories live in Qdrant, not here)
+state/account-cache.json
 tools/import-*.json

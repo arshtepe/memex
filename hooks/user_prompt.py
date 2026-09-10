@@ -224,7 +224,9 @@ if __name__ == "__main__":
             run.set(context_chars=len(ctx))
             raw = post("/prompt", {"text": text, "scope": scope, "extra_scope": ",".join(extra),
                                    "session_id": sess, "hook": "user_prompt", "context": ctx,
-                                   "presence": {k: WHERE.get(k) for k in ("root", "branch", "cwd")},
+                                   "account": run.rec.get("account"),
+                                   "presence": {**{k: WHERE.get(k) for k in ("root", "branch", "cwd")},
+                                                "account": run.rec.get("account")},
                                    "trigger": "risk" if risk else ("extra_scope" if extra else "all")},
                        timeout=24.0)      # selector may take ~20s on a cold prefix; settings.json allows 30s
             ids_in = set(re.findall(r"- \[([0-9a-f-]{8,})\]", raw))

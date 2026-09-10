@@ -48,7 +48,7 @@ def _save() -> None:
 
 
 def update(session: str, *, status: str | None = None, ask: str | None = None, root: str | None = None,
-           branch: str | None = None, cwd: str | None = None) -> dict:
+           branch: str | None = None, cwd: str | None = None, account: str | None = None) -> dict:
     now = time.time()
     with _mu:
         _load()
@@ -58,7 +58,7 @@ def update(session: str, *, status: str | None = None, ask: str | None = None, r
             e["status"], e["status_at"] = " ".join(status.split())[:200], now
         if ask:
             e["ask"], e["ask_at"] = " ".join(ask.split())[:160], now
-        for k, v in (("root", root), ("branch", branch), ("cwd", cwd)):
+        for k, v in (("root", root), ("branch", branch), ("cwd", cwd), ("account", account)):
             if v:
                 e[k] = v
         _save()
@@ -74,7 +74,8 @@ def describe(e: dict, now: float | None = None) -> str:
     br = f"@{e['branch']}" if e.get("branch") else ""
     explicit = e.get("status") and now - e.get("status_at", 0) < EXPLICIT_WINS_S
     what = e["status"] if explicit else (f"asked: {e['ask']}" if e.get("ask") else "no activity reported")
-    return f"{e['session'][:8]} in {where}{br}, {round((now - e['updated']) / 60)}m ago: {what}"
+    acct = f" [{e['account']}]" if e.get("account") else ""
+    return f"{e['session'][:8]}{acct} in {where}{br}, {round((now - e['updated']) / 60)}m ago: {what}"
 
 
 def _find(session: str) -> str | None:

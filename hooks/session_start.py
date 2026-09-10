@@ -19,6 +19,7 @@ except (AttributeError, ValueError):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scopes import org_for, repo_for  # noqa: E402
 from hooklog import Run  # noqa: E402
+import account  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 try:
@@ -33,7 +34,7 @@ sess = (payload.get("session_id") or "")
 
 try:
     url = "http://127.0.0.1:8765/context?" + urllib.parse.urlencode(
-        {"scope": scope, "session": sess, "hook": "session_start"})
+        {"scope": scope, "session": sess, "hook": "session_start", "account": run.rec.get("account") or ""})
     t = time.perf_counter()
     with urllib.request.urlopen(url, timeout=4) as r:
         body = r.read().decode()
@@ -49,8 +50,13 @@ try:
     with urllib.request.urlopen("http://127.0.0.1:8765/presence?" + urllib.parse.urlencode({"session": sess}),
                                 timeout=3) as r:
         board = r.read().decode()
-    if board.strip():
-        print("\n## Sessions\n\n" + board)
+    try:
+        mine = account.render(account.detect(cwd))
+    except Exception as e:  # noqa: BLE001
+        mine = ""
+        run.set(account_error=f"{type(e).__name__}: {e}"[:200])
+    if board.strip() or mine:
+        print("\n## Sessions\n\n" + (mine + "\n\n" if mine else "") + board)
     run.set(presence_lines=board.count("\n"))
 except Exception as e:
     run.set(presence_error=f"{type(e).__name__}: {e}"[:200])
