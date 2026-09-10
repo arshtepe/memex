@@ -614,6 +614,29 @@
     "19172054"
    ],
    "_note": "live call 2026-09-10 11:30:11Z, session 7b489935, replayed verbatim from selector.call user_msg. The session then ran gcloud and cloud-sql-proxy against dev instead of using tools/firebase-auth-cli/artem.sh, which 6bcca35e names."
+  },
+  {
+   "id": "REAL-finish-test-dev",
+   "task": "in this case finish and lets tet it on dev",
+   "must": [
+    "d79a1666",
+    "94223be9"
+   ],
+   "allow": [
+    "68662f01",
+    "813c50da",
+    "91f09a7f",
+    "4b899107",
+    "d103a1d2",
+    "c8bf11e6",
+    "8d1c4e3e",
+    "510df6c3",
+    "3a9565e7",
+    "c0f93126"
+   ],
+   "must_not": [],
+   "context": "working in: platform, branch artem/pla-11922-etsy-email-identity\nrecent asks: but use same task as for prev PR | [Request interrupted by user] | wait do we need to update our ouath app on etsy side to get new scope?\nlast reply ended: ...-prefix fallback for shopless accounts, plus the two carried-over fixes and the JSDoc I'd deleted restored. I stopped before `generate:openapi` and the commit when you interrupted. Want me to finish the PR so you can deploy to dev and settle the scope question with one reconnect?",
+   "_note": "live miss 2026-09-10 13:37Z, session 7b489935: selector answered NONE. 'finish' = commit + PR in platform, 'test it on dev' = verify a dev deploy as Artem (94223be9); d79a1666 is the platform ticket/PR/dev-deploy reference."
   }
  ]
 }
