@@ -236,6 +236,37 @@ def session_behaviour(day: str) -> dict:
             "stop_blocks": stop_blocks, "stop_blocks_still_valid": stop_would_block}
 
 
+# A feedback note that proposes a change. On 2026-09-10 the first check-in answers carried four such corrections
+# ("its CHECK line says port 3088; this checkout's .env uses PORT=3009", "two gaps worth adding", the tagging trap
+# that fired three times) and they sat unread in the evidence text, because nothing surfaced them.
+SUGGESTS_EDIT = re.compile(r"\b(gaps? worth|worth (?:adding|noting)|one (?:addition|extension)|extension worth|should also say|"
+                           r"traps? that (?:actually )?fired|says .{1,60}?(?:but|while|whereas|;) .{0,40}\buses\b|"
+                           r"check line says|no longer (?:true|works|exists|holds)|outdated|out of date|is wrong|was wrong|"
+                           r"incorrect|inaccurate|not (?:true|accurate) (?:any ?more|now)|only (?:true|works|holds) (?:in|for|when))", re.I)
+NOTE_LINE = re.compile(r"^\[(helped|confirmed|contradicted|noise|not_used) (\d{4}-\d{2}-\d{2})(?:, ([^\]]+))?\] (.+)$")
+
+
+def suggested_edits(points: list[dict], since: str) -> list[dict]:
+    """Feedback notes since `since` that contradict a memory or propose a change to it."""
+    out = []
+    for p in points:
+        l = p["payload"]
+        if l.get("status") != "active":
+            continue
+        born = str(l.get("created_at") or "")[:10]
+        for line in (l.get("evidence") or "").splitlines():
+            m = NOTE_LINE.match(line.strip())
+            # a note older than this version of the memory was carried over by lesson_supersede: already handled
+            if not m or m.group(2) < since or m.group(2) < born:
+                continue
+            outcome, day, account, note = m.groups()
+            if outcome == "contradicted" or SUGGESTS_EDIT.search(note):
+                out.append({"id": str(p["id"])[:8], "kind": l.get("kind"), "outcome": outcome, "day": day,
+                            "account": account or "", "note": note, "when": (l.get("trigger") or "")[:90]})
+    out.sort(key=lambda r: (r["outcome"] != "contradicted", r["day"]), reverse=False)
+    return out
+
+
 def feedback_signals(day: str, points: list[dict]) -> dict:
     """Is anyone telling the store which memories were right? Session reports, the Stop-hook gate, auto signals."""
     logs = os.path.join(ROOT, "logs")
@@ -325,6 +356,12 @@ def render(day: str, store: dict, sess: dict, blocks: dict, verdict: str, fbs: d
               f"- auto signals, last run {fbs['auto_last_run'] or 'never'}: {fbs['auto_counts'] or '-'}",
               f"- store counters: {fbs['store_counters']} | flagged for review: {fbs['needs_review']}",
               f"- review queues: {fbs['review_queues'] or 'empty'}"]
+        if fbs.get("suggested_edits"):
+            L += ["", "## Feedback that asks for an edit", "",
+                  "Sessions reported these while using the memory. Apply each with lesson_supersede (or record the gap "
+                  "as its own memory), then it drops off this list once the note is older than two days.", ""]
+            L += [f"- `{r['id']}` ({r['kind']}) **{r['outcome']}** {r['day']}{', ' + r['account'] if r['account'] else ''}: "
+                  f"{r['note'][:400]}\n  WHEN: {r['when']}" for r in fbs["suggested_edits"]]
 
     def section(title, rows, fmt):
         if not rows:
@@ -357,6 +394,7 @@ def main() -> int:
     sess = session_behaviour(a.date)
     blocks = block_sizes()
     fbs = feedback_signals(a.date, points)
+    fbs["suggested_edits"] = suggested_edits(points, (dt.date.fromisoformat(a.date) - dt.timedelta(days=2)).isoformat())
     payload = {"feedback": fbs, "store": {k: v for k, v in store.items() if k != "duplicate_pairs"} |
                         {"duplicate_pairs": store["duplicate_pairs"][:6]},
                "sessions": sess, "block_tokens": blocks}
