@@ -899,10 +899,12 @@ async def _prompt(request: Request) -> Response:
         hits = do_recall(text, scopes, 3, None, min_score=GUARDRAIL_MIN_SCORE, count=False,
                          timeout=selector.PROMPT_TIMEOUT, cosine_fallback=trigger in ("risk", "extra_scope"),
                          purpose="prompt", context=(body.get("context") or "")[:2000] or None)
-        # notes are session carry-over, not guardrails. On 2026-09-09 a 2-day-old handoff note was the
-        # top prompt-time match 21 times, mostly against CI notifications.
-        dropped = [h["id"][:8] for h in hits if h["kind"] not in ("preference", "lesson", "finding")]
-        hits = [h for h in hits if h["kind"] in ("preference", "lesson", "finding")]
+        # Only notes are held back: they are session carry-over, and on 2026-09-09 a 2-day-old handoff note
+        # was the top prompt-time match 21 times. This used to pass only preference/lesson/finding, a cosine-era
+        # noise filter that silently dropped every reference and procedure. On 2026-09-10 that meant the
+        # memory naming artem.sh (a reference) could never reach a session asking how to verify a dev deploy.
+        dropped = [h["id"][:8] for h in hits if h["kind"] == "note"]
+        hits = [h for h in hits if h["kind"] != "note"]
         events.note(injected_ids=[h["id"][:8] for h in hits], dropped_kind_ids=dropped or None)
         if hits:
             out.append("## From memory, before you act\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits))
