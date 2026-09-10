@@ -15,6 +15,7 @@ from __future__ import annotations  # hooks may run under macOS system python 3.
 import hashlib
 import json
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -25,6 +26,20 @@ from hooklog import Run  # noqa: E402
 STATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state")
 EVERY = 2            # human prompts between two asks, so a busy session is not asked every turn
 MAX_IDS = 6
+# Ask only when the turn ends with the work finished (Artem, 2026-09-10: "it should send feedback only when task
+# completed"). Mid-task a session cannot yet say whether a memory helped, and a check-in there interrupts the work.
+FINISHED = re.compile(r"\b(committed|pushed|merged|deployed|shipped|released|fixed|done|finished|complete[d]?|"
+                      r"(?:all )?tests? pass(?:ed|es)?|all ok|is live|opened (?:a |the )?pr|pr #\d+ (?:is )?(?:open|green|merged))\b", re.I)
+UNFINISHED = re.compile(r"(\?\s*$|\b(should i|want me to|do you want|which (?:one|should)|let me know|shall i|"
+                        r"in the background|once it (?:finishes|completes)|still running|will report|when it finishes|"
+                        r"waiting (?:for|on)|next step|not yet|blocked|haven'?t|could not|couldn'?t|failed|in flight|still need|"
+                        r"pending|i'?ll |i will |i'm going to|about to)\b)", re.I)
+
+
+def finished(last_text: str) -> bool:
+    """The session's last message reports an outcome and does not hand a question or unfinished work back."""
+    tail = " ".join(last_text.split())[-600:]
+    return bool(FINISHED.search(tail)) and not UNFINISHED.search(tail)
 
 
 def key(session_id: str) -> str:
@@ -40,9 +55,9 @@ def read_json(path: str, default):
         return default
 
 
-def scan(transcript: str) -> tuple[int, set[str]]:
-    """(human prompts so far, 8-char ids this session already reported on)"""
-    n, reported = 0, set()
+def scan(transcript: str) -> tuple[int, set[str], str]:
+    """(human prompts so far, 8-char ids this session already reported on, the last assistant text)"""
+    n, reported, last = 0, set(), ""
     for line in open(transcript, errors="ignore"):
         try:
             m = json.loads(line)
@@ -59,7 +74,9 @@ def scan(transcript: str) -> tuple[int, set[str]]:
             for b in c:
                 if isinstance(b, dict) and b.get("type") == "tool_use" and str(b.get("name", "")).endswith("lesson_feedback"):
                     reported.add(str((b.get("input") or {}).get("id") or "")[:8])
-    return n, reported
+                if isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip():
+                    last = b["text"]
+    return n, reported, last
 
 
 def main() -> int:
@@ -80,7 +97,7 @@ def main() -> int:
     delivered = list(dict.fromkeys(x[:8] for x in open(seen).read().split() if x))
     asked_path = os.path.join(STATE, "feedback-asked", key(sess) + ".json")
     st = read_json(asked_path, {"asked": [], "last_ask_at_prompt": 0})
-    n_prompts, reported = scan(path)
+    n_prompts, reported, last_text = scan(path)
     pending = [i for i in delivered if i not in reported and i not in st["asked"]]
     run.set(delivered=len(delivered), reported=len(reported & set(delivered)), n_prompts=n_prompts,
             pending=pending or None)
@@ -92,6 +109,9 @@ def main() -> int:
         return 0
     if n_prompts < EVERY and not st["last_ask_at_prompt"]:
         run.done(decision="skipped_too_early")      # give the session a turn to act on what it was given
+        return 0
+    if not finished(last_text):
+        run.done(decision="skipped_unfinished", report_tail=" ".join(last_text.split())[-160:])
         return 0
     ask = pending[-MAX_IDS:]
     try:
@@ -125,6 +145,13 @@ def main() -> int:
         "true only in another account or setup: say which in the note), or not_used (it did not fit the task or you "
         "never acted on it; no penalty). Load the tool first with ToolSearch \"select:mcp__lessons__lesson_feedback\". "
         "One short note each, then end the turn without repeating your earlier reply.")
+    try:   # so an answer that omits `session` can still be tied to this session and its account
+        req = urllib.request.Request("http://127.0.0.1:8765/feedback/expect", data=json.dumps(
+            {"session_id": sess, "account": run.rec.get("account"), "ids": ask}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:  # noqa: BLE001
+        pass
     run.done(decision="asked", asked=ask)
     print(json.dumps({"decision": "block", "reason": reason}))
     return 0

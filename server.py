@@ -16,6 +16,7 @@ Everything served back is framed as guidance from the past, not the current stat
 """
 import asyncio
 import datetime as dt
+import time
 import functools
 import hashlib
 import json
@@ -813,6 +814,12 @@ def lesson_promote(id: str, kind: str, trigger: str, rule: str | None = None, sc
     return f"Promoted {id} to {l['id']} ({l['kind']}, scope {l['scope']}).\n\n{fmt(l)}"
 
 
+# Stop-hook check-in asks: 8-char id -> (session, account, time). A session started before `session` existed on
+# this tool never passes it (its tool list is loaded at start), so on 2026-09-10 all 14 answers from three other
+# sessions arrived with no account. The hook knows who it asked; this ties the answer back without the model.
+_EXPECT: dict[str, tuple[str, str, float]] = {}
+
+
 @mcp.tool()
 @safe
 def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "", session: str = "") -> str:
@@ -824,7 +831,15 @@ def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "", ses
     contradicted fact, follow up with lesson_supersede carrying the new value. Pass session (your session id,
     printed at session start) so the report records which Claude account it came from: tools and config differ
     between accounts, and a contradiction may hold only in one."""
+    exp = _EXPECT.get((id or "")[:8])
+    exp = exp if exp and time.time() - exp[2] < 3600 else None
+    if not session and exp:
+        session = exp[0]
+        events.note(session_from="check-in")
     account = (presence.get(session) or {}).get("account", "") if session else ""
+    if not account and exp and locks.same_session(exp[0], session):
+        account = exp[1]
+    events.note(session=session[:12] or None)
     l = do_feedback(id, outcome, note, source, account)
     tail = " (auto-retired: wrong more often than right)." if l["status"] == "retired" else "."
     hint = ("\nIf the world changed rather than the memory being wrong, lesson_supersede it with the new value."
@@ -1347,6 +1362,17 @@ async def session_end(request: Request) -> Response:
         presence.end(sess)
         events.note(released=len(gone))
         return JSONResponse({"released": len(gone)})
+
+
+@mcp.custom_route("/feedback/expect", methods=["POST"])
+async def feedback_expect(request: Request) -> Response:
+    """hooks/stop_feedback.py: "I just asked this session about these ids"."""
+    b = await json_body(request)
+    sess, acct = (b.get("session_id") or "")[:12], b.get("account") or ""
+    with events.span("http.feedback_expect", session=sess or None, n=len(b.get("ids") or [])):
+        for i in b.get("ids") or []:
+            _EXPECT[str(i)[:8]] = (sess, acct, time.time())
+        return JSONResponse({"ok": True})
 
 
 @mcp.custom_route("/lessons/brief", methods=["GET"])

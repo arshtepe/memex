@@ -13,11 +13,12 @@ tmp = tempfile.mkdtemp()
 TR = os.path.join(tmp, "t.jsonl")
 
 
-def transcript(prompts, reported=()):
+def transcript(prompts, reported=(), last="Fixed it and committed as abc123; all tests pass."):
     with open(TR, "w") as fh:
         for i in range(prompts):
             fh.write(json.dumps({"type": "user", "message": {"content": f"human prompt {i}"}}) + "\n")
             fh.write(json.dumps({"type": "user", "message": {"content": "<task-notification>x</task-notification>"}}) + "\n")
+        fh.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": last}]}}) + "\n")
         for r in reported:
             fh.write(json.dumps({"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "name": "mcp__lessons__lesson_feedback", "input": {"id": r, "outcome": "helped"}}]}}) + "\n")
@@ -68,6 +69,14 @@ clean(); seen(A); transcript(1)
 with open(TR, "a") as fh:
     fh.write(json.dumps({"type": "user", "message": {"content": "Stop hook feedback:\nBefore finishing..."}}) + "\n")
 check("a Stop hook's own message is not a prompt", run()[1], None)
+clean(); seen(A); transcript(3, last="I changed the handler. Should I also update the tests?")
+check("turn ends with a question: no ask", run()[1], None)
+transcript(3, last="Build is running in the background; I will report when it finishes.")
+check("work still running: no ask", run()[1], None)
+transcript(3, last="Here is how the selector works: it reads the whole index.")
+check("an explanation, no outcome: no ask", run()[1], None)
+transcript(3, last="Deployed to dev and verified with a live call; PR #8548 is green.")
+check("turn ends with the work finished: asks", run()[1], "block")
 clean()
 print("ALL OK" if not bad else f"{bad} FAILURES")
 sys.exit(1 if bad else 0)
