@@ -37,6 +37,18 @@ _checkouts: dict[str, dict] = {}  # root -> {remote, branch, last_seen}
 _loaded = False
 
 
+def same_session(a: str | None, b: str | None) -> bool:
+    """Session ids reach this table at different lengths: the guard sends the first 12 characters of the real id,
+    while a model calling path_lock passes whatever it saw (8 characters in status lines, 12 at session start,
+    or the full UUID). On 2026-09-10 session 7b489935 passed 8 and was blocked by its own lease. Treat one id as
+    the same session when it is a prefix of the other, at least 8 characters long."""
+    if not a or not b:
+        return False
+    a, b = a.strip().lower(), b.strip().lower()
+    n = min(len(a), len(b))
+    return n >= 8 and a[:n] == b[:n]
+
+
 def norm(path: str) -> str:
     """Canonical display form (forward slashes, drive upper-case). Comparisons go through pathkey, which is
     case-insensitive for Windows paths: this runs in a Linux container whose os.path would not be."""
@@ -83,7 +95,7 @@ def _view(l: dict, now: float) -> dict:
 
 def conflicts(session: str, path: str, now: float | None = None) -> list[dict]:
     now = now or time.time()
-    return [_view(l, now) for l in _locks if l["session"] != session and overlaps(l["path"], path)]
+    return [_view(l, now) for l in _locks if not same_session(l["session"], session) and overlaps(l["path"], path)]
 
 
 def free_checkouts(remote: str | None, exclude_root: str | None, now: float, session: str | None = None) -> list[dict]:
@@ -94,7 +106,7 @@ def free_checkouts(remote: str | None, exclude_root: str | None, now: float, ses
     for root, info in _checkouts.items():
         if info.get("remote") != remote or pathkey.key(root) == pathkey.key(exclude_root or ""):
             continue
-        busy = [l for l in _locks if overlaps(l["path"], root) and l["session"] != session]
+        busy = [l for l in _locks if overlaps(l["path"], root) and not same_session(l["session"], session)]
         out.append({"root": root, "branch": info.get("branch"), "busy_by": sorted({l["session"] for l in busy}) or None})
     out.sort(key=lambda c: (c["busy_by"] is not None, c["root"]))
     return out
@@ -116,7 +128,7 @@ def check(session: str, path: str, *, whole_checkout: bool = False, root: str | 
             return {"allowed": False, "target": target, "whole_checkout": whole_checkout, "holders": found,
                     "free_checkouts": free_checkouts(remote, root, now, session)}
         if lease:
-            mine = next((l for l in _locks if l["session"] == session and contains(l["path"], target)), None)
+            mine = next((l for l in _locks if same_session(l["session"], session) and contains(l["path"], target)), None)
             if mine:
                 mine["last"] = now
                 mine["expires"] = max(mine["expires"], now + (LEASE_TTL if mine["kind"] == "lease" else 0))
@@ -142,8 +154,8 @@ def acquire(session: str, path: str, purpose: str = "", ttl_s: float | None = No
         stolen = []
         if found and force:
             stolen = found
-            _locks[:] = [l for l in _locks if not (l["session"] != session and overlaps(l["path"], target))]
-        _locks[:] = [l for l in _locks if not (l["session"] == session and contains(target, l["path"]))]
+            _locks[:] = [l for l in _locks if not (not same_session(l["session"], session) and overlaps(l["path"], target))]
+        _locks[:] = [l for l in _locks if not (same_session(l["session"], session) and contains(target, l["path"]))]
         _locks.append({"path": target, "session": session, "kind": "lock", "purpose": purpose or None,
                        "since": now, "last": now, "expires": now + (ttl_s or EXPLICIT_TTL),
                        "root": norm(root) if root else None, "remote": remote, "branch": branch})
@@ -156,7 +168,7 @@ def release(session: str, path: str | None = None) -> list[dict]:
     now = time.time()
     with _mu:
         _load()
-        gone = [l for l in _locks if l["session"] == session and (path is None or contains(norm(path), l["path"]))]
+        gone = [l for l in _locks if same_session(l["session"], session) and (path is None or contains(norm(path), l["path"]))]
         _locks[:] = [l for l in _locks if l not in gone]
         _save()
         return [_view(l, now) for l in gone]
