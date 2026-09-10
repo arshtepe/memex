@@ -83,8 +83,9 @@ session start, and guardrails when a prompt is about to do something risky.
   when the memory comes from a correction put the claim that was wrong in `wrong_prior`.
 - `note_record` (or `/note`) for short-term context: constraints still in force, decisions, artifacts,
   next step. It expires on its own.
-- Report back with `lesson_feedback` after acting on a recalled memory, passing your session id as
-  `session` so the report records which account it came from. A memory that is never contradicted and
+- Report back with `lesson_feedback` after acting on any memory you were given (session start, the
+  prompt hook, or a recall), passing your session id as `session` so the report records which account
+  it came from. `not_used` is a valid answer and costs the memory nothing. A memory that is never contradicted and
   never confirmed is dead weight.
 - `scope` is one level: `repo:<name>`, `org:speechify` / `org:wywallet` / `org:personal`, or `global`.
   Session start prints the scopes to use.

@@ -56,6 +56,11 @@
             "type": "command",
             "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/stop_check.py\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/stop_feedback.py\"",
+            "timeout": 10
           }
         ]
       }

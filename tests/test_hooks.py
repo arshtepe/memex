@@ -40,6 +40,7 @@ def main() -> int:
         ("path_guard.py", {**base, "hook_event_name": "PreToolUse", "tool_name": "Edit",
                            "tool_input": {"file_path": os.path.join(cwd, "tests", "smoke-target.txt")}}, {0, 2}),
         ("stop_check.py", {**base, "hook_event_name": "Stop", "stop_hook_active": False}, {0}),
+        ("stop_feedback.py", {**base, "hook_event_name": "Stop", "stop_hook_active": False}, {0}),
         ("write_handoff.py", {**base, "hook_event_name": "PreCompact", "trigger": "manual", "transcript_path": "/nonexistent"}, {0}),
         ("session_end.py", {**base, "hook_event_name": "SessionEnd", "reason": "other"}, {0}),
     ]

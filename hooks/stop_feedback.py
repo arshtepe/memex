@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Stop hook: ask the session, once per memory, whether the memories it was given helped.
+
+Why this exists (2026-09-10): real sessions sent lesson_feedback 8 times in three days and 0 times that day.
+Every one of those came right after a lessons_recall, whose output ends with "report with lesson_feedback", or
+after Artem told the session to fix a memory. Once memories started arriving through the prompt hook, nothing
+put that request next to them, and a side duty that serves only future sessions does not get done unprompted.
+Only the session that acted on a memory can say it was WRONG, so it is asked, briefly, at the end of a turn.
+
+Rules: only memories the prompt hook delivered to this session (state/seen); never asks about one twice; at
+most one ask per EVERY human prompts; never when another Stop hook already blocked this turn; fails open.
+"""
+from __future__ import annotations  # hooks may run under macOS system python 3.9
+
+import hashlib
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hooklog import Run  # noqa: E402
+
+STATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state")
+EVERY = 2            # human prompts between two asks, so a busy session is not asked every turn
+MAX_IDS = 6
+
+
+def key(session_id: str) -> str:
+    # same key as user_prompt.seen_path, so both hooks agree on which file belongs to a session
+    return hashlib.sha1((session_id or "nosession").encode()).hexdigest()[:16]
+
+
+def read_json(path: str, default):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def scan(transcript: str) -> tuple[int, set[str]]:
+    """(human prompts so far, 8-char ids this session already reported on)"""
+    n, reported = 0, set()
+    for line in open(transcript, errors="ignore"):
+        try:
+            m = json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        c = (m.get("message") or {}).get("content")
+        if m.get("type") == "user":
+            text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c or [] if isinstance(b, dict) and b.get("type") == "text")
+            if text.strip() and not text.lstrip().startswith(("<", "[Request interrupted")):
+                n += 1
+        elif m.get("type") == "assistant" and isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict) and b.get("type") == "tool_use" and str(b.get("name", "")).endswith("lesson_feedback"):
+                    reported.add(str((b.get("input") or {}).get("id") or "")[:8])
+    return n, reported
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:  # noqa: BLE001
+        return 0
+    run = Run("stop_feedback", payload)
+    sess = payload.get("session_id") or ""
+    if payload.get("stop_hook_active"):
+        run.done(decision="skipped_already_blocked_once")
+        return 0
+    path = payload.get("transcript_path") or ""
+    seen = os.path.join(STATE, "seen", key(sess))
+    if not sess or not path or not os.path.exists(path) or not os.path.exists(seen):
+        run.done(decision="skipped_nothing_delivered")
+        return 0
+    delivered = list(dict.fromkeys(x[:8] for x in open(seen).read().split() if x))
+    asked_path = os.path.join(STATE, "feedback-asked", key(sess) + ".json")
+    st = read_json(asked_path, {"asked": [], "last_ask_at_prompt": 0})
+    n_prompts, reported = scan(path)
+    pending = [i for i in delivered if i not in reported and i not in st["asked"]]
+    run.set(delivered=len(delivered), reported=len(reported & set(delivered)), n_prompts=n_prompts,
+            pending=pending or None)
+    if not pending:
+        run.done(decision="skipped_nothing_pending")
+        return 0
+    if st["last_ask_at_prompt"] and n_prompts - st["last_ask_at_prompt"] < EVERY:
+        run.done(decision="skipped_rate_limit")
+        return 0
+    if n_prompts < EVERY and not st["last_ask_at_prompt"]:
+        run.done(decision="skipped_too_early")      # give the session a turn to act on what it was given
+        return 0
+    ask = pending[-MAX_IDS:]
+    try:
+        url = "http://127.0.0.1:8765/lessons/brief?" + urllib.parse.urlencode(
+            {"ids": ",".join(ask), "session": sess, "hook": "stop_feedback"})
+        with urllib.request.urlopen(url, timeout=3) as r:
+            brief = {b["id"]: b for b in json.loads(r.read().decode())}
+    except Exception as e:  # noqa: BLE001
+        run.done(decision="allowed_server_error", error=f"{type(e).__name__}: {e}"[:200])
+        return 0
+    ask = [i for i in ask if (brief.get(i) or {}).get("status") == "active"]
+    # record the ask before making it: whatever the session does, it is never asked about these again
+    st = {"asked": st["asked"] + ask + [i for i in pending if i not in ask and i in brief], "last_ask_at_prompt": n_prompts}
+    try:
+        os.makedirs(os.path.dirname(asked_path), exist_ok=True)
+        with open(asked_path, "w") as fh:
+            json.dump(st, fh)
+    except OSError:
+        pass
+    if not ask:
+        run.done(decision="skipped_none_active")
+        return 0
+    lines = "\n".join(f"- [{i}] ({brief[i]['kind']}) WHEN: {brief[i]['trigger']}" for i in ask)
+    reason = (
+        "Memory check-in, asked once per memory. Earlier in this session the prompt hook gave you these memories, "
+        f"and you have not reported on them:\n{lines}\n\n"
+        f"For each, call lesson_feedback(id, outcome, note, session=\"{sess[:12]}\") with one outcome: helped (you "
+        "applied it and it was right), confirmed (you checked it and it still holds), contradicted (it was wrong, or "
+        "true only in another account or setup: say which in the note), or not_used (it did not fit the task or you "
+        "never acted on it; no penalty). Load the tool first with ToolSearch \"select:mcp__lessons__lesson_feedback\". "
+        "One short note each, then end the turn without repeating your earlier reply.")
+    run.done(decision="asked", asked=ask)
+    print(json.dumps({"decision": "block", "reason": reason}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:  # noqa: BLE001  a broken check-in must never trap a session
+        sys.exit(0)

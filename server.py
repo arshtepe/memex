@@ -89,7 +89,9 @@ PROVENANCE = ("verified", "observed", "inferred")   # verified may carry ":<sour
 
 # ---- evolution rules ---------------------------------------------------------
 START_CONF = 0.50
-DELTA = {"helped": +0.15, "confirmed": +0.10, "contradicted": -0.30, "noise": -0.20}
+DELTA = {"helped": +0.15, "confirmed": +0.10, "contradicted": -0.30, "noise": -0.20,
+         # delivered but never acted on: says the selector picked it for the wrong task, nothing about the memory
+         "not_used": 0.0}
 RETIRE_BELOW = 0.15
 INJECT_MIN_CONF = 0.30
 STALE_DAYS = 120           # never recalled for this long -> review candidate
@@ -116,12 +118,13 @@ GUIDANCE = ("These are memories from past sessions, not the current state of the
             "CHECK line (or the equivalent command) and read the answer before you act or claim anything "
             "that depends on it. A memory can tell you what to check and what it was last time; it cannot "
             "tell you what is true now.\n"
-            "Then report with lesson_feedback: confirmed, helped, contradicted, or noise, passing your session id as `session`.")
+            "Then report with lesson_feedback: confirmed, helped, contradicted, noise or not_used, passing your session id as `session`.")
 
 FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "provenance", "wrong_prior",
           "confidence", "times_recalled", "times_helped", "times_contradicted", "status", "superseded_by",
           "created_at", "last_verified_at", "expires_at", "updated_at",
-          "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned")
+          "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
+          "times_unused", "judge_misfit")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -488,6 +491,9 @@ def do_feedback(mid: str, outcome: str, note: str, source: str = "", account: st
     if outcome not in DELTA:
         raise ValueError(f"outcome must be one of: {', '.join(DELTA)}")
     l = get_lesson(mid)
+    if outcome == "not_used":
+        events.note(id=mid[:8], outcome=outcome, kind=l["kind"], scope=l["scope"], account=account or None)
+        return patch(mid, times_unused=int(l.get("times_unused") or 0) + 1)
     helped = l["times_helped"] + (outcome in ("helped", "confirmed"))
     contra = l["times_contradicted"] + (outcome == "contradicted")
     conf = max(0.0, min(1.0, l["confidence"] + DELTA[outcome]))
@@ -511,7 +517,10 @@ def do_feedback(mid: str, outcome: str, note: str, source: str = "", account: st
 
 
 JUDGE_WEIGHT = 0.5          # a judged verdict moves confidence half as far as a session's own feedback
-JUDGE_VERDICTS = {"followed": "helped", "wrong_memory": "noise", "contradicted": "contradicted"}
+# Only "followed" moves confidence. wrong_memory is the selector's mistake, not the memory's (on 59 labelled
+# deliveries 4 of 24 such verdicts were false, and a good memory sent to the wrong task is still good), so it only
+# counts as judge_misfit. The judge cannot tell whether a memory is TRUE: its "contradicted" goes to a person.
+JUDGE_VERDICTS = {"followed": "helped"}
 
 
 def do_judged_feedback(mid: str, verdict: str, delivery: str) -> dict:
@@ -530,10 +539,12 @@ def do_judged_feedback(mid: str, verdict: str, delivery: str) -> dict:
     fields = {"judged": ",".join((seen + [delivery])[-50:])}
     if outcome:
         conf = max(0.0, min(1.0, l["confidence"] + JUDGE_WEIGHT * DELTA[outcome]))
-        key = {"helped": "judge_helped", "noise": "judge_noise", "contradicted": "judge_contradicted"}[outcome]
-        fields.update(confidence=conf, **{key: int(l.get(key) or 0) + 1})
-        if conf <= RETIRE_BELOW:
-            fields["needs_review"] = f"judged down to {conf:.2f} ({verdict}); retire or supersede by hand"
+        fields.update(confidence=conf, judge_helped=int(l.get("judge_helped") or 0) + 1)
+    elif verdict == "wrong_memory":
+        fields["judge_misfit"] = int(l.get("judge_misfit") or 0) + 1
+    elif verdict == "contradicted":
+        fields.update(judge_contradicted=int(l.get("judge_contradicted") or 0) + 1,
+                      needs_review=f"judge saw a session act against it ({delivery}); check whether it is still true")
     events.note(id=mid[:8], verdict=verdict, outcome=outcome, kind=l["kind"], scope=l["scope"],
                 conf_before=round(l["confidence"], 2), conf_after=round(fields.get("confidence", l["confidence"]), 2))
     return patch(mid, **fields)
@@ -787,8 +798,9 @@ def lesson_promote(id: str, kind: str, trigger: str, rule: str | None = None, sc
 @mcp.tool()
 @safe
 def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "", session: str = "") -> str:
-    """Report on a recalled memory: confirmed (checked, still true), helped (applied and it was right),
-    contradicted (wrong or no longer true), noise (matched but useless). confirmed/helped refresh its
+    """Report on a memory you were given (at session start, by the prompt hook, or by lessons_recall):
+    confirmed (checked, still true), helped (applied and it was right), contradicted (wrong or no longer true),
+    noise (useless in general), not_used (did not fit this task or you never acted on it; no penalty). confirmed/helped refresh its
     verification date; contradictions lower confidence and eventually retire it. Pass source (a doc URL or
     the command you ran) to upgrade an `inferred` memory to verified: nothing else can promote it. For a
     contradicted fact, follow up with lesson_supersede carrying the new value. Pass session (your session id,
@@ -1317,6 +1329,17 @@ async def session_end(request: Request) -> Response:
         presence.end(sess)
         events.note(released=len(gone))
         return JSONResponse({"released": len(gone)})
+
+
+@mcp.custom_route("/lessons/brief", methods=["GET"])
+async def lessons_brief(request: Request) -> Response:
+    """hooks/stop_feedback.py: id, kind and trigger for a few ids, so the question can name what it asks about."""
+    want = [x[:8] for x in (request.query_params.get("ids") or "").split(",") if x][:20]
+    with events.span("http.lessons_brief", n=len(want), **hook_fields(request)):
+        rows = await asyncio.to_thread(all_lessons, None, None, None)
+        out = [{"id": l["id"][:8], "kind": l["kind"], "status": l["status"], "trigger": (l.get("trigger") or "")[:110]}
+               for l in rows if l["id"][:8] in want]
+        return JSONResponse(out)
 
 
 @mcp.custom_route("/health", methods=["GET"])

@@ -41,6 +41,7 @@ PROMPT_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_PROMPT_TIMEOUT", "20")) 
 BREAKER_FAILS = int(os.environ.get("LESSONS_SELECTOR_BREAKER_FAILS", "2"))
 BREAKER_OPEN_S = float(os.environ.get("LESSONS_SELECTOR_BREAKER_OPEN_S", "300"))
 WARM_EVERY = float(os.environ.get("LESSONS_SELECTOR_WARM_EVERY", "240"))
+MIN_CONF = float(os.environ.get("LESSONS_SELECTOR_MIN_CONF", "0.30"))
 INDEX_TTL = float(os.environ.get("LESSONS_SELECTOR_INDEX_TTL", "900"))   # 15 min
 TRIGGER_CHARS = int(os.environ.get("LESSONS_SELECTOR_TRIGGER_CHARS", "150"))
 RULE_CHARS = int(os.environ.get("LESSONS_SELECTOR_RULE_CHARS", "300"))
@@ -90,6 +91,10 @@ def build_index(rows: list[dict]) -> str:
     lines = []
     for l in rows:
         if l.get("kind") == "note" or l.get("status") != "active":
+            continue
+        # the same bar session start uses: a memory contradicted below it must stop reaching prompts too, or
+        # feedback only ever changes the start block (found 2026-09-10: the index took every active memory)
+        if float(l.get("confidence") if l.get("confidence") is not None else 0.5) < MIN_CONF and not l.get("pinned"):
             continue
         lines.append(f"[{l['id'][:8]}] ({l.get('kind')}, {l.get('scope')}) "
                      f"WHEN: {(l.get('trigger') or '')[:TRIGGER_CHARS]}\n"
