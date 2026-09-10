@@ -112,3 +112,18 @@ def end(session: str) -> bool:
         gone = _s.pop(k, None) is not None if k else False
         _save()
         return gone
+
+
+def clear_root(session: str, path: str | None = None) -> bool:
+    """The session no longer works in `path` (or anywhere, when None): it released it. Without this a released
+    checkout still looked occupied for 30 minutes to tools/workspace.py."""
+    with _mu:
+        _load()
+        k = _find(session)
+        if not k or not _s[k].get("root"):
+            return False
+        if path is None or pathkey.contains(path, _s[k]["root"]):
+            _s[k].pop("root", None)
+            _save()
+            return True
+        return False

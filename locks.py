@@ -225,12 +225,19 @@ def check(session: str, targets: list[dict]) -> dict:
 
 
 def claim(session: str, path: str, purpose: str = "", ttl_s: float | None = None, exclusive: bool = False,
-          force: bool = False) -> dict:
+          force: bool = False, require_free: bool = False) -> dict:
+    """require_free: grant only if no other session is working in or claiming the path, checked and claimed under
+    one mutex, so two sessions asking tools/workspace.py for a checkout at the same moment never get the same one."""
     now = time.time()
     with _mu:
         _load()
         _gc(now)
         target = norm(path)
+        if require_free:
+            busy = _others_active(session, target, now)
+            if busy:
+                return {"granted": False, "path": target, "blocking": [
+                    {"session": b["session"], "path": target, "purpose": "working here", "exclusive": False} for b in busy.values()]}
         blocking = [c for c in _st["claims"] if not same_session(c["session"], session) and overlaps(c["path"], target)
                     and (c.get("exclusive") or exclusive)]
         if exclusive:                               # an exclusive claim also needs nobody else editing inside it

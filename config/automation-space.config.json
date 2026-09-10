@@ -1,0 +1,27 @@
+{
+  "_comment": "Checkouts Claude sessions may use for work. pool: existing checkouts sessions may take when nobody is working in them and they have no uncommitted changes. New clones go to <base>/<repo>/<n>, at most max_clones per repo. clone_args like --filter=blob:none keep big monorepos light. setup: commands run once in a fresh clone.",
+  "base": "~/automation-space",
+  "repos": {
+    "platform": {
+      "remote": "git@github.com:SpeechifyInc/platform.git",
+      "default_branch": "main",
+      "pool": [
+        "~/Projects/speechify/agents/platform/1/platform",
+        "~/Projects/speechify/agents/platform/2/platform"
+      ],
+      "max_clones": 3,
+      "clone_args": [
+        "--filter=blob:none"
+      ],
+      "setup": []
+    },
+    "wynwallet-app": {
+      "remote": "git@github.com:arshtepe/wynwallet-app.git",
+      "default_branch": "main",
+      "pool": [],
+      "max_clones": 2,
+      "clone_args": [],
+      "setup": []
+    }
+  }
+}

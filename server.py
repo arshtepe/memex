@@ -1008,7 +1008,9 @@ def denial_text(d: dict) -> str:
         lines += [f"  - {l}" for l in holder_lines(d["holders"])]
         lines += ["", f"If your change belongs on `{d.get('branch')}` too, join it first: path_lock(session, \"{d['root']}\", \"<what you are doing>\"), then retry.",
                   "Otherwise do your branch elsewhere:",
-                  "  - a worktree: git worktree add ../wt-<branch> <branch>"]
+                  "  - a free checkout of your own: python3 ~/.claude/lessons-mem0/tools/workspace.py acquire "
+                  "--repo <repo> --branch <branch> --session <your id> --purpose \"...\"",
+                  "  - or a worktree: git worktree add ../wt-<branch> <branch>"]
         idle = [c for c in d.get("free_checkouts") or [] if not c.get("busy_by")]
         lines += [f"  - another checkout nobody is working in: {c['root']} (on {c.get('branch') or '?'})" for c in idle[:4]]
         return "\n".join(lines)
@@ -1018,10 +1020,12 @@ def denial_text(d: dict) -> str:
     lines += [f"  - {l}" for l in holder_lines(d["holders"])]
     lines += ["", "Do not force it. Options, ask Artem if unsure:",
               "  1. wait until they finish: a session stops counting here after 15m without changes, or when it ends",
-              "  2. do this in a worktree instead: git worktree add ../wt-<branch> <branch>"]
+              "  2. get a free checkout of your own: python3 ~/.claude/lessons-mem0/tools/workspace.py acquire "
+              "--repo <repo> --branch <branch> --session <your id> --purpose \"...\"",
+              "  3. or a worktree: git worktree add ../wt-<branch> <branch>"]
     idle = [c for c in d.get("free_checkouts") or [] if not c.get("busy_by")]
     if idle:
-        lines.append("  3. use another checkout of the same repo that nobody is working in:")
+        lines.append("  4. or one of these checkouts nobody is working in:")
         lines += [f"       {c['root']}  (on {c.get('branch') or '?'})" for c in idle[:4]]
     return "\n".join(lines)
 
@@ -1051,6 +1055,7 @@ def path_lock(session: str, path: str, purpose: str, exclusive: bool = False, tt
 def path_unlock(session: str, path: str | None = None) -> str:
     """Drop your claims under `path`, or all of them. Do it when you finish working somewhere."""
     r = locks.release(session, path)
+    presence.clear_root(session[:12], path)
     events.note(released=len(r["claims"]))
     return f"Released {len(r['claims'])} claim(s): " + (", ".join(r["claims"]) or "none held")
 
@@ -1166,6 +1171,47 @@ async def lock_check(request: Request) -> Response:
             events.note(denied=[{"type": d["type"], "path": d.get("path")} for d in r["denials"]])
         events.note(allowed=r["allowed"])
         return JSONResponse({"allowed": r["allowed"], "message": "\n\n".join(denial_text(d) for d in r["denials"])})
+
+
+@mcp.custom_route("/lock/claim", methods=["POST"])
+async def lock_claim(request: Request) -> Response:
+    """For host-side tools (tools/workspace.py): claim a path, optionally only if nobody is working in it."""
+    body = await json_body(request)
+    sess = (body.get("session_id") or "")[:12]
+    with events.span("http.lock_claim", session=sess or None, path=body.get("path"), require_free=bool(body.get("require_free"))):
+        r = locks.claim(sess, body.get("path") or "/", body.get("purpose") or "", float(body.get("ttl_s") or 0) or None,
+                        bool(body.get("exclusive")), False, bool(body.get("require_free")))
+        if r["granted"] and body.get("purpose"):
+            presence.update(sess, status=body["purpose"], root=r["path"])
+        events.note(granted=r["granted"])
+        return JSONResponse(r)
+
+
+@mcp.custom_route("/lock/release", methods=["POST"])
+async def lock_release(request: Request) -> Response:
+    body = await json_body(request)
+    sess = (body.get("session_id") or "")[:12]
+    with events.span("http.lock_release", session=sess or None, path=body.get("path")):
+        r = locks.release(sess, body.get("path"))
+        r["left_checkout"] = presence.clear_root(sess, body.get("path"))
+        return JSONResponse(r)
+
+
+@mcp.custom_route("/lock/status", methods=["GET"])
+async def lock_status(request: Request) -> Response:
+    """Per checkout: who is working in it (recent changes, claims) plus `present`: sessions whose status line
+    places them in it within the last 30 minutes. File activity lapses after 15 idle minutes, which is right for
+    "may I switch this branch now" but too short for handing the checkout to a new session: on 2026-09-10 that
+    listed platform/1 as free twenty minutes after 7b489935 last worked there on its own branch."""
+    q = request.query_params
+    me = (q.get("session") or "")[:12] or None
+    rows = locks.status(q.get("path"), me)
+    if q.get("path") and not rows:
+        rows = [{"root": locks.norm(q["path"]), "branch": None, "working": [], "switch_allowed_now": True, "switching": None}]
+    for r in rows:
+        r["present"] = [{"session": e["session"], "line": e["line"]} for e in presence.active(exclude=me)
+                        if e.get("root") and pathkey.key(e["root"]) == pathkey.key(r["root"])]
+    return JSONResponse(rows)
 
 
 @mcp.custom_route("/presence", methods=["GET"])
