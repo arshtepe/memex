@@ -1,0 +1,7 @@
+{
+  "_comment": "How sessions share a checkout, per repo. First matching pattern (substring of the git remote) wins. cooperative: sessions work side by side; only same-file edits, branch changes and git add -A over others' work are stopped. per_branch: work is per branch, so the first session changing files in a checkout owns its current branch while active; another session must join with path_lock before editing there, or use another checkout or a worktree.",
+  "repos": [
+    {"match": "SpeechifyInc/platform", "mode": "per_branch", "why": "platform changes are made one branch per ticket"}
+  ],
+  "default": "cooperative"
+}

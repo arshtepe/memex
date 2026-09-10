@@ -168,6 +168,7 @@ def relative_day(iso: str | None) -> str:
 
 import events  # noqa: E402
 import locks  # noqa: E402
+import pathkey  # noqa: E402
 import presence  # noqa: E402
 import selector  # noqa: E402  (fails soft; every path falls back to cosine)
 
@@ -958,94 +959,137 @@ async def _gc(request: Request) -> Response:
     return JSONResponse(do_gc(bool(body.get("dry_run", False))))
 
 
-# ---- sessions: path locks and live status -----------------------------------
-# Two Claude sessions sharing a checkout switched branches under each other on 2026-09-10. These tools let a
-# session claim the paths it works in and say what it is doing; hooks/path_guard.py enforces the claims.
+# ---- sessions: cooperation in shared checkouts, and live status ---------------
+# Sessions share checkouts freely (FE and BE, or two files in one folder). Only what interrupts another session
+# is stopped: same-file edits, branch changes while others work there, `git add -A` over someone else's work.
+# See locks.py. hooks/path_guard.py enforces it; these tools let a session say what it is doing.
+
+def who(session: str) -> str:
+    p = presence.get(session)
+    return presence.describe(p) if p else f"{session[:8]} (no status reported)"
+
 
 def holder_lines(holders: list[dict]) -> list[str]:
     out = []
     for h in holders:
-        p = presence.get(h["session"])
-        who = presence.describe(p) if p else f"{h['session'][:8]} (no status reported)"
-        kind = f"lock: {h['purpose']}" if h.get("kind") == "lock" and h.get("purpose") else h.get("kind")
-        out.append(f"{h['path']} [{kind}, idle {round(h['idle_s'] / 60)}m, lapses in {round(h['expires_in_s'] / 60)}m] "
-                   f"held by {who}")
+        bits = [who(h["session"])]
+        if h.get("paths"):
+            bits.append("editing " + ", ".join(pathkey.basename(p) for p in h["paths"][-4:]))
+        for c in h.get("claims") or []:
+            bits.append(f"{'EXCLUSIVE ' if c.get('exclusive') else ''}claim on {c['path']}" + (f": {c['purpose']}" if c.get("purpose") else ""))
+        if h.get("idle_s") is not None:
+            bits.append(f"last change {round(h['idle_s'] / 60)}m ago")
+        out.append(" | ".join(bits))
     return out
 
 
-def checkout_for(path: str) -> dict:
-    """The registered checkout containing `path`: the guard reports every checkout it sees, since the server
-    (in a container) cannot run git on host paths."""
-    best = None
-    for root, info in locks._checkouts.items():
-        if locks.contains(root, path) and (best is None or len(root) > len(best[0])):
-            best = (root, info)
-    return {"root": best[0], **best[1]} if best else {}
-
-
-def conflict_text(target: str, holders: list[dict], free: list[dict], whole: bool) -> str:
-    what = "switch branches or rewrite the tree of" if whole else "edit"
-    lines = [f"BLOCKED: another Claude session is working in {target}, so this session must not {what} it.", ""]
-    lines += [f"  - {l}" for l in holder_lines(holders)]
-    lines += ["", "Do not force it. Ask Artem which he wants:",
-              "  1. wait: the claim lapses on its own after the idle time above, or when that session ends"]
-    idle = [c for c in free if not c.get("busy_by")]
+def denial_text(d: dict) -> str:
+    t = d["type"]
+    if t == "same_file":
+        return (f"BLOCKED: {d['path']} was edited {round(d['ago_s'] / 60)}m ago by another Claude session:\n  - {who(d['by'])}\n"
+                f"Two sessions editing one file overwrite each other. Work on other files meanwhile, or ask Artem; "
+                f"this clears after ~{max(1, round(d['wait_s'] / 60))}m without edits from them.")
+    if t == "switching":
+        return (f"WAIT: another session is changing the branch of {d['root']} ({d.get('why') or 'git'}):\n  - {who(d['by'])}\n"
+                f"The files here are changing under you. Retry in ~{max(1, d['wait_s'])}s, then check `git status` "
+                f"and `git branch --show-current` before continuing.")
+    if t == "drift":
+        by = f"by {who(d['by'])}" if d.get("by") else "outside this session (another session, or Artem by hand)"
+        return (f"STOP AND CHECK: {d['root']} is now on branch `{d['to']}`, but you were working here on `{d['from']}`. "
+                f"It was switched {by}.\nYour earlier changes were made on `{d['from']}`. Tell Artem before editing here "
+                f"on `{d['to']}`. (Retrying proceeds; this is shown once.)")
+    if t == "stage_all":
+        return (f"BLOCKED: {d.get('why')} in {d['root']} would stage other sessions' unfinished work too:\n"
+                + "\n".join(f"  - {l}" for l in holder_lines(d["holders"]))
+                + "\nStage your own files by path instead: git add <file> ...")
+    if t == "exclusive":
+        return (f"BLOCKED: {d['path']} is claimed exclusively by another session:\n"
+                + "\n".join(f"  - {l}" for l in holder_lines(d["holders"]))
+                + "\nAsk Artem before working there.")
+    if t == "per_branch":
+        lines = [f"PER-BRANCH CHECKOUT: {d['root']} is on `{d.get('branch')}`, and another session is working on that branch here"
+                 + (f" ({d['why']})" if d.get("why") else "") + ":"]
+        lines += [f"  - {l}" for l in holder_lines(d["holders"])]
+        lines += ["", f"If your change belongs on `{d.get('branch')}` too, join it first: path_lock(session, \"{d['root']}\", \"<what you are doing>\"), then retry.",
+                  "Otherwise do your branch elsewhere:",
+                  "  - a worktree: git worktree add ../wt-<branch> <branch>"]
+        idle = [c for c in d.get("free_checkouts") or [] if not c.get("busy_by")]
+        lines += [f"  - another checkout nobody is working in: {c['root']} (on {c.get('branch') or '?'})" for c in idle[:4]]
+        return "\n".join(lines)
+    # busy_checkout
+    lines = [f"WAIT: {d.get('why') or 'this git command'} would change the files under other sessions working in {d['root']}"
+             + (f" (on `{d['branch']}`)" if d.get("branch") else "") + ":"]
+    lines += [f"  - {l}" for l in holder_lines(d["holders"])]
+    lines += ["", "Do not force it. Options, ask Artem if unsure:",
+              "  1. wait until they finish: a session stops counting here after 15m without changes, or when it ends",
+              "  2. do this in a worktree instead: git worktree add ../wt-<branch> <branch>"]
+    idle = [c for c in d.get("free_checkouts") or [] if not c.get("busy_by")]
     if idle:
-        lines.append("  2. work in another checkout of the same repo that nobody is using, then pull the branch there:")
-        lines += [f"       {c['root']}  (currently on {c.get('branch') or '?'})" for c in idle[:4]]
-    else:
-        lines.append("  2. clone the repo into a new folder and pull the branch there")
-    lines.append("  3. make a worktree from this checkout: git worktree add ../wt-<branch> <branch>")
-    lines.append("Only call path_lock(..., force=true) after Artem explicitly says to take the path over.")
+        lines.append("  3. use another checkout of the same repo that nobody is working in:")
+        lines += [f"       {c['root']}  (on {c.get('branch') or '?'})" for c in idle[:4]]
     return "\n".join(lines)
 
 
 @mcp.tool()
 @safe
-def path_lock(session: str, path: str, purpose: str, ttl_minutes: int = 120, force: bool = False) -> str:
-    """Claim a folder or a file so other Claude sessions do not edit it or switch its branch while you work.
-    session: the id printed at session start. path: absolute; a whole checkout, or part of one such as
-    <checkout>/services/llm. Locks are per PATH, never per project: the same repo in another folder is not
-    affected. Editing already takes a short lease automatically; lock explicitly for longer work, or before
-    a branch switch, rebase or pull. force=true takes the path from another session: only with Artem's
-    explicit say-so."""
-    co = checkout_for(path)
-    r = locks.acquire(session[:12], path, purpose, ttl_minutes * 60, force, co.get("root"), co.get("remote"), co.get("branch"))
-    events.note(granted=r["granted"], path=r["path"], forced=force, stolen=bool(r.get("stolen_from")))
+def path_lock(session: str, path: str, purpose: str, exclusive: bool = False, ttl_minutes: int = 120,
+              force: bool = False) -> str:
+    """Tell other Claude sessions what part of a checkout you are working on, e.g. path=<checkout>/services/llm,
+    purpose="PLA-11912 classifier". SHARED by default: others can still edit there (sessions cooperate: one on
+    the frontend and one on the backend is fine), but it counts as activity, so nobody switches that checkout's
+    branch under you. exclusive=true also stops others editing inside the path; use it rarely. session: the id
+    printed at session start (8+ characters is enough). Paths are per folder, never per project. force: only
+    with Artem's explicit say-so."""
+    r = locks.claim(session, path, purpose, ttl_minutes * 60, exclusive, force)
+    events.note(granted=r["granted"], path=r["path"], exclusive=exclusive, forced=force)
     if not r["granted"]:
-        return conflict_text(r["path"], r["holders"], r["free_checkouts"], whole=False)
+        return ("Not claimed: " + r["path"] + " overlaps an exclusive claim or recent edits by another session:\n"
+                + "\n".join(f"  - {who(b['session'])} | {b['path']}: {b.get('purpose') or ''}" for b in r["blocking"])
+                + "\nA shared claim (exclusive=false) would still be granted.")
     presence.update(session[:12], status=purpose or None)
-    msg = f"Locked {r['path']} for {ttl_minutes} min: {purpose}."
-    if r.get("stolen_from"):
-        msg += " Taken over from: " + "; ".join(holder_lines(r["stolen_from"]))
-    return msg
+    return f"Claimed {r['path']} ({'exclusive' if exclusive else 'shared'}) for {ttl_minutes} min: {purpose}."
 
 
 @mcp.tool()
 @safe
 def path_unlock(session: str, path: str | None = None) -> str:
-    """Release your locks and leases under `path`, or all of them when path is omitted. Do it when you
-    finish in a folder, so the next session is not left waiting for the idle timeout."""
-    gone = locks.release(session[:12], path)
-    events.note(released=len(gone))
-    return f"Released {len(gone)}: " + (", ".join(g["path"] for g in gone) or "nothing was held")
+    """Drop your claims under `path`, or all of them. Do it when you finish working somewhere."""
+    r = locks.release(session, path)
+    events.note(released=len(r["claims"]))
+    return f"Released {len(r['claims'])} claim(s): " + (", ".join(r["claims"]) or "none held")
 
 
 @mcp.tool()
 @safe
 def path_locks() -> str:
-    """Every active lock and lease, with what each holding session is doing."""
-    rows = locks.listing()
+    """All live claims, and which sessions are working in which checkout right now."""
+    lines = [f"{'EXCLUSIVE' if c.get('exclusive') else 'shared'} {c['path']} by {who(c['session'])}"
+             + (f": {c['purpose']}" if c.get("purpose") else "") for c in locks.listing()]
+    for st in locks.status():
+        lines.append(f"{st['root']} on `{st.get('branch')}`: " + "; ".join(holder_lines(st["working"])))
+    return "\n".join(lines) or "Nobody is working in any known checkout right now."
+
+
+@mcp.tool()
+@safe
+def checkout_status(path: str, session: str | None = None) -> str:
+    """Before a branch switch, rebase, pull or stash: who else is working in this checkout, on what, and whether
+    switching now would be allowed."""
+    rows = locks.status(path, session)
     if not rows:
-        return "No paths are locked."
-    return "\n".join(holder_lines(rows))
+        return f"No session has been seen working in a checkout containing {path}; a branch switch would be allowed."
+    out = []
+    for st in rows:
+        out.append(f"{st['root']} on `{st.get('branch')}`: branch switch {'ALLOWED now' if st['switch_allowed_now'] else 'would WAIT'}")
+        out += [f"  - {l}" for l in holder_lines(st["working"])]
+    return "\n".join(out)
 
 
 @mcp.tool()
 @safe
 def status_set(session: str, text: str) -> str:
     """Say in one short line what this session is doing now, e.g. "rebasing PLA-11912 on main before the dev
-    deploy". Other sessions see it at start and in lock conflicts. Update it when your focus changes."""
+    deploy". Other sessions see it at start and in coordination messages."""
     e = presence.update(session[:12], status=text)
     return "Status set: " + presence.describe(e)
 
@@ -1055,7 +1099,7 @@ def status_set(session: str, text: str) -> str:
 def sessions_active() -> str:
     """Which Claude sessions are active right now, where, and on what."""
     rows = presence.active()
-    return "\n".join(r["line"] for r in rows) if rows else "No other session has reported activity in the last 30 minutes."
+    return "\n".join(r["line"] for r in rows) if rows else "No session has reported activity in the last 30 minutes."
 
 
 # ---- route wrappers: one event per hook call -----------------------------------
@@ -1115,20 +1159,17 @@ async def gc(request: Request) -> Response:
 
 @mcp.custom_route("/lock/check", methods=["POST"])
 async def lock_check(request: Request) -> Response:
-    """PreToolUse guard: may this session mutate these paths? Leases what it may, explains what it may not."""
+    """PreToolUse guard: does this change interrupt another session? Records what is allowed as activity."""
     body = await json_body(request)
     sess = (body.get("session_id") or "")[:12]
     targets = body.get("targets") or []
-    with events.span("http.lock_check", session=sess or None, tool=body.get("tool"), n_targets=len(targets)):
-        denied = []
-        for t in targets:
-            r = locks.check(sess, t.get("path") or "/", whole_checkout=bool(t.get("whole_checkout")),
-                            root=t.get("root"), remote=t.get("remote"), branch=t.get("branch"))
-            if not r["allowed"]:
-                denied.append(conflict_text(r["target"], r["holders"], r["free_checkouts"], r["whole_checkout"]))
-                events.note(denied_path=r["target"], holders=[h["session"][:8] for h in r["holders"]])
-        events.note(allowed=not denied)
-        return JSONResponse({"allowed": not denied, "message": "\n\n".join(denied)})
+    with events.span("http.lock_check", session=sess or None, tool=body.get("tool"), n_targets=len(targets),
+                     ops=sorted({t.get("op") for t in targets})):
+        r = locks.check(sess, targets)
+        if r["denials"]:
+            events.note(denied=[{"type": d["type"], "path": d.get("path")} for d in r["denials"]])
+        events.note(allowed=r["allowed"])
+        return JSONResponse({"allowed": r["allowed"], "message": "\n\n".join(denial_text(d) for d in r["denials"])})
 
 
 @mcp.custom_route("/presence", methods=["GET"])
@@ -1152,7 +1193,7 @@ async def session_end(request: Request) -> Response:
     body = await json_body(request)
     sess = (body.get("session_id") or "")[:12]
     with events.span("http.session_end", session=sess or None):
-        gone = locks.release(sess) if sess else []
+        gone = locks.release(sess)["claims"] if sess else []
         presence.end(sess)
         events.note(released=len(gone))
         return JSONResponse({"released": len(gone)})

@@ -105,8 +105,9 @@ def tokenize(cmd: str) -> list[str] | None:
         return None
 
 
-def bash_targets(cmd: str, cwd: str) -> list[tuple[str, bool, str]]:
-    """[(path, whole_checkout, why)] for the parts of a shell command that change files."""
+def bash_targets(cmd: str, cwd: str) -> list[tuple[str, str, str]]:
+    """[(path, op, why)] for the parts of a shell command that change something. op is
+    edit (a file), branch (moves HEAD or rewrites the tree), stage_all (git add -A / commit -a) or index."""
     toks = tokenize(cmd)
     if toks is None:
         return []
@@ -130,7 +131,7 @@ def bash_targets(cmd: str, cwd: str) -> list[tuple[str, bool, str]]:
             if t in REDIRECT_OPS and i + 1 < len(tok):
                 tgt = tok[i + 1]
                 if not tgt.startswith("&"):
-                    out.append((resolve(tgt, cwd), False, "redirect"))
+                    out.append((resolve(tgt, cwd), "edit", "redirect"))
                 i += 2
                 continue
             if t in (">&", "<", "<<", "<<<", "<&"):
@@ -161,26 +162,26 @@ def bash_targets(cmd: str, cwd: str) -> list[tuple[str, bool, str]]:
             rest = words[i + 1:]
             if sub in WHOLE_CHECKOUT:
                 if sub in ("checkout", "restore") and "--" in rest:
-                    out += [(resolve(p, gdir), False, f"git {sub} -- path") for p in rest[rest.index("--") + 1:]]
+                    out += [(resolve(p, gdir), "edit", f"git {sub} -- path") for p in rest[rest.index("--") + 1:]]
                 else:
-                    out.append((gdir, True, f"git {sub}"))
+                    out.append((gdir, "branch", f"git {sub}"))
             elif sub == "add" and any(a in ("-A", "--all", ".") for a in rest):
-                out.append((gdir, True, "git add -A"))
+                out.append((gdir, "stage_all", "git add -A"))
             elif sub == "commit" and any(a in ("-a", "--all") or (a.startswith("-") and not a.startswith("--") and "a" in a[1:]) for a in rest):
-                out.append((gdir, True, "git commit -a"))
+                out.append((gdir, "stage_all", "git commit -a"))
             elif sub == "add":
-                out += [(resolve(p, gdir), False, "git add") for p in rest if not p.startswith("-")]
+                out += [(resolve(p, gdir), "index", "git add") for p in rest if not p.startswith("-")]
             continue
         if cmd0 in ("sed", "perl") and any(t == "-i" or t.startswith("-i") for t in words[1:]):
             files = [t for t in words[1:] if t and not t.startswith("-") and not re.match(r"^s[/|#]|^\d|^/.*/", t)]
             if files:
-                out.append((resolve(files[-1], cwd), False, f"{cmd0} -i"))
+                out.append((resolve(files[-1], cwd), "edit", f"{cmd0} -i"))
         if cmd0 in ("mv", "cp", "rm", "touch", "mkdir") and len(words) > 1:
             args = [t for t in words[1:] if not t.startswith("-")]
             for a in (args if cmd0 in ("rm", "touch", "mkdir") else args[-1:]):
-                out.append((resolve(a, cwd), False, cmd0))
+                out.append((resolve(a, cwd), "edit", cmd0))
         if cmd0 == "tee":
-            out += [(resolve(t, cwd), False, "tee") for t in words[1:] if not t.startswith("-")]
+            out += [(resolve(t, cwd), "edit", "tee") for t in words[1:] if not t.startswith("-")]
     return out
 
 
@@ -192,11 +193,11 @@ def main() -> int:
     run = Run("path_guard", payload)
     tool, inp = payload.get("tool_name") or "", payload.get("tool_input") or {}
     cwd = pathkey.canon(payload.get("cwd") or os.getcwd())
-    raw: list[tuple[str, bool, str]] = []
+    raw: list[tuple[str, str, str]] = []
     if tool in ("Edit", "Write", "MultiEdit"):
-        raw = [(resolve(inp.get("file_path") or "", cwd), False, tool)]
+        raw = [(resolve(inp.get("file_path") or "", cwd), "edit", tool)]
     elif tool == "NotebookEdit":
-        raw = [(resolve(inp.get("notebook_path") or "", cwd), False, tool)]
+        raw = [(resolve(inp.get("notebook_path") or "", cwd), "edit", tool)]
     elif tool == "Bash":
         raw = bash_targets(inp.get("command") or "", cwd)
     raw = [t for t in raw if not skipped(t[0])]
@@ -204,18 +205,17 @@ def main() -> int:
         run.done(decision="skipped_readonly", tool=tool)
         return 0
     targets, seen = [], set()
-    for path, whole, why in raw:
+    for path, op, why in raw:
         root, remote, branch = repo_of(path)
         if not root:
             continue
         root = pathkey.canon(root)
-        lease = root if whole else pathkey.canon(path if os.path.isdir(path) else os.path.dirname(path))
-        key = (lease, whole)
-        if key in seen:
+        # the exact file for edits: two sessions in one folder on different files do not interrupt each other
+        tpath = root if op in ("branch", "stage_all") else pathkey.canon(path)
+        if (tpath, op) in seen:
             continue
-        seen.add(key)
-        targets.append({"path": lease, "whole_checkout": whole, "root": root, "remote": remote,
-                         "branch": branch, "why": why})
+        seen.add((tpath, op))
+        targets.append({"path": tpath, "op": op, "root": root, "remote": remote, "branch": branch, "why": why})
     if not targets:
         run.done(decision="skipped_outside_git", tool=tool)
         return 0
@@ -229,7 +229,7 @@ def main() -> int:
     except Exception as e:
         run.done(decision="allowed_server_error", tool=tool, error=f"{type(e).__name__}: {e}"[:200])
         return 0
-    run.set(tool=tool, targets=[f"{'ROOT ' if t['whole_checkout'] else ''}{t['path']} ({t['why']})" for t in targets])
+    run.set(tool=tool, targets=[f"{t['op']} {t['path']} ({t['why']})" for t in targets])
     if res.get("allowed", True):
         run.done(decision="allowed")
         return 0

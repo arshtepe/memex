@@ -48,17 +48,22 @@ confirmed something.
 
 ## Other sessions, and not stepping on them
 
-Several Claude sessions often work at once, sometimes in the same folder. Session start prints your session
-id and the sessions active now, with where they work and what they are doing.
+Several Claude sessions often work at once, sometimes in the same checkout. Session start prints your session
+id and who else is active, where, and on what.
 
-- Locks are per PATH, never per project: the same repo in `platform/1` and `platform/2` are independent.
-  Editing a file already leases its directory for you, and git commands that move HEAD (checkout, switch,
-  reset, rebase, pull, merge, stash) need the whole checkout. Before long work or a branch switch, claim
-  it explicitly with `path_lock(session, path, purpose)`, and `path_unlock` when you are done there.
-- Keep your line current with `status_set(session, "...")` when your focus changes.
-- If a tool call comes back BLOCKED because another session holds the path, do not work around it and do
-  not force it. Tell Artem who holds it and why, and ask which he wants: wait, move to another checkout of
-  the same repo (the message lists free ones) and pull the branch there, or make a worktree.
+- Sessions cooperate. Working in the same checkout as another session is normal: one on the frontend and one
+  on the backend, or different files in one folder. Only what would interrupt the other is stopped: editing a
+  file they edited in the last few minutes, switching the branch (checkout, switch, rebase, reset, pull,
+  merge, stash) while they work there, or `git add -A` / `commit -a` over their unfinished work. Stage your own
+  files by path.
+- Platform checkouts are per branch: if another session is working in one, join it with
+  `path_lock(session, <checkout>, purpose)` only when your change belongs on that same branch. Otherwise use
+  another checkout or a worktree.
+- Before a branch switch, rebase or pull, `checkout_status(path)` says whether anyone would be disrupted.
+  `path_lock` is a shared claim ("I'm on services/llm for PLA-11912"); `exclusive=true` only when truly needed.
+  Keep your line current with `status_set(session, "...")`.
+- If a tool call comes back WAIT, BLOCKED or STOP, do not work around it and do not force it. Tell Artem who
+  is there and what they are doing, and follow the options in the message.
 
 ## Memory
 

@@ -53,7 +53,7 @@ def out(tag: str, msg: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--exclude", default="b02ebcb3,LOGTEST")
+    ap.add_argument("--exclude", default="b02ebcb3,LOGTEST,TST,GUARD-,TESTSESS,WINSESS,PYPROBE")
     ap.add_argument("--slow-ms", type=int, default=10000)
     a = ap.parse_args()
     excl = tuple(x for x in a.exclude.split(",") if x)
@@ -111,8 +111,12 @@ def main() -> int:
             else:
                 out("WRITE", f"{ev.split('.')[-1]} NOT written: {d.get('reason')} {d.get('dup_ids') or ''}")
             continue
-        if ev in ("tool.path_lock", "tool.path_unlock") or (ev == "http.lock_check" and d.get("allowed") is False):
-            out("LOCK", f"{ev} sess={s8} {json.dumps({k: d.get(k) for k in ('path', 'granted', 'forced', 'released', 'denied_path', 'holders') if d.get(k) is not None})}")
+        if ev == "http.lock_check":
+            if d.get("allowed") is False:
+                out("LOCK", f"stopped sess={s8} {', '.join(f'{x.get('type')} {x.get('path')}' for x in d.get('denied') or [])}")
+            continue
+        if ev in ("tool.path_lock", "tool.path_unlock"):
+            out("LOCK", f"{ev.split('.')[-1]} sess={s8} {json.dumps({k: d.get(k) for k in ('path', 'granted', 'exclusive', 'forced', 'released') if d.get(k) is not None})}")
             continue
         if ev == "tool.lesson_feedback":
             out("WRITE", f"feedback {d.get('outcome')} id={d.get('id')} conf {d.get('conf_before')}->{d.get('conf_after')}")
