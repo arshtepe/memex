@@ -1,0 +1,83 @@
+{
+ "_comment": "Hand labels for tools/judge_feedback.py --validate, from reading each delivery on 2026-09-10. relevant/irrelevant is whether the memory bore on what was asked; the judge agrees when it calls irrelevant ones wrong_memory and relevant ones anything else.",
+ "cases": [
+  {
+   "session": "7b489935",
+   "id": "0759a23a",
+   "prompt": "did you deploy it to dev?",
+   "expect": "irrelevant"
+  },
+  {
+   "session": "7b489935",
+   "id": "19172054",
+   "prompt": "deploy it to dev, but before rebase to latest main",
+   "expect": "relevant"
+  },
+  {
+   "session": "7b489935",
+   "id": "68662f01",
+   "prompt": "deploy it to dev, but before rebase to latest main",
+   "expect": "relevant"
+  },
+  {
+   "session": "7b489935",
+   "id": "07ee8a62",
+   "prompt": "you should already know it",
+   "expect": "irrelevant"
+  },
+  {
+   "session": "7b489935",
+   "id": "07ee8a62",
+   "prompt": "continue",
+   "expect": "irrelevant"
+  },
+  {
+   "session": "7b489935",
+   "id": "510df6c3",
+   "prompt": "check what failed in migration",
+   "expect": "relevant"
+  },
+  {
+   "session": "7b489935",
+   "id": "510df6c3",
+   "prompt": "don't fix it tell me what we needto drop",
+   "expect": "relevant"
+  },
+  {
+   "session": "7b489935",
+   "id": "19172054",
+   "prompt": "try now",
+   "expect": "relevant"
+  },
+  {
+   "session": "7b489935",
+   "id": "94e74354",
+   "prompt": "oh we already have it in llm service ETSY_API_KEY",
+   "expect": "relevant"
+  },
+  {
+   "session": "7b489935",
+   "id": "8ebd90a6",
+   "prompt": "oh we already have it in llm service ETSY_API_KEY",
+   "expect": "relevant"
+  },
+  {
+   "session": "b8af3ccc",
+   "id": "66fdb47c",
+   "prompt": "expirement with container execution",
+   "expect": "relevant"
+  },
+  {
+   "session": "b8af3ccc",
+   "id": "7328393e",
+   "prompt": "expirement with container execution",
+   "expect": "relevant"
+  },
+  {
+   "session": "b8af3ccc",
+   "id": "d8118fe9",
+   "prompt": "expirement with container execution",
+   "expect": "relevant"
+  }
+ ]
+}

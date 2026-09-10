@@ -119,7 +119,8 @@ GUIDANCE = ("These are memories from past sessions, not the current state of the
 
 FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "provenance", "wrong_prior",
           "confidence", "times_recalled", "times_helped", "times_contradicted", "status", "superseded_by",
-          "created_at", "last_verified_at", "expires_at", "updated_at")
+          "created_at", "last_verified_at", "expires_at", "updated_at",
+          "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -505,6 +506,35 @@ def do_feedback(mid: str, outcome: str, note: str, source: str = "") -> dict:
     return patch(mid, **fields)
 
 
+JUDGE_WEIGHT = 0.5          # a judged verdict moves confidence half as far as a session's own feedback
+JUDGE_VERDICTS = {"followed": "helped", "wrong_memory": "noise", "contradicted": "contradicted"}
+
+
+def do_judged_feedback(mid: str, verdict: str, delivery: str) -> dict:
+    """Feedback inferred by tools/judge_feedback.py from what a session did after a memory was shown to it.
+
+    Weaker than the session's own word on purpose: half the confidence step, its own counters, never refreshes
+    last_verified_at (watching a session use a memory is not checking the memory is still true), and never
+    retires anything on its own; a memory judged bad enough is flagged for a person instead. `delivery`
+    identifies the (session, time) so the same delivery cannot be counted twice."""
+    outcome = JUDGE_VERDICTS.get(verdict)
+    l = get_lesson(mid)
+    seen = [x for x in str(l.get("judged") or "").split(",") if x]
+    if delivery in seen:
+        events.note(id=mid[:8], verdict=verdict, skipped="already_judged")
+        return l
+    fields = {"judged": ",".join((seen + [delivery])[-50:])}
+    if outcome:
+        conf = max(0.0, min(1.0, l["confidence"] + JUDGE_WEIGHT * DELTA[outcome]))
+        key = {"helped": "judge_helped", "noise": "judge_noise", "contradicted": "judge_contradicted"}[outcome]
+        fields.update(confidence=conf, **{key: int(l.get(key) or 0) + 1})
+        if conf <= RETIRE_BELOW:
+            fields["needs_review"] = f"judged down to {conf:.2f} ({verdict}); retire or supersede by hand"
+    events.note(id=mid[:8], verdict=verdict, outcome=outcome, kind=l["kind"], scope=l["scope"],
+                conf_before=round(l["confidence"], 2), conf_after=round(fields.get("confidence", l["confidence"]), 2))
+    return patch(mid, **fields)
+
+
 def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: str | None,
                  kind: str | None = None, scope: str | None = None, provenance: str | None = None,
                  wrong_prior: str | None = None) -> dict:
@@ -780,6 +810,19 @@ def lesson_supersede(id: str, rule: str, trigger: str | None = None, reason: str
 
 @mcp.tool()
 @safe
+def lesson_pin(id: str, pinned: bool = True) -> str:
+    """Pin a memory so it is the first thing every session in its scope reads, uncapped. Only for rules Artem
+    has said must always come first; pinning is not a way to make a memory louder."""
+    full = next((l["id"] for l in all_lessons(None, None, None) if l["id"].startswith(id)), None)
+    if not full:
+        return f"Error: no memory with id {id}"
+    l = patch(full, pinned=bool(pinned))
+    events.note(id=full[:8], pinned=bool(pinned))
+    return f"{'Pinned' if pinned else 'Unpinned'} {full[:8]}: {l.get('trigger', '')[:100]}"
+
+
+@mcp.tool()
+@safe
 def lessons_list(scope: str | None = None, status: str = "active", kind: str | None = None, limit: int = 100) -> str:
     """List stored memories, optionally filtered by scope list (repo:x,org:y; global always included),
     kind, and status (active, proposed, retired, superseded, expired, rejected, any)."""
@@ -865,11 +908,18 @@ async def _context(request: Request) -> Response:
                f"is how the same bug gets rediscovered.\n" if n_find else "")
             + f"\n{GUIDANCE}\n")
     sections = []
+    # Pinned rules come first in every session, before notes, uncapped and unfiltered: the few Artem has said must
+    # be the first thing any session reads ("always verify your claims ... in first place", 2026-09-10).
+    pinned = [l for l in all_lessons(None, "active", None) if l.get("pinned") and l["scope"] in scopes + ["global"]]
+    pinned_ids = {l["id"] for l in pinned}
+    if pinned:
+        sections.append("## Always, before anything else\n\n" + "\n\n".join(fmt(l, brief=True) for l in pinned))
+    events.note(pinned=len(pinned))
     for kind in INJECT_ORDER:
         _, inject, cap = KINDS[kind]
         if not inject:
             continue
-        rows = [l for l in all_lessons(scopes, "active", kind) if l["confidence"] >= INJECT_MIN_CONF]
+        rows = [l for l in all_lessons(scopes, "active", kind) if l["confidence"] >= INJECT_MIN_CONF and l["id"] not in pinned_ids]
         if kind == "note":
             rows.sort(key=lambda l: l["created_at"] or "", reverse=True)
             title = ("## recent notes (short-term)\n\nAny CONSTRAINTS below were in force when written. "
@@ -1171,6 +1221,22 @@ async def lock_check(request: Request) -> Response:
             events.note(denied=[{"type": d["type"], "path": d.get("path")} for d in r["denials"]])
         events.note(allowed=r["allowed"])
         return JSONResponse({"allowed": r["allowed"], "message": "\n\n".join(denial_text(d) for d in r["denials"])})
+
+
+@mcp.custom_route("/feedback/judge", methods=["POST"])
+async def judged_feedback(request: Request) -> Response:
+    """tools/judge_feedback.py only."""
+    b = await json_body(request)
+    with events.span("http.judged_feedback", id=(b.get("id") or "")[:8], verdict=b.get("verdict"),
+                     session=(b.get("session") or "")[:12] or None, **events.text_fields("evidence", b.get("evidence") or "")):
+        try:
+            full = next((l["id"] for l in all_lessons(None, "active", None) if l["id"].startswith(b.get("id") or "~")), None)
+            if not full:
+                return JSONResponse({"ok": False, "error": "no active memory with that id"}, status_code=404)
+            l = do_judged_feedback(full, b["verdict"], b["delivery"])
+            return JSONResponse({"ok": True, "confidence": l["confidence"]})
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
 
 @mcp.custom_route("/lock/claim", methods=["POST"])
