@@ -16,6 +16,8 @@ import os
 import threading
 import time
 
+import pathkey
+
 STORE = os.environ.get("LESSONS_PRESENCE_FILE", "/data/presence.json")
 STALE_S = float(os.environ.get("LESSONS_PRESENCE_STALE", str(30 * 60)))
 EXPLICIT_WINS_S = float(os.environ.get("LESSONS_PRESENCE_EXPLICIT_WINS", str(20 * 60)))
@@ -65,9 +67,9 @@ def update(session: str, *, status: str | None = None, ask: str | None = None, r
 
 def describe(e: dict, now: float | None = None) -> str:
     now = now or time.time()
-    where = os.path.basename(e["root"]) if e.get("root") else (os.path.basename(e["cwd"]) if e.get("cwd") else "?")
+    where = pathkey.basename(e["root"]) if e.get("root") else (pathkey.basename(e["cwd"]) if e.get("cwd") else "?")
     if e.get("root"):
-        parent = os.path.basename(os.path.dirname(e["root"]))
+        parent = pathkey.basename(pathkey.canon(e["root"]).rsplit("/", 1)[0])
         where = f"{parent}/{where}" if parent and parent not in ("Projects", "") else where
     br = f"@{e['branch']}" if e.get("branch") else ""
     explicit = e.get("status") and now - e.get("status_at", 0) < EXPLICIT_WINS_S

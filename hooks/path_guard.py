@@ -25,10 +25,15 @@ import sys
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import pathkey  # noqa: E402  (shared with the server: one idea of what a path is)
 from hooklog import Run  # noqa: E402
 
-SKIP_PREFIXES = tuple(p for p in os.environ.get(
-    "LESSONS_GUARD_SKIP", "/dev/,/tmp/,/private/tmp/,/private/var/,/var/folders/").split(",") if p)
+_DEFAULT_SKIP = ["/dev/", "/tmp/", "/private/tmp/", "/private/var/", "/var/folders/", "C:/Windows/"]
+for _v in ("TEMP", "TMP", "TMPDIR"):                       # the OS temp dir, whatever it is called here
+    if os.environ.get(_v):
+        _DEFAULT_SKIP.append(pathkey.canon(os.environ[_v]).rstrip("/") + "/")
+SKIP_PREFIXES = tuple(pathkey.key(p) for p in os.environ.get("LESSONS_GUARD_SKIP", ",".join(_DEFAULT_SKIP)).split(",") if p)
 WHOLE_CHECKOUT = {"checkout", "switch", "reset", "rebase", "pull", "merge", "stash", "cherry-pick",
                   "revert", "am", "clean"}
 SHELL_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
@@ -57,10 +62,15 @@ def repo_of(path: str) -> tuple[str, str, str]:
 
 
 def resolve(p: str, cwd: str) -> str:
-    # expandvars matters: shlex does not expand "$HOME/...", and an unexpanded one resolved against the cwd,
-    # walked up to whatever repo the terminal was in, and leased the wrong checkout (2026-09-10).
-    p = os.path.expanduser(os.path.expandvars(p.strip("'\"")))
-    return os.path.normpath(p if p.startswith("/") else os.path.join(cwd, p))
+    # pathkey.join expands variables and understands C:\x, C:/x, Git Bash /c/x and UNC. Expansion matters:
+    # shlex leaves "$HOME/..." alone, and an unexpanded one resolved against the cwd, walked up to whatever
+    # repo the terminal was in, and leased the wrong checkout (2026-09-10).
+    return pathkey.join(cwd, p)
+
+
+def skipped(path: str) -> bool:
+    k = pathkey.key(path)
+    return not path or k in ("/",) or bool(re.match(r"^[a-z]:/?$", k)) or k.startswith(SKIP_PREFIXES)
 
 
 def bash_targets(cmd: str, cwd: str) -> list[tuple[str, bool, str]]:
@@ -125,7 +135,7 @@ def main() -> int:
         return 0
     run = Run("path_guard", payload)
     tool, inp = payload.get("tool_name") or "", payload.get("tool_input") or {}
-    cwd = payload.get("cwd") or os.getcwd()
+    cwd = pathkey.canon(payload.get("cwd") or os.getcwd())
     raw: list[tuple[str, bool, str]] = []
     if tool in ("Edit", "Write", "MultiEdit"):
         raw = [(resolve(inp.get("file_path") or "", cwd), False, tool)]
@@ -133,7 +143,7 @@ def main() -> int:
         raw = [(resolve(inp.get("notebook_path") or "", cwd), False, tool)]
     elif tool == "Bash":
         raw = bash_targets(inp.get("command") or "", cwd)
-    raw = [t for t in raw if t[0] and t[0] != "/" and not t[0].startswith(SKIP_PREFIXES)]
+    raw = [t for t in raw if not skipped(t[0])]
     if not raw:
         run.done(decision="skipped_readonly", tool=tool)
         return 0
@@ -142,7 +152,8 @@ def main() -> int:
         root, remote, branch = repo_of(path)
         if not root:
             continue
-        lease = root if whole else (path if os.path.isdir(path) else os.path.dirname(path))
+        root = pathkey.canon(root)
+        lease = root if whole else pathkey.canon(path if os.path.isdir(path) else os.path.dirname(path))
         key = (lease, whole)
         if key in seen:
             continue

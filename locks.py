@@ -25,6 +25,8 @@ import os
 import threading
 import time
 
+import pathkey
+
 STORE = os.environ.get("LESSONS_LOCKS_FILE", "/data/locks.json")
 LEASE_TTL = float(os.environ.get("LESSONS_LEASE_TTL", str(30 * 60)))
 EXPLICIT_TTL = float(os.environ.get("LESSONS_LOCK_TTL", str(120 * 60)))
@@ -36,17 +38,17 @@ _loaded = False
 
 
 def norm(path: str) -> str:
-    p = os.path.normpath(path or "/")
-    return p if p != "." else "/"
+    """Canonical display form (forward slashes, drive upper-case). Comparisons go through pathkey, which is
+    case-insensitive for Windows paths: this runs in a Linux container whose os.path would not be."""
+    return pathkey.canon(path or "/", host_windows=False) or "/"
 
 
 def contains(parent: str, child: str) -> bool:
-    parent, child = norm(parent), norm(child)
-    return child == parent or child.startswith(parent.rstrip("/") + "/")
+    return pathkey.contains(parent, child)
 
 
 def overlaps(a: str, b: str) -> bool:
-    return contains(a, b) or contains(b, a)
+    return pathkey.overlaps(a, b)
 
 
 def _load() -> None:
@@ -90,7 +92,7 @@ def free_checkouts(remote: str | None, exclude_root: str | None, now: float, ses
         return []
     out = []
     for root, info in _checkouts.items():
-        if info.get("remote") != remote or norm(root) == norm(exclude_root or ""):
+        if info.get("remote") != remote or pathkey.key(root) == pathkey.key(exclude_root or ""):
             continue
         busy = [l for l in _locks if overlaps(l["path"], root) and l["session"] != session]
         out.append({"root": root, "branch": info.get("branch"), "busy_by": sorted({l["session"] for l in busy}) or None})

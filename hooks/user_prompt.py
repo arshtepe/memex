@@ -120,11 +120,11 @@ def session_context(cwd: str, transcript: str, current: str) -> str:
                         inp = b.get("input") or {}
                         for k in ("file_path", "path", "notebook_path"):
                             v = inp.get(k)
-                            if isinstance(v, str) and v.startswith("/"):
+                            if isinstance(v, str) and (v.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", v)):
                                 touched[os.path.dirname(v)] += 1
                         cmd = inp.get("command")
                         if isinstance(cmd, str):
-                            for mm in re.finditer(r"(?:^|\s|;|&&)cd\s+(\"?)(/[^\s\";&]+)\1", cmd):
+                            for mm in re.finditer(r"(?:^|\s|;|&&)cd\s+(\"?)((?:/|[A-Za-z]:[\\/])[^\s\";&]+)\1", cmd):
                                 touched[mm.group(2)] += 1
             t = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c
                                                        if isinstance(b, dict) and b.get("type") == "text")
