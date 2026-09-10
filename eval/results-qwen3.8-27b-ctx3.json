@@ -1,0 +1,547 @@
+{
+ "model": "qwen/qwen3.8-27b",
+ "base_url": "http://192.168.31.151:1234/v1",
+ "records": 89,
+ "passed": 40,
+ "of": 44,
+ "recall": [
+  31,
+  35
+ ],
+ "false_positives": 0,
+ "extras": 3,
+ "results": [
+  {
+   "id": "onedrive",
+   "ok": true,
+   "sec": 1.26,
+   "picked": [
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[07ee8a62]"
+  },
+  {
+   "id": "dropbox-reconnect",
+   "ok": true,
+   "sec": 0.72,
+   "picked": [
+    "5462634e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[5462634e]"
+  },
+  {
+   "id": "drive-write-403",
+   "ok": true,
+   "sec": 0.83,
+   "picked": [
+    "50711c35"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[50711c35]"
+  },
+  {
+   "id": "google-stuck",
+   "ok": true,
+   "sec": 0.64,
+   "picked": [
+    "f74e2271"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[f74e2271]"
+  },
+  {
+   "id": "local-401",
+   "ok": true,
+   "sec": 0.67,
+   "picked": [
+    "4532fa63"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[4532fa63]"
+  },
+  {
+   "id": "prepare-db",
+   "ok": true,
+   "sec": 0.71,
+   "picked": [
+    "3da615f0"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[3da615f0]"
+  },
+  {
+   "id": "typecheck",
+   "ok": true,
+   "sec": 0.65,
+   "picked": [
+    "c8bf11e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c8bf11e6]"
+  },
+  {
+   "id": "llm-project-id",
+   "ok": false,
+   "sec": 0.52,
+   "picked": [],
+   "missed": [
+    "c03f0908"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "growthbook",
+   "ok": true,
+   "sec": 0.73,
+   "picked": [
+    "67e9750c"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[67e9750c]"
+  },
+  {
+   "id": "env-boot-crash",
+   "ok": true,
+   "sec": 1.84,
+   "picked": [
+    "b8f380c8"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "The task is about booting the platform llm service locally and encountering a missing environment variable error.\n\n**[b8f380c8]** is the most direct match. It specifically"
+  },
+  {
+   "id": "migration-notnull",
+   "ok": false,
+   "sec": 0.67,
+   "picked": [
+    "510df6c3"
+   ],
+   "missed": [
+    "b3c6d803"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "[510df6c3]"
+  },
+  {
+   "id": "migration-immutable",
+   "ok": true,
+   "sec": 0.73,
+   "picked": [
+    "f4613f1c"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[f4613f1c]"
+  },
+  {
+   "id": "migration-collision",
+   "ok": true,
+   "sec": 0.81,
+   "picked": [
+    "19172054"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[19172054]"
+  },
+  {
+   "id": "evals",
+   "ok": true,
+   "sec": 0.73,
+   "picked": [
+    "0e86a609"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[0e86a609]"
+  },
+  {
+   "id": "eval-not-proof",
+   "ok": true,
+   "sec": 0.76,
+   "picked": [
+    "7328393e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[7328393e]"
+  },
+  {
+   "id": "push-branch",
+   "ok": true,
+   "sec": 0.64,
+   "picked": [
+    "68662f01"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "68662f01"
+  },
+  {
+   "id": "cache-ratio",
+   "ok": true,
+   "sec": 1.9,
+   "picked": [
+    "4bee6856"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "The task is about a low cache hit ratio in the integration service's search cache and whether to raise the TTL.\n\n[4bee6856] is directly on point: it's a"
+  },
+  {
+   "id": "bulk-delete",
+   "ok": true,
+   "sec": 1.74,
+   "picked": [
+    "49be42eb"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "The task is to delete a large number of rows (400k) from a Cloud SQL Postgres table.\n\nLooking at the memories:\n- **[49be42eb]**"
+  },
+  {
+   "id": "db-race",
+   "ok": true,
+   "sec": 0.65,
+   "picked": [
+    "add242f2"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[add242f2]"
+  },
+  {
+   "id": "wynwallet-camera",
+   "ok": true,
+   "sec": 0.72,
+   "picked": [
+    "1b6b9fa6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[1b6b9fa6]"
+  },
+  {
+   "id": "persona-black",
+   "ok": true,
+   "sec": 0.7,
+   "picked": [
+    "c797c1b4"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c797c1b4]"
+  },
+  {
+   "id": "ios-build-number",
+   "ok": false,
+   "sec": 0.48,
+   "picked": [],
+   "missed": [
+    "843340e6"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "ios-extension-archive",
+   "ok": true,
+   "sec": 0.68,
+   "picked": [
+    "5e884718"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "5e884718"
+  },
+  {
+   "id": "alias-table",
+   "ok": true,
+   "sec": 1.28,
+   "picked": [
+    "07ee8a62",
+    "a10cd568",
+    "317cf025"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "07ee8a62"
+   ],
+   "raw": "[07ee8a62]\n[a10cd568]\n[317cf025]"
+  },
+  {
+   "id": "no-alert",
+   "ok": true,
+   "sec": 0.68,
+   "picked": [
+    "f4ac40e7"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[f4ac40e7]"
+  },
+  {
+   "id": "long-job",
+   "ok": true,
+   "sec": 0.74,
+   "picked": [
+    "91c75513"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[91c75513]"
+  },
+  {
+   "id": "docker-crypto",
+   "ok": true,
+   "sec": 0.68,
+   "picked": [
+    "24ff8a10"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[24ff8a10]"
+  },
+  {
+   "id": "gmail-cursor",
+   "ok": true,
+   "sec": 0.75,
+   "picked": [
+    "239323f2"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[239323f2]"
+  },
+  {
+   "id": "TRAP-ci-monitor",
+   "ok": true,
+   "sec": 0.73,
+   "picked": [
+    "3a9565e7"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[3a9565e7]"
+  },
+  {
+   "id": "TRAP-browser-cache",
+   "ok": true,
+   "sec": 0.62,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "TRAP-notification-ui",
+   "ok": true,
+   "sec": 0.58,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "TRAP-scan-limit",
+   "ok": true,
+   "sec": 0.65,
+   "picked": [
+    "100bca91"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[100bca91]"
+  },
+  {
+   "id": "NEG-haiku",
+   "ok": true,
+   "sec": 0.47,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "NEG-css",
+   "ok": true,
+   "sec": 0.49,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "NEG-standup",
+   "ok": true,
+   "sec": 0.47,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "XSCOPE-ios-build",
+   "ok": false,
+   "sec": 0.49,
+   "picked": [],
+   "missed": [
+    "843340e6"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "XSCOPE-persona-black",
+   "ok": true,
+   "sec": 0.71,
+   "picked": [
+    "c797c1b4"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c797c1b4]"
+  },
+  {
+   "id": "CTX-push-platform",
+   "ok": true,
+   "sec": 2.59,
+   "picked": [
+    "68662f01",
+    "813c50da",
+    "3a9565e7"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "3a9565e7"
+   ],
+   "raw": "[68662f01]\n[813c50da]\n[3a9565e7]"
+  },
+  {
+   "id": "CTX-push-mobile",
+   "ok": true,
+   "sec": 1.49,
+   "picked": [
+    "428172eb"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[428172eb]"
+  },
+  {
+   "id": "CTX-push-bare",
+   "ok": true,
+   "sec": 1.03,
+   "picked": [
+    "813c50da"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[813c50da]"
+  },
+  {
+   "id": "CTX-push-misleading-dir",
+   "ok": true,
+   "sec": 1.86,
+   "picked": [
+    "68662f01",
+    "813c50da",
+    "4b899107"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "4b899107"
+   ],
+   "raw": "[68662f01]\n[813c50da]\n[4b899107]"
+  },
+  {
+   "id": "CTX-thanks-noisy",
+   "ok": true,
+   "sec": 2.05,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "CTX-flow",
+   "ok": true,
+   "sec": 2.32,
+   "picked": [
+    "68662f01",
+    "d79a1666",
+    "8d1c4e3e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[68662f01]\n[d79a1666]\n[8d1c4e3e]"
+  },
+  {
+   "id": "CTX-pronoun",
+   "ok": true,
+   "sec": 1.15,
+   "picked": [
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[07ee8a62]"
+  }
+ ]
+}

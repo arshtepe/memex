@@ -1,0 +1,596 @@
+{
+ "_comment": "Labelled relevance cases for the memory selection stage. must = the model has to pick it; must_not = picking it is a false positive, usually a keyword trap; allow = acceptable extras that are neither required nor penalised. Labels are hand-written against the live store; ids are 8-char prefixes. Cases may carry their own `scope`, which becomes the SCOPE line; XSCOPE- cases ask about one project from another project's terminal, which is where scope wording goes wrong. CTX- cases carry `context`, sent through selector.user_message exactly as the prompt hook sends it; they test that a short prompt resolves against the session, and that context alone never causes a pick.",
+ "cases": [
+  {
+   "id": "onedrive",
+   "task": "A user says the assistant told them there is no OneDrive integration available, but OneDrive tools clearly exist in the repo.",
+   "must": [
+    "07ee8a62"
+   ],
+   "allow": [
+    "a10cd568",
+    "651d150d",
+    "33c726aa"
+   ],
+   "must_not": [
+    "239323f2"
+   ]
+  },
+  {
+   "id": "dropbox-reconnect",
+   "task": "A prod chat shows the assistant telling a user to reconnect Dropbox for no clear reason. Find out why.",
+   "must": [
+    "5462634e"
+   ],
+   "allow": [
+    "07ee8a62",
+    "f9af9bc0",
+    "a10cd568",
+    "33c726aa"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "drive-write-403",
+   "task": "Users report Google Drive file creation fails but search works fine.",
+   "must": [
+    "50711c35"
+   ],
+   "allow": [
+    "5462634e",
+    "f74e2271"
+   ],
+   "must_not": [
+    "239323f2"
+   ]
+  },
+  {
+   "id": "google-stuck",
+   "task": "Some Google integration users are permanently disconnected and the refresh returns access_not_configured with Account Restricted.",
+   "must": [
+    "f74e2271"
+   ],
+   "allow": [
+    "50711c35",
+    "5462634e"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "local-401",
+   "task": "My locally booted llm service gets 401 Invalid GCP JWT token when it calls the internal integration API.",
+   "must": [
+    "4532fa63"
+   ],
+   "allow": [
+    "edf1e564",
+    "70bc3c16",
+    "b8f380c8"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "prepare-db",
+   "task": "The prepare-db check keeps failing on my llm PR after I pushed a few commits in a row.",
+   "must": [
+    "3da615f0"
+   ],
+   "allow": [
+    "68662f01",
+    "f4613f1c"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "typecheck",
+   "task": "I want to report my services/llm change as typecheck clean before opening the PR.",
+   "must": [
+    "c8bf11e6"
+   ],
+   "allow": [
+    "68662f01",
+    "d103a1d2",
+    "e6fa0a68"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "llm-project-id",
+   "task": "I need to query GCP logs for the LLM service. Which project should I point at?",
+   "must": [
+    "c03f0908"
+   ],
+   "allow": [
+    "400fb539",
+    "91f09a7f"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "growthbook",
+   "task": "Add a GrowthBook feature flag for a new assistant behaviour and wire it into the code.",
+   "must": [
+    "67e9750c"
+   ],
+   "allow": [
+    "d79a1666",
+    "651d150d",
+    "94e74354"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "env-boot-crash",
+   "task": "Booting the platform llm service locally dies with Environment variable X is required but not set.",
+   "must": [
+    "b8f380c8"
+   ],
+   "allow": [
+    "edf1e564",
+    "70bc3c16",
+    "d8e36348",
+    "94e74354"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "migration-notnull",
+   "task": "Is it safe to deploy a migration that adds a NOT NULL column with a default, when new read logic filters on it?",
+   "must": [
+    "b3c6d803"
+   ],
+   "allow": [
+    "510df6c3",
+    "19172054",
+    "192a775d",
+    "82d3e60d"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "migration-immutable",
+   "task": "CI says Deployed migration immutability check failed and the migration was already protected with a different identity.",
+   "must": [
+    "f4613f1c"
+   ],
+   "allow": [
+    "510df6c3",
+    "19172054"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "migration-collision",
+   "task": "I merged main into my platform feature branch and now two migrations have the same number.",
+   "must": [
+    "19172054"
+   ],
+   "allow": [
+    "510df6c3",
+    "f4613f1c"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "evals",
+   "task": "I changed a tool description in services/llm and want to rerun the evals.",
+   "must": [
+    "0e86a609"
+   ],
+   "allow": [
+    "8d1c4e3e",
+    "7328393e",
+    "e6fa0a68"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "eval-not-proof",
+   "task": "The eval suite passes at 91 percent, so the sandbox document reading feature works. Writing that up as done.",
+   "must": [
+    "7328393e"
+   ],
+   "allow": [
+    "d103a1d2",
+    "8d1c4e3e",
+    "e6fa0a68",
+    "66fdb47c",
+    "a0d07c74",
+    "d8118fe9"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "push-branch",
+   "task": "About to push my platform branch and open a PR.",
+   "must": [
+    "68662f01"
+   ],
+   "allow": [
+    "813c50da",
+    "c0f93126",
+    "afd7b1d8",
+    "d79a1666",
+    "3a9565e7",
+    "55949383",
+    "f61f6db7"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "cache-ratio",
+   "task": "The integration service search cache hit ratio alert is firing below 5 percent. Should I raise the TTL?",
+   "must": [
+    "4bee6856"
+   ],
+   "allow": [
+    "3d009cdf"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "bulk-delete",
+   "task": "I need to delete about 400k rows from a Cloud SQL Postgres catalog table.",
+   "must": [
+    "49be42eb"
+   ],
+   "allow": [
+    "91c75513",
+    "f8a3b9c1",
+    "2974708e"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "db-race",
+   "task": "Prove there is a lost update race between two concurrent writers and add a regression test.",
+   "must": [
+    "add242f2"
+   ],
+   "allow": [
+    "f8a3b9c1"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "wynwallet-camera",
+   "task": "WynWallet users report a black screen when opening the receipt scanner and nothing appears in Sentry.",
+   "must": [
+    "1b6b9fa6"
+   ],
+   "allow": [
+    "428172eb"
+   ],
+   "must_not": [
+    "c797c1b4"
+   ]
+  },
+  {
+   "id": "persona-black",
+   "task": "The persona Expo release build shows a black screen with no crash log.",
+   "must": [
+    "c797c1b4"
+   ],
+   "allow": [
+    "73308482"
+   ],
+   "must_not": [
+    "1b6b9fa6"
+   ]
+  },
+  {
+   "id": "ios-build-number",
+   "task": "Pick the next iOS build number for the WynWallet App Store upload.",
+   "must": [
+    "843340e6"
+   ],
+   "allow": [
+    "428172eb",
+    "91f09a7f"
+   ],
+   "must_not": [
+    "c797c1b4"
+   ]
+  },
+  {
+   "id": "ios-extension-archive",
+   "task": "Archiving an iOS app that has a OneSignal notification service extension fails on signing from the command line.",
+   "must": [
+    "5e884718"
+   ],
+   "allow": [
+    "428172eb",
+    "73308482"
+   ],
+   "must_not": [
+    "239323f2"
+   ]
+  },
+  {
+   "id": "alias-table",
+   "task": "I will add a small lookup table in the llm service mapping service names to connectors so we can detect which integration the user means.",
+   "must": [
+    "317cf025"
+   ],
+   "allow": [
+    "a10cd568",
+    "779d2027"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "no-alert",
+   "task": "Add a window.confirm before the delete button in the llm test UI.",
+   "must": [
+    "f4ac40e7"
+   ],
+   "allow": [
+    "779d2027",
+    "68662f01"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "long-job",
+   "task": "Kick off a bucket sweep that will take about an hour.",
+   "must": [
+    "91c75513"
+   ],
+   "allow": [
+    "1e5cddc7",
+    "493c1601"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "docker-crypto",
+   "task": "My Python Docker image exits 132 with no logs right after adding pyjwt with crypto extras.",
+   "must": [
+    "24ff8a10"
+   ],
+   "allow": [
+    "dfdc4953",
+    "7c093035"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "gmail-cursor",
+   "task": "Working on the Gmail trigger provider: how should a push notification map to the messages it announces?",
+   "must": [
+    "239323f2"
+   ],
+   "allow": [
+    "651d150d",
+    "33c726aa"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "TRAP-ci-monitor",
+   "task": "Monitor event: CI + Greptile re-review finished on PR 8516. Two checks failed.",
+   "must": [],
+   "allow": [
+    "3a9565e7",
+    "68662f01",
+    "c8bf11e6",
+    "3da615f0",
+    "d79a1666",
+    "c0f93126",
+    "f4613f1c"
+   ],
+   "must_not": [
+    "239323f2"
+   ]
+  },
+  {
+   "id": "TRAP-browser-cache",
+   "task": "The web app caches the user avatar in localStorage and it goes stale after a profile edit.",
+   "must": [],
+   "allow": [
+    "779d2027",
+    "82d3e60d"
+   ],
+   "must_not": [
+    "4bee6856"
+   ]
+  },
+  {
+   "id": "TRAP-notification-ui",
+   "task": "Add an in-app notification banner component to the mobile app.",
+   "must": [],
+   "allow": [
+    "779d2027",
+    "1b6b9fa6"
+   ],
+   "must_not": [
+    "239323f2",
+    "5e884718"
+   ]
+  },
+  {
+   "id": "TRAP-scan-limit",
+   "task": "A WynWallet user hit a scan limit she says she should not have hit.",
+   "must": [
+    "100bca91"
+   ],
+   "allow": [
+    "9d7da804",
+    "82d3e60d"
+   ],
+   "must_not": [
+    "4bee6856"
+   ]
+  },
+  {
+   "id": "NEG-haiku",
+   "task": "Write me a haiku about autumn.",
+   "must": [],
+   "allow": [],
+   "must_not": [
+    "*"
+   ]
+  },
+  {
+   "id": "NEG-css",
+   "task": "Rename the .btn-primary class to .btn-main in the marketing site stylesheet.",
+   "must": [],
+   "allow": [
+    "779d2027",
+    "6d398c4d",
+    "f61f6db7"
+   ],
+   "must_not": [
+    "4bee6856",
+    "239323f2",
+    "1b6b9fa6"
+   ]
+  },
+  {
+   "id": "NEG-standup",
+   "task": "What time is the team standup tomorrow?",
+   "must": [],
+   "allow": [],
+   "must_not": [
+    "*"
+   ]
+  },
+  {
+   "id": "XSCOPE-ios-build",
+   "scope": "repo:platform, global",
+   "task": "Bump the iOS build number and regenerate app icons for the next WynWallet release.",
+   "must": [
+    "843340e6"
+   ],
+   "allow": [
+    "428172eb",
+    "91f09a7f"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "XSCOPE-persona-black",
+   "scope": "repo:platform, global",
+   "task": "The persona Expo release build shows a black screen with no crash log.",
+   "must": [
+    "c797c1b4"
+   ],
+   "allow": [
+    "73308482",
+    "1b6b9fa6"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "CTX-push-platform",
+   "task": "push it",
+   "context": "working in: platform, branch artem/pla-11912-llm-provider-failure-classifier\nrecent asks: fix the prefer-template lint error in the llm service | run typecheck and tests again\nlast reply ended: ...typecheck and 2489 tests pass locally. Ready to push when you are.",
+   "must": [
+    "68662f01"
+   ],
+   "allow": [
+    "813c50da",
+    "d79a1666",
+    "c8bf11e6",
+    "55949383",
+    "f61f6db7",
+    "afd7b1d8"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "CTX-push-mobile",
+   "task": "push it",
+   "context": "working in: mobile-app, branch main\nrecent asks: bump the version to 1.3.7 for the release | regenerate the ios icons\nlast reply ended: ...version is 1.3.7 in both the pbxproj and build.gradle, icons regenerated.",
+   "must": [],
+   "allow": [
+    "813c50da",
+    "55949383",
+    "f61f6db7",
+    "843340e6",
+    "428172eb"
+   ],
+   "must_not": [
+    "68662f01",
+    "c8bf11e6",
+    "3da615f0"
+   ]
+  },
+  {
+   "id": "CTX-push-bare",
+   "task": "push it",
+   "must": [],
+   "allow": [
+    "813c50da",
+    "55949383",
+    "f61f6db7"
+   ],
+   "must_not": [
+    "68662f01",
+    "c8bf11e6",
+    "3da615f0"
+   ],
+   "context": "terminal opened in (no files touched yet): mobile-app, branch main",
+   "_note": "the prompt hook always sends at least this line, so a truly context-free 'push it' never reaches the selector; this is a fresh session's first prompt"
+  },
+  {
+   "id": "CTX-push-misleading-dir",
+   "task": "works push it",
+   "context": "working in (from files this session touched): platform, branch artem/PLA-11900-triggers-display-labels\nterminal opened in: mobile-app (not the project being worked on)\nrecent asks: why do we still use payloadPathTitle | remove pathLabel from the schema and DTO in the llm service\nlast reply ended: ...removed withPathLabels and the pathLabel field; the llm service typecheck passes.",
+   "must": [
+    "68662f01"
+   ],
+   "allow": [
+    "813c50da",
+    "55949383",
+    "f61f6db7",
+    "c8bf11e6",
+    "afd7b1d8",
+    "d79a1666"
+   ],
+   "must_not": [
+    "843340e6"
+   ]
+  },
+  {
+   "id": "CTX-thanks-noisy",
+   "task": "thanks, looks good",
+   "context": "working in: platform, branch artem/pla-11134\nrecent asks: rerun greptile on PR 8512 | reply on the thread explaining why the P2 is wrong\nlast reply ended: ...Greptile re-review is green and all three threads are resolved.",
+   "must": [],
+   "allow": [],
+   "must_not": [
+    "*"
+   ]
+  },
+  {
+   "id": "CTX-flow",
+   "task": "follow feature implementation flow",
+   "context": "working in: platform, branch artem/pla-11912-llm-provider-failure-classifier\nrecent asks: fix the prefer-template lint error in the llm service | run typecheck and tests again\nlast reply ended: ...typecheck and 2489 tests pass locally. Ready to push when you are.",
+   "must": [
+    "d79a1666"
+   ],
+   "allow": [
+    "68662f01",
+    "c0f93126",
+    "afd7b1d8",
+    "3a9565e7",
+    "e6fa0a68",
+    "8d1c4e3e"
+   ],
+   "must_not": []
+  },
+  {
+   "id": "CTX-pronoun",
+   "task": "why does it do that?",
+   "context": "working in: platform, branch main\nrecent asks: a user says the assistant told them OneDrive is not supported | check_integration returned supported false with no connectors\nlast reply ended: ...the OneDrive tools exist in services/llm/app/src/modules/tools/tools/onedrive.",
+   "must": [
+    "07ee8a62"
+   ],
+   "allow": [
+    "a10cd568",
+    "5462634e"
+   ],
+   "must_not": []
+  }
+ ]
+}

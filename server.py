@@ -1,0 +1,1021 @@
+"""Lessons MCP server backed by mem0 (Qdrant + Ollama embeddings), all local.
+
+A memory is a situation -> content pair carrying its kind, scope, provenance, evidence, a confidence
+score, usage counters, verification timestamps and, for short-term notes, an expiry. mem0 handles
+storage and semantic recall (infer=False, so text is stored verbatim); the evolution logic
+(confidence, retirement, supersession, staleness, expiry, approval) lives here in metadata.
+
+Scopes are layered: global < org:<name> < repo:<name>. A session passes the scopes it is in
+(e.g. "repo:mobile-app,org:wywallet") and sees only memories at those levels plus global.
+
+Provenance is first class. A memory says whether it was verified against a source, merely observed,
+or inferred, because a past session's inference presented as fact is the failure this store exists
+to stop repeating.
+
+Everything served back is framed as guidance from the past, not the current state of the world.
+"""
+import datetime as dt
+import functools
+import hashlib
+import json
+import logging
+import os
+import re
+
+from mcp.server import MCPServer
+from mem0 import Memory
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("lessons")
+
+USER = os.environ.get("LESSONS_USER", "me")
+PORT = int(os.environ.get("PORT", "8765"))
+EMBED_DIMS = int(os.environ.get("EMBED_DIMS", "768"))
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://ollama:11434")
+
+CONFIG = {
+    "version": "v1.1",
+    "vector_store": {
+        "provider": "qdrant",
+        "config": {
+            "host": os.environ.get("QDRANT_HOST", "qdrant"),
+            "port": int(os.environ.get("QDRANT_PORT", "6333")),
+            "collection_name": "lessons",
+            "embedding_model_dims": EMBED_DIMS,
+        },
+    },
+    "embedder": {
+        "provider": "ollama",
+        "config": {
+            "model": os.environ.get("EMBED_MODEL", "nomic-embed-text"),
+            "embedding_dims": EMBED_DIMS,
+            "ollama_base_url": OLLAMA_URL,
+        },
+    },
+    # Only used by mem0 when infer=True; memories are stored verbatim, so this model is never pulled or called.
+    "llm": {
+        "provider": "ollama",
+        "config": {"model": os.environ.get("LLM_MODEL", "qwen2.5:0.5b"), "ollama_base_url": OLLAMA_URL},
+    },
+    "history_db_path": os.environ.get("HISTORY_DB", "/data/history.db"),
+}
+
+memory = Memory.from_config(CONFIG)
+log.info("mem0 ready (user=%s, dims=%d)", USER, EMBED_DIMS)
+
+# ---- taxonomy ---------------------------------------------------------------
+# kind -> (label for the stored text, injected at session start?, cap per session start)
+KINDS = {
+    "note":       ("NOTE",  True,   5),   # short-term: constraints, decisions, artifacts, next; expires
+    # Preferences are standing instructions: a cap here silently drops rules Artem gave me, and they all
+    # sit at the same confidence so the choice would be arbitrary. Effectively uncapped; if this passes
+    # ~30, consolidate with lessons_review rather than letting the cap decide.
+    "preference": ("DO",    True,  40),   # how the user wants me to work
+    "lesson":     ("DO",    True,  14),   # a correction to how I work; must hold outside the repo it came from
+    # A finding is knowledge about how a system behaves, learned by investigation. It is durable, but it
+    # only means anything inside the code it describes, so it is never injected: the model pulls it with
+    # lessons_recall when the task touches that code. Uncapped, because nothing uncapped is being paid for.
+    "finding":    ("FOUND", False,  0),   # how a system actually behaves; recall only
+    "fact":       ("FACT",  True,  12),   # environment / project truth at the time it was written
+    "procedure":  ("STEPS", False,  0),   # a sequence that worked and is non-obvious; recall only
+    "reference":  ("REF",   False,  0),   # pointer to a skill, path or URL; recall only
+}
+INJECT_ORDER = ("note", "preference", "lesson", "fact")
+NOTE_TTL_DAYS = 3
+PROVENANCE = ("verified", "observed", "inferred")   # verified may carry ":<source>"
+
+# ---- evolution rules ---------------------------------------------------------
+START_CONF = 0.50
+DELTA = {"helped": +0.15, "confirmed": +0.10, "contradicted": -0.30, "noise": -0.20}
+RETIRE_BELOW = 0.15
+INJECT_MIN_CONF = 0.30
+STALE_DAYS = 120           # never recalled for this long -> review candidate
+UNVERIFIED_WARN_DAYS = 30  # facts not confirmed for this long get flagged in output
+DUPLICATE_SCORE = 0.85
+RECALL_MIN_SCORE = 0.55    # nomic-embed-text: real matches 0.62-0.80; unrelated text reaches 0.55-0.60
+RECALL_MAX_GAP = 0.10      # also drop hits more than this far below the best hit
+GUARDRAIL_MIN_SCORE = 0.60 # prompt-time injection is stricter: only clear matches
+
+# ---- garbage collection ------------------------------------------------------
+# A stale memory is worse than no memory: it is confidently wrong about a world that moved on.
+# Nothing is deleted the moment it goes quiet; everything gets a window to be confirmed or rescued.
+NOTE_GRACE_DAYS = 3        # an expired note is deleted this long after its expiry
+PURGE_AFTER_DAYS = 30      # retired / superseded / rejected records are deleted this long after
+FACT_STALE_DAYS = 60       # a fact nobody has confirmed for this long stops being served
+FACT_RETIRE_DAYS = 90      # ... and is retired here, then purged by the rule above
+NEVER_RECALLED_DAYS = 120  # a lesson/finding/fact/reference never recalled since written
+
+GUIDANCE = ("These are memories from past sessions, not the current state of the world. Treat them as "
+            "guidance: things may have changed since they were written. A memory marked `inferred` was "
+            "never checked against a source, so re-check it before acting on it.\n"
+            "NEVER take the environment from a memory. Which project, environment, branch, checkout, "
+            "account, key, database, flag state or version you are in is a fact about right now: run the "
+            "CHECK line (or the equivalent command) and read the answer before you act or claim anything "
+            "that depends on it. A memory can tell you what to check and what it was last time; it cannot "
+            "tell you what is true now.\n"
+            "Then report with lesson_feedback: confirmed, helped, contradicted, or noise.")
+
+FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "provenance", "wrong_prior",
+          "confidence", "times_recalled", "times_helped", "times_contradicted", "status", "superseded_by",
+          "created_at", "last_verified_at", "expires_at", "updated_at")
+
+# ---- secret redaction (auto-written notes carry raw prompt text) --------------
+REDACTIONS = [
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[redacted jwt]"),
+    (re.compile(r"\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})"), "[redacted key]"),
+    (re.compile(r"(?i)\b([A-Z_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD)[A-Z_]*)\s*[=:]\s*\S+"), r"\1=[redacted]"),
+    (re.compile(r"(?i)\bpassword\s+for\s+\S+\s*:\s*\S+"), "password for [redacted]"),
+    (re.compile(r"\b[A-Za-z0-9+/]{60,}={0,2}\b"), "[redacted blob]"),
+]
+
+
+def redact(text: str) -> str:
+    for rx, repl in REDACTIONS:
+        text = rx.sub(repl, text)
+    return text
+
+
+def now_dt() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def now() -> str:
+    return now_dt().isoformat(timespec="seconds")
+
+
+def parse_iso(iso: str | None) -> dt.datetime | None:
+    if not iso:
+        return None
+    try:
+        return dt.datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+
+
+def days_ago(iso: str | None) -> int | None:
+    d = parse_iso(iso)
+    return (now_dt() - d).days if d else None
+
+
+def relative_day(iso: str | None) -> str:
+    n = days_ago(iso)
+    if n is None:
+        return "undated"
+    return "today" if n == 0 else "yesterday" if n == 1 else f"{n}d ago"
+
+
+import events  # noqa: E402
+import selector  # noqa: E402  (fails soft; every path falls back to cosine)
+
+events.set_redactor(redact)
+
+ALL = "*"
+
+
+def parse_scopes(scope: str | None) -> list[str]:
+    """'repo:x,org:y' -> ['repo:x', 'org:y', 'global']; global is always included.
+    'all' (or '*') means every project: no scope filter at all."""
+    raw = [s.strip() for s in (scope or "").split(",") if s.strip()]
+    if any(r in ("all", ALL) for r in raw):
+        return [ALL]
+    if "global" not in raw:
+        raw.append("global")
+    return raw
+
+
+def primary_scope(scopes: list[str]) -> str:
+    """The most specific scope in a list: repo beats org beats global."""
+    for pref in ("repo:", "dir:", "org:"):
+        hit = next((s for s in scopes if s.startswith(pref)), None)
+        if hit:
+            return hit
+    return "global"
+
+
+def known_scopes() -> list[str]:
+    rows = memory.get_all(filters={"user_id": USER}, top_k=5000).get("results", [])
+    return sorted({(r.get("metadata") or {}).get("scope") or "global" for r in rows})
+
+
+def memory_text(kind: str, trigger: str, rule: str) -> str:
+    # This is what gets embedded, so it carries only what recall should match on.
+    label = KINDS.get(kind, KINDS["lesson"])[0]
+    return f"[{kind}]\nWHEN: {trigger}\n{label}: {rule}"
+
+
+def to_lesson(r: dict) -> dict:
+    md = r.get("metadata") or {}
+    out = {"id": r["id"], "score": r.get("score")}
+    for k in FIELDS:
+        out[k] = md.get(k)
+    out["kind"] = out["kind"] or "lesson"
+    out["provenance"] = out["provenance"] or "observed"
+    # mem0 reserves created_at and updated_at: they never survive in metadata, only at the top level of
+    # the result. Reading them from metadata alone left updated_at None, which made the purge sweep fall
+    # back to the creation date and delete records the moment they were retired.
+    out["created_at"] = out["created_at"] or r.get("created_at")
+    out["updated_at"] = out["updated_at"] or r.get("updated_at") or out["created_at"]
+    out["confidence"] = float(out["confidence"] if out["confidence"] is not None else START_CONF)
+    for k in ("times_recalled", "times_helped", "times_contradicted"):
+        out[k] = int(out[k] or 0)
+    out["last_verified_at"] = out["last_verified_at"] or out["created_at"]
+    return out
+
+
+def is_expired(l: dict) -> bool:
+    exp = parse_iso(l.get("expires_at"))
+    return bool(exp and exp < now_dt())
+
+
+def prov_label(l: dict) -> str:
+    p = l.get("provenance") or "observed"
+    if p.startswith("verified"):
+        src = p.split(":", 1)[1].strip() if ":" in p else ""
+        return f"verified{' (' + src[:60] + ')' if src else ''}"
+    return "INFERRED, never checked against a source" if p == "inferred" else "observed"
+
+
+def fmt(l: dict, brief: bool = False) -> str:
+    if l["kind"] == "note":
+        meta = [l["scope"], relative_day(l["created_at"])]
+        if l.get("score") is not None:
+            meta.append(f"match {l['score']:.2f}")
+        if l.get("tags"):
+            tags = l["tags"] if isinstance(l["tags"], list) else str(l["tags"]).split(",")
+            meta += [t for t in tags if t in ("constraint", "auto", "handoff")]
+        if l.get("status") and l["status"] not in ("active",):
+            meta.append(l["status"])
+        return f"- [{l['id']}] ({', '.join(meta)})\n" + "\n".join("  " + ln for ln in str(l["rule"]).splitlines())
+    meta = [l["kind"], l["scope"], f"confidence {l['confidence']:.2f}", prov_label(l)]
+    if l.get("score") is not None:
+        meta.append(f"match {l['score']:.2f}")
+    age, ver = days_ago(l["created_at"]), days_ago(l["last_verified_at"])
+    if age is not None:
+        meta.append(f"recorded {age}d ago")
+    if ver is not None and ver != age:
+        meta.append(f"confirmed {ver}d ago")
+    if l["kind"] == "fact" and ver is not None and ver >= UNVERIFIED_WARN_DAYS:
+        meta.append("STALE, check before relying on it")
+    if l.get("status") and l["status"] != "active":
+        meta.append(l["status"])
+    label = KINDS.get(l["kind"], KINDS["lesson"])[0]
+    lines = [f"- [{l['id']}] ({', '.join(meta)})",
+             f"  WHEN:  {l['trigger']}",
+             f"  {label + ':':6s} {l['rule']}"]
+    if l.get("wrong_prior"):
+        lines.append(f"  NOT:   {l['wrong_prior']}")
+    if l.get("verify"):
+        lines.append(f"  CHECK: {l['verify']}")
+    if l.get("evidence") and not brief:
+        lines.append(f"  WHY:   {str(l['evidence']).splitlines()[0]}")
+    return "\n".join(lines)
+
+
+def base_filters(scopes: list[str] | None = None, status: str | None = "active", kind: str | None = None) -> dict:
+    f = {"user_id": USER}
+    if status and status != "any":
+        f["status"] = status
+    if scopes and ALL not in scopes:
+        f["scope"] = {"in": sorted(set(scopes))}
+    if kind:
+        f["kind"] = kind
+    return f
+
+
+def get_lesson(mid: str) -> dict:
+    try:
+        r = memory.get(mid)
+    except Exception:  # noqa: BLE001  (Qdrant rejects non-UUID ids with a raw 400)
+        r = None
+    if not r or not (r.get("metadata") or {}).get("status"):
+        raise ValueError(f"no memory with id {mid}")
+    return to_lesson(r)
+
+
+def patch(mid: str, **fields) -> dict:
+    memory.update(mid, metadata={**fields, "updated_at": now()})
+    return get_lesson(mid)
+
+
+def drop_expired(rows: list[dict]) -> list[dict]:
+    """Expired notes are retired lazily the first time they are seen."""
+    keep = []
+    for l in rows:
+        if l["status"] == "active" and is_expired(l):
+            patch(l["id"], status="expired")
+            continue
+        keep.append(l)
+    return keep
+
+
+def all_lessons(scopes: list[str] | None = None, status: str | None = "active", kind: str | None = None,
+                limit: int = 500) -> list[dict]:
+    res = memory.get_all(filters=base_filters(scopes, status, kind), top_k=limit)
+    rows = [to_lesson(r) for r in res.get("results", [])]
+    return drop_expired(rows) if status == "active" else rows
+
+
+def near_duplicates(kind: str, trigger: str, rule: str, exclude: str | None = None) -> list[dict]:
+    res = memory.search(memory_text(kind, trigger, rule), filters=base_filters(None, "active"), top_k=5,
+                        threshold=DUPLICATE_SCORE)
+    return [to_lesson(r) for r in res.get("results", []) if r["id"] != exclude]
+
+
+# ---- core operations ---------------------------------------------------------
+def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tags: list[str],
+              verify: str = "", force: bool = False, expires_at: str | None = None,
+              provenance: str = "observed", wrong_prior: str = "", status: str = "active") -> dict | list[dict]:
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of: {', '.join(KINDS)}")
+    if not trigger.strip() or not rule.strip():
+        raise ValueError("trigger and rule are both required")
+    if "," in scope:
+        # A session working across projects is handed a scope LIST for recall. Rather than rejecting it
+        # on write and having the memory land wherever the default points, take the most specific one.
+        scope = primary_scope([s.strip() for s in scope.split(",") if s.strip()])
+    if provenance.split(":", 1)[0] not in PROVENANCE:
+        raise ValueError(f"provenance must start with one of: {', '.join(PROVENANCE)}")
+    if not force:
+        dups = near_duplicates(kind, trigger, rule)
+        if dups:
+            events.note(written=False, reason="duplicate", kind=kind, scope=scope,
+                        dup_ids=[d["id"][:8] for d in dups])
+            return dups
+    ts = now()
+    md = {
+        "kind": kind, "scope": scope, "tags": tags, "trigger": trigger, "rule": rule, "evidence": evidence,
+        "verify": verify, "provenance": provenance, "wrong_prior": wrong_prior, "confidence": START_CONF,
+        "times_recalled": 0, "times_helped": 0, "times_contradicted": 0, "status": status,
+        "superseded_by": "", "created_at": ts, "last_verified_at": ts, "expires_at": expires_at or "",
+    }
+    res = memory.add([{"role": "user", "content": memory_text(kind, trigger, rule)}],
+                     user_id=USER, metadata=md, infer=False)
+    results = res.get("results") or []
+    if not results:
+        raise RuntimeError(f"mem0 stored nothing: {res}")
+    events.note(written=True, id=results[0]["id"][:8], kind=kind, scope=scope, provenance=provenance,
+                has_verify=bool(verify), has_wrong_prior=bool(wrong_prior), forced=force)
+    return get_lesson(results[0]["id"])
+
+
+NOTE_SECTIONS = (("constraints", "CONSTRAINTS IN FORCE"), ("decisions", "DECIDED"),
+                 ("artifacts", "ARTIFACTS"), ("next_step", "NEXT"))
+
+
+def note_body(text: str, constraints: list[str], decisions: list[str], artifacts: list[str], next_step: str) -> str:
+    parts = []
+    if text:
+        parts.append(text.strip())
+    for key, label in NOTE_SECTIONS:
+        val = {"constraints": constraints, "decisions": decisions, "artifacts": artifacts, "next_step": next_step}[key]
+        if not val:
+            continue
+        if isinstance(val, str):
+            parts.append(f"{label}: {val.strip()}")
+        else:
+            parts.append(label + ":\n" + "\n".join(f"  - {v}" for v in val))
+    return redact("\n".join(parts))[:4000]
+
+
+def do_note(text: str, scope: str, ttl_days: int, tags: list[str], constraints: list[str] | None = None,
+            decisions: list[str] | None = None, artifacts: list[str] | None = None, next_step: str = "") -> dict:
+    body = note_body(text, constraints or [], decisions or [], artifacts or [], next_step)
+    if not body.strip():
+        raise ValueError("empty note")
+    # Identical auto-written notes (same session re-firing a hook) are collapsed rather than duplicated.
+    digest = hashlib.sha1(body.encode()).hexdigest()[:12]
+    for existing in all_lessons([scope], "active", "note"):
+        if hashlib.sha1(str(existing["rule"]).encode()).hexdigest()[:12] == digest:
+            events.note(written=False, reason="identical_note", id=existing["id"][:8], scope=scope)
+            return existing
+    exp = (now_dt() + dt.timedelta(days=max(1, ttl_days))).isoformat(timespec="seconds")
+    # The trigger has to distinguish one note from another, or every note in a scope embeds to nearly
+    # the same point: recall cannot tell them apart and the duplicate sweep flags them all.
+    gist = " ".join(re.sub(r"\s+", " ", body).split()[:14])
+    trigger = f"Recent work in {scope} around {now()[:10]}: {gist}"
+    return do_record("note", trigger, body, "", scope, tags, "", force=True, expires_at=exp,
+                     provenance="observed")
+
+
+def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
+                  min_score: float = RECALL_MIN_SCORE, count: bool = True) -> list[dict]:
+    res = memory.search(situation, filters=base_filters(scopes, "active", kind), top_k=max(limit * 3, 10),
+                        threshold=0.0)
+    raw = res.get("results", [])
+    hits = drop_expired([to_lesson(r) for r in raw if (r.get("score") or 0) >= min_score])
+    events.note(cosine_candidates=len(raw), cosine_floor=min_score,
+                cosine_top=round(max((r.get("score") or 0) for r in raw), 3) if raw else None,
+                cosine_above_floor=len(hits))
+    specific = [s for s in scopes if s != "global"]
+    for h in hits:
+        # Semantic similarity decides; confidence and scope specificity only break near-ties.
+        h["_rank"] = (h["score"] or 0) + 0.10 * h["confidence"] + (0.05 if h["scope"] in specific else 0)
+    hits.sort(key=lambda h: h["_rank"], reverse=True)
+    if hits:
+        best = hits[0]["score"] or 0
+        hits = [h for h in hits if (h["score"] or 0) >= best - RECALL_MAX_GAP]
+    hits = hits[:limit]
+    events.note(n=len(hits), ids=[h["id"][:8] for h in hits],
+                scores=[round(h["score"] or 0, 3) for h in hits])
+    if count:
+        for h in hits:
+            memory.update(h["id"], metadata={"times_recalled": h["times_recalled"] + 1})
+    return hits
+
+
+def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
+              min_score: float = RECALL_MIN_SCORE, count: bool = True, timeout: float | None = None,
+              cosine_fallback: bool = True, purpose: str = "recall", context: str | None = None) -> list[dict]:
+    """Ask the selector model which memories bear on this situation; fall back to cosine if it cannot
+    answer. A `kind` filter always goes to cosine: the selector's index deliberately excludes notes and
+    is not built per kind.
+
+    The selector returning [] is an answer ("nothing here applies") and is honoured. Returning None is an
+    outage, and only then does cosine run.
+    """
+    events.note(scopes=scopes, kind=kind, limit=limit, **events.text_fields("situation", situation))
+    # Notes are the one kind the selector cannot serve: its index leaves them out on purpose.
+    if kind == "note":
+        events.note(path="cosine", reason="kind_note")
+        return cosine_recall(situation, scopes, limit, kind, min_score, count)
+    if context:
+        events.note(**events.text_fields("context", context))
+    # Redacted before it leaves for the selector host: context carries earlier prompts, and a pasted key in
+    # one of those is exactly the thing that must not be shipped around the network or logged.
+    picked = selector.select(redact(situation), scopes, lambda: all_lessons(None, "active", None), limit,
+                             context=redact(context) if context else None, timeout=timeout, kind=kind,
+                             purpose=purpose)
+    if picked is None:
+        err = selector.index_status()["last_error"]
+        if not cosine_fallback:
+            # With the keyword gate gone every prompt reaches here. Falling back to cosine on each of them
+            # during an outage would bring back exactly the noise the selector replaced.
+            events.note(path="none", reason="selector_unavailable_no_fallback", selector_error=err, n=0)
+            return []
+        events.note(path="cosine", reason="selector_unavailable", selector_error=err)
+        return cosine_recall(situation, scopes, limit, kind, min_score, count)
+    if not picked:
+        events.note(path="selector", reason="selector_none", n=0, ids=[])
+        return []
+    by_prefix = {l["id"][:8]: l for l in all_lessons(None, "active", None)}
+    unknown = [p for p in picked if p not in by_prefix]
+    hits = drop_expired([by_prefix[p] for p in picked if p in by_prefix])
+    if kind:
+        wrong = [h["id"][:8] for h in hits if h["kind"] != kind]
+        hits = [h for h in hits if h["kind"] == kind]
+        events.note(dropped_wrong_kind=wrong or None)
+    events.note(path="selector", n=len(hits), ids=[h["id"][:8] for h in hits],
+                picked_raw=picked, unknown_ids=unknown or None,
+                cross_scope=[h["id"][:8] for h in hits if h["scope"] not in scopes] or None)
+    for h in hits:
+        h["score"] = None          # nothing was scored; do not invent a number for the renderer
+        h["_via"] = "selector"
+    if count:
+        for h in hits:
+            memory.update(h["id"], metadata={"times_recalled": h["times_recalled"] + 1})
+    return hits
+
+
+def do_feedback(mid: str, outcome: str, note: str, source: str = "") -> dict:
+    if outcome not in DELTA:
+        raise ValueError(f"outcome must be one of: {', '.join(DELTA)}")
+    l = get_lesson(mid)
+    helped = l["times_helped"] + (outcome in ("helped", "confirmed"))
+    contra = l["times_contradicted"] + (outcome == "contradicted")
+    conf = max(0.0, min(1.0, l["confidence"] + DELTA[outcome]))
+    # A memory that keeps being wrong retires itself rather than quietly misleading later sessions.
+    status = "retired" if (conf <= RETIRE_BELOW or (contra >= 2 and contra > helped)) else l["status"]
+    evidence = l["evidence"] or ""
+    if note:
+        evidence = f"{evidence}\n[{outcome} {now()[:10]}] {note}".strip()
+    fields = dict(confidence=conf, times_helped=helped, times_contradicted=contra, status=status, evidence=evidence)
+    if outcome in ("helped", "confirmed"):
+        fields["last_verified_at"] = now()
+    # Only a source upgrades provenance: recall alone never turns an inference into a verified fact.
+    if source and outcome in ("confirmed", "helped"):
+        fields["provenance"] = f"verified:{source}"
+    events.note(id=mid[:8], outcome=outcome, kind=l["kind"], scope=l["scope"],
+                conf_before=round(l["confidence"], 2), conf_after=round(conf, 2),
+                retired=status == "retired" and l["status"] != "retired", has_source=bool(source))
+    return patch(mid, **fields)
+
+
+def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: str | None,
+                 kind: str | None = None, scope: str | None = None, provenance: str | None = None,
+                 wrong_prior: str | None = None) -> dict:
+    old = get_lesson(mid)
+    new_kind = kind or old["kind"]
+    evidence = ((old["evidence"] or "") + f"\nSuperseded {mid}: {reason}").strip()
+    fresh = do_record(new_kind, trigger or old["trigger"], rule, evidence, scope or old["scope"], old["tags"] or [],
+                      verify if verify is not None else (old["verify"] or ""), force=True,
+                      expires_at=old["expires_at"] if new_kind == "note" else None,
+                      provenance=provenance or old["provenance"],
+                      wrong_prior=wrong_prior if wrong_prior is not None else (old["wrong_prior"] or ""))
+    patch(mid, status="superseded", superseded_by=fresh["id"])
+    events.note(old_id=mid[:8], new_id=fresh["id"][:8], kind_before=old["kind"], kind_after=new_kind,
+                scope_before=old["scope"], scope_after=fresh["scope"])
+    return fresh
+
+
+def do_review() -> dict:
+    active = all_lessons(status="active")
+    seen, duplicates = set(), []
+    for l in active:
+        if l["kind"] == "note":      # notes are time-scoped and expire; "duplicate" means nothing here
+            continue
+        for d in near_duplicates(l["kind"], l["trigger"], l["rule"], exclude=l["id"]):
+            key = tuple(sorted((l["id"], d["id"])))
+            if key not in seen:
+                seen.add(key)
+                duplicates.append({"a": key[0], "b": key[1], "score": round(d.get("score") or 0, 2)})
+    proposed = all_lessons(status="proposed")
+    return {
+        "total_active": len(active),
+        "by_kind": {k: sum(1 for l in active if l["kind"] == k) for k in KINDS},
+        "by_scope": {s: sum(1 for l in active if l["scope"] == s) for s in sorted({l["scope"] for l in active})},
+        "by_provenance": {p: sum(1 for l in active if (l["provenance"] or "").split(":")[0] == p) for p in PROVENANCE},
+        "awaiting_approval": [{"id": l["id"], "kind": l["kind"], "trigger": l["trigger"]} for l in proposed],
+        "duplicates": duplicates,
+        "inferred": [{"id": l["id"], "rule": l["rule"][:80]} for l in active
+                     if (l["provenance"] or "") == "inferred" and l["kind"] in ("fact", "lesson")],
+        "low_confidence": [{"id": l["id"], "confidence": l["confidence"], "rule": l["rule"][:80]}
+                           for l in active if l["confidence"] < 0.35],
+        "never_recalled": [{"id": l["id"], "created_at": l["created_at"], "rule": l["rule"][:80]}
+                           for l in active if l["times_recalled"] == 0 and (days_ago(l["created_at"]) or 0) >= STALE_DAYS],
+        "stale_facts": [{"id": l["id"], "last_verified_at": l["last_verified_at"], "rule": l["rule"][:80]}
+                        for l in active if l["kind"] == "fact" and (days_ago(l["last_verified_at"]) or 0) >= UNVERIFIED_WARN_DAYS],
+        "live_notes": [{"id": l["id"], "scope": l["scope"], "expires_at": l["expires_at"]}
+                       for l in active if l["kind"] == "note"],
+    }
+
+
+def do_gc(dry_run: bool = False) -> dict:
+    """Retire and then delete memory that has gone stale, so the store shrinks as well as grows."""
+    acts = {"expired_notes_deleted": [], "purged": [], "facts_marked_stale": [], "facts_retired": [],
+            "never_recalled_retired": []}
+    for l in all_lessons(status="any", limit=5000):
+        kind, status, mid = l["kind"], l["status"], l["id"]
+        label = f"{kind}:{(l['rule'] or '')[:60]}"
+        touched = days_ago(l.get("updated_at") or l["created_at"]) or 0
+        since_verified = days_ago(l["last_verified_at"]) or 0
+        age = days_ago(l["created_at"]) or 0
+
+        if kind == "note":
+            past_expiry = days_ago(l["expires_at"]) if l.get("expires_at") else None
+            if past_expiry is None:
+                continue
+            if past_expiry >= 0 and status == "active" and not dry_run:
+                patch(mid, status="expired")
+            if past_expiry >= NOTE_GRACE_DAYS:
+                acts["expired_notes_deleted"].append(label)
+                if not dry_run:
+                    memory.delete(mid)
+            continue
+
+        if status in ("retired", "superseded", "rejected") and touched >= PURGE_AFTER_DAYS:
+            acts["purged"].append(f"{status} {label}")
+            if not dry_run:
+                memory.delete(mid)
+            continue
+
+        if status not in ("active", "stale"):
+            continue
+
+        if kind == "fact":
+            if since_verified >= FACT_RETIRE_DAYS:
+                acts["facts_retired"].append(label)
+                if not dry_run:
+                    patch(mid, status="retired",
+                          evidence=((l["evidence"] or "") + f"\n[retired {now()[:10]}] unconfirmed for "
+                                    f"{since_verified}d; re-record it if it is still true").strip())
+                continue
+            if status == "active" and since_verified >= FACT_STALE_DAYS:
+                acts["facts_marked_stale"].append(label)
+                if not dry_run:
+                    patch(mid, status="stale")
+                continue
+
+        # Preferences are standing instructions: never recalled does not mean wrong.
+        if (status == "active" and kind in ("lesson", "finding", "fact", "reference", "procedure")
+                and l["times_recalled"] == 0 and age >= NEVER_RECALLED_DAYS):
+            acts["never_recalled_retired"].append(label)
+            if not dry_run:
+                patch(mid, status="retired",
+                      evidence=((l["evidence"] or "") + f"\n[retired {now()[:10]}] never recalled in {age}d").strip())
+    acts["total_actions"] = sum(len(v) for v in acts.values() if isinstance(v, list))
+    acts["dry_run"] = dry_run
+    events.note(gc_total=acts["total_actions"], gc_dry_run=dry_run,
+                **{f"gc_{k}": len(v) for k, v in acts.items() if isinstance(v, list) and v})
+    return acts
+
+
+# ---- MCP tools ---------------------------------------------------------------
+mcp = MCPServer("lessons")
+
+
+LONG_ARGS = {"situation", "trigger", "rule", "evidence", "text", "note", "reason", "wrong_prior", "why"}
+
+
+def tool_args(a: tuple, kw: dict) -> dict:
+    """Scalars verbatim; free text as preview + length + hash so a log line never carries a whole memory."""
+    out = {}
+    for k, v in kw.items():
+        if k in LONG_ARGS and isinstance(v, str):
+            out.update(events.text_fields(k, v))
+        elif isinstance(v, (str, int, float, bool)) or v is None:
+            out[k] = v if not isinstance(v, str) else v[:200]
+        elif isinstance(v, list):
+            out[k] = f"list[{len(v)}]"
+    if a:
+        out["positional_args"] = len(a)
+    return out
+
+
+def safe(fn):
+    """Return errors as tool text so the model can react, instead of the SDK's opaque failure. Also the
+    one place every tool passes through, so it is where each call becomes one event."""
+    @functools.wraps(fn)
+    def wrapper(*a, **kw):
+        with events.span(f"tool.{fn.__name__}", **tool_args(a, kw)):
+            try:
+                out = fn(*a, **kw)
+            except Exception as e:  # noqa: BLE001
+                log.exception("tool %s failed", fn.__name__)
+                events.note(error=f"{type(e).__name__}: {e}"[:500])
+                return f"Error: {e}"
+            if isinstance(out, str):
+                events.note(result_chars=len(out), result_tok_est=len(out) // 4,
+                            error=out[:300] if out.startswith("Error:") else None)
+            return out
+    return wrapper
+
+
+@mcp.tool()
+@safe
+def lessons_recall(situation: str, scope: str = "global", limit: int = 8, kind: str | None = None) -> str:
+    """Search memories from past sessions relevant to what you are about to do. Call this BEFORE
+    non-trivial work: releases, build config, migrations, risky refactors, or anything resembling a task
+    done before. Describe the situation in plain words. scope is the comma-separated list shown at session
+    start (e.g. repo:mobile-app,org:wywallet); global memories are always included. Scope follows the
+    PROJECT you are working on, not the directory the session opened in: if the task is in another repo,
+    pass that repo's scope. Pass scope="all" to search every project at once, which is the right move when
+    you do not know where a memory would have been filed. kind narrows to note, lesson, preference, fact,
+    procedure, or reference. Results are guidance from the past, not current
+    truth, and anything marked INFERRED was never checked against a source."""
+    scopes = parse_scopes(scope)
+    hits = do_recall(situation, scopes, limit, kind)
+    if not hits:
+        return f"No memories match: {situation}\n(scopes {', '.join(scopes)}{', kind ' + kind if kind else ''})"
+    body = "\n\n".join(fmt(h) for h in hits)
+    return f"{len(hits)} memory(ies) relevant to: {situation}\n\n{GUIDANCE}\n\n{body}"
+
+
+@mcp.tool()
+@safe
+def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", scope: str = "global",
+                  tags: list[str] | None = None, verify: str = "", provenance: str = "observed",
+                  wrong_prior: str = "", force: bool = False) -> str:
+    """Store a durable memory.
+
+    Choosing kind, hardest call first. THE TEST FOR `lesson` vs `finding`: would this still change what I
+    do in a repo I have never seen? A lesson is a correction to how I work and travels anywhere ("do not
+    report mocked-tool evals as verified"). A finding is how one system actually behaves, learned by
+    investigation, and means nothing outside the code it describes ("check_integration returns the same
+    output for not-supported and not-mounted"). A bug you found is a finding, not a lesson, however much
+    it felt like something breaking. When in doubt it is a finding: findings are uncapped and cost
+    nothing until recalled, lessons are read at the top of every session in the scope.
+
+    kind: lesson (a corrective rule that holds anywhere), finding (how a system behaves; recall only),
+    preference (how the user wants me to work), fact (environment or project truth as of now), procedure
+    (non-obvious steps that worked), reference (a skill, path or URL and when to reach for it).
+    Short-lived context goes to note_record instead.
+
+    trigger = the situation, phrased so a future session can match it; rule = the content; evidence = the
+    concrete instance. scope is ONE level: repo:<name>, org:<name> (speechify, wywallet, personal), or
+    global for how to work anywhere / facts about this machine. Choose it by the project the memory is
+    ABOUT, not by the directory this session started in; a comma list is accepted and the most specific
+    entry wins.
+
+    provenance is required to be honest: `verified:<doc URL or command>` when checked against a source in
+    this session, `observed` when it is something that happened here, `inferred` when it is reasoning that
+    was never checked. wrong_prior is the claim that turned out to be wrong, when this lesson comes from a
+    correction: recording it is what stops a future session re-deriving and defending it. verify = how to
+    check a fact is still true. If something similar exists the call returns the matches instead of
+    writing; pass force=true, or use lesson_supersede to replace."""
+    res = do_record(kind, trigger, rule, evidence, scope, tags or [], verify, force,
+                    provenance=provenance, wrong_prior=wrong_prior)
+    if isinstance(res, list):
+        return ("Not written: similar active memory(ies) exist. Use lesson_supersede on one of them, "
+                "lesson_feedback if it is simply still valid, or force=true if this is genuinely different.\n\n"
+                + "\n\n".join(fmt(d) for d in res))
+    return f"Recorded {res['id']} ({res['kind']}, scope {res['scope']}, {prov_label(res)}).\n\n{fmt(res)}"
+
+
+@mcp.tool()
+@safe
+def note_record(scope: str, text: str = "", constraints: list[str] | None = None,
+                decisions: list[str] | None = None, artifacts: list[str] | None = None,
+                next_step: str = "", ttl_days: int = NOTE_TTL_DAYS, tags: list[str] | None = None) -> str:
+    """Short-term memory for the next session in this scope. Write one at the end of any substantial piece
+    of work, and whenever the user says 'remember for tomorrow'.
+
+    constraints = instructions still in force ("read-only on prod", "don't touch X until confirmed", "use
+    the checkout at /Projects/speechify/agents/platform/1"), the thing compaction loses first.
+    decisions = choices made and why, one line each. artifacts = branch, PR, files written, where output
+    landed. next_step = the concrete next action.
+
+    Shown at the next session start in this scope as today / yesterday, then expires (default 3 days).
+    Secrets are redacted before storage. Promote with lesson_promote if it turns out to be durable."""
+    l = do_note(text, primary_scope(parse_scopes(scope)), ttl_days, tags or [], constraints, decisions,
+                artifacts, next_step)
+    return f"Noted {l['id']} in {l['scope']}, expires {str(l['expires_at'])[:10]}.\n\n{fmt(l)}"
+
+
+@mcp.tool()
+@safe
+def lesson_promote(id: str, kind: str, trigger: str, rule: str | None = None, scope: str | None = None,
+                   verify: str = "", provenance: str = "observed", reason: str = "") -> str:
+    """Turn a short-term note (or any memory) into a durable one: a note that keeps mattering becomes a
+    fact or lesson. Give it a proper situation trigger and honest provenance. The original is superseded."""
+    if kind not in KINDS or kind == "note":
+        raise ValueError("kind must be one of: " + ", ".join(k for k in KINDS if k != "note"))
+    old = get_lesson(id)
+    l = do_supersede(id, rule or old["rule"], trigger, reason or f"promoted from {old['kind']}", verify,
+                     kind=kind, scope=scope, provenance=provenance)
+    return f"Promoted {id} to {l['id']} ({l['kind']}, scope {l['scope']}).\n\n{fmt(l)}"
+
+
+@mcp.tool()
+@safe
+def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "") -> str:
+    """Report on a recalled memory: confirmed (checked, still true), helped (applied and it was right),
+    contradicted (wrong or no longer true), noise (matched but useless). confirmed/helped refresh its
+    verification date; contradictions lower confidence and eventually retire it. Pass source (a doc URL or
+    the command you ran) to upgrade an `inferred` memory to verified: nothing else can promote it. For a
+    contradicted fact, follow up with lesson_supersede carrying the new value."""
+    l = do_feedback(id, outcome, note, source)
+    tail = " (auto-retired: wrong more often than right)." if l["status"] == "retired" else "."
+    hint = ("\nIf the world changed rather than the memory being wrong, lesson_supersede it with the new value."
+            if outcome == "contradicted" and l["status"] != "retired" else "")
+    return f"{l['id']}: confidence now {l['confidence']:.2f}, {prov_label(l)}, status {l['status']}{tail}{hint}"
+
+
+@mcp.tool()
+@safe
+def lesson_supersede(id: str, rule: str, trigger: str | None = None, reason: str = "",
+                     verify: str | None = None, scope: str | None = None, provenance: str | None = None,
+                     wrong_prior: str | None = None) -> str:
+    """Replace a memory with a corrected one, keeping history. Use when the world moved on (a fact changed,
+    a tool was upgraded), the old wording was wrong, or the scope was too broad. When the old content was
+    an inference that turned out wrong, pass it as wrong_prior on the replacement."""
+    l = do_supersede(id, rule, trigger, reason, verify, scope=scope, provenance=provenance,
+                     wrong_prior=wrong_prior)
+    return f"Superseded {id} with {l['id']}.\n\n{fmt(l)}"
+
+
+@mcp.tool()
+@safe
+def lessons_list(scope: str | None = None, status: str = "active", kind: str | None = None, limit: int = 100) -> str:
+    """List stored memories, optionally filtered by scope list (repo:x,org:y; global always included),
+    kind, and status (active, proposed, retired, superseded, expired, rejected, any)."""
+    rows = all_lessons(parse_scopes(scope) if scope else None, status, kind, limit)
+    rows.sort(key=lambda l: (l["kind"], l["scope"], -l["confidence"]))
+    return "\n\n".join(fmt(l) for l in rows) if rows else "No memories stored."
+
+
+@mcp.tool()
+@safe
+def lessons_proposed(limit: int = 50) -> str:
+    """List memories waiting for approval (written by the offline miner, never injected until approved).
+    Review them with the user, then lesson_approve or lesson_reject each."""
+    rows = all_lessons(status="proposed", limit=limit)
+    return "\n\n".join(fmt(l) for l in rows) if rows else "Nothing awaiting approval."
+
+
+@mcp.tool()
+@safe
+def lesson_approve(id: str, rule: str | None = None, trigger: str | None = None) -> str:
+    """Approve a proposed memory so it starts being recalled and injected. Optionally correct its wording
+    in the same call."""
+    fields = {"status": "active"}
+    if rule:
+        fields["rule"] = rule
+    if trigger:
+        fields["trigger"] = trigger
+    l = patch(id, **fields)
+    return f"Approved {l['id']}.\n\n{fmt(l)}"
+
+
+@mcp.tool()
+@safe
+def lesson_reject(id: str, why: str = "") -> str:
+    """Reject a proposed memory. It stays for the miner's own feedback but is never recalled."""
+    l = get_lesson(id)
+    patch(id, status="rejected", evidence=((l["evidence"] or "") + f"\n[rejected {now()[:10]}] {why}").strip())
+    return f"Rejected {id}. {why}"
+
+
+@mcp.tool()
+@safe
+def lessons_gc(dry_run: bool = True) -> str:
+    """Retire and delete memory that has gone stale. Expired notes are deleted after a 3-day grace;
+    retired, superseded and rejected records after 30 days; a fact nobody has confirmed for 60 days stops
+    being served and is retired at 90; a lesson, fact or reference never recalled in 120 days is retired.
+    Preferences are never retired for disuse. Runs itself once a day at session start; call it with
+    dry_run=true to see what would go, false to apply."""
+    return json.dumps(do_gc(dry_run), indent=2)
+
+
+@mcp.tool()
+@safe
+def lessons_review() -> str:
+    """Consolidation report: counts by kind, scope and provenance, memories awaiting approval,
+    near-duplicates, inferred facts and lessons that still need verifying, low confidence, never recalled,
+    stale facts, and live notes. Run weekly; approve, merge with lesson_supersede, confirm with
+    lesson_feedback, promote notes, or retire what it finds."""
+    return json.dumps(do_review(), indent=2)
+
+
+# ---- plain HTTP routes (hooks) ------------------------------------------------
+async def _context(request: Request) -> Response:
+    scopes = parse_scopes(request.query_params.get("scope", "global"))
+    specific = [s for s in scopes if s != "global"]
+    others = [x for x in known_scopes() if x not in scopes and x != "global"]
+    n_find = len(all_lessons(scopes, "active", "finding"))
+    head = (f"# Memories from past sessions\n\n"
+            f"This session started in `{primary_scope(scopes)}`, so that scope is loaded below. **That is "
+            f"where the terminal is, not necessarily what you are working on.** Scope follows the PROJECT, "
+            f"not the working directory: if the task is in another repo, use that repo's scope for both "
+            f"reading and writing, whatever directory the session was opened in.\n\n"
+            f"- `lessons_recall(situation, scope=...)` takes a comma list, e.g. "
+            f"`repo:platform,org:speechify`. Pass `scope=\"all\"` to search every project at once.\n"
+            f"- `lesson_record` / `note_record` take ONE scope: the project the memory is about. A list is "
+            f"accepted and the most specific entry wins.\n"
+            + (f"- Other projects in the store: {', '.join(others)}\n" if others else "")
+            + (f"- **{n_find} findings for these scopes are stored but deliberately NOT loaded below.** A "
+               f"finding is how a specific system actually behaves (a flag's real semantics, a bug, a "
+               f"config quirk). It is only useful when you are in that code, so it is not worth context "
+               f"until then. Before touching unfamiliar code, or when something behaves in a way you did "
+               f"not expect, call `lessons_recall(situation)` and describe what you are doing in plain words. Not doing so "
+               f"is how the same bug gets rediscovered.\n" if n_find else "")
+            + f"\n{GUIDANCE}\n")
+    sections = []
+    for kind in INJECT_ORDER:
+        _, inject, cap = KINDS[kind]
+        if not inject:
+            continue
+        rows = [l for l in all_lessons(scopes, "active", kind) if l["confidence"] >= INJECT_MIN_CONF]
+        if kind == "note":
+            rows.sort(key=lambda l: l["created_at"] or "", reverse=True)
+            title = ("## recent notes (short-term)\n\nAny CONSTRAINTS below were in force when written. "
+                     "Treat them as still in force unless the user says otherwise, and say so if you are "
+                     "unsure rather than acting.")
+        else:
+            rows.sort(key=lambda l: (specific.index(l["scope"]) if l["scope"] in specific else 99, -l["confidence"]))
+            title = f"## {kind}s"
+        if rows:
+            sections.append(title + "\n\n" + "\n\n".join(fmt(l, brief=True) for l in rows[:cap]))
+        events.note(**{f"inj_{kind}": len(rows[:cap]), f"avail_{kind}": len(rows)})
+    events.note(scopes=scopes, findings_not_loaded=n_find)
+    if not sections:
+        return PlainTextResponse(head + "\nNo stored memories for these scopes yet.\n")
+    return PlainTextResponse(head + "\n" + "\n\n".join(sections) + "\n")
+
+
+async def _prompt(request: Request) -> Response:
+    """Prompt-time injection: guardrails for what is about to happen, plus memories for a scope the
+    prompt mentions but the session is not in. Deliberately small and often empty."""
+    body = await request.json()
+    text = (body.get("text") or "")[:2000]
+    scopes = parse_scopes(body.get("scope"))
+    extra = [s for s in parse_scopes(body.get("extra_scope")) if s != "global" and s not in scopes]
+    out = []
+    if text.strip():
+        trigger = body.get("trigger") or "risk"      # older hooks send none; treat them as the old gated path
+        hits = do_recall(text, scopes, 3, None, min_score=GUARDRAIL_MIN_SCORE, count=False,
+                         timeout=selector.PROMPT_TIMEOUT, cosine_fallback=trigger in ("risk", "extra_scope"),
+                         purpose="prompt", context=(body.get("context") or "")[:2000] or None)
+        # notes are session carry-over, not guardrails. On 2026-09-09 a 2-day-old handoff note was the
+        # top prompt-time match 21 times, mostly against CI notifications.
+        dropped = [h["id"][:8] for h in hits if h["kind"] not in ("preference", "lesson", "finding")]
+        hits = [h for h in hits if h["kind"] in ("preference", "lesson", "finding")]
+        events.note(injected_ids=[h["id"][:8] for h in hits], dropped_kind_ids=dropped or None)
+        if hits:
+            out.append("## From memory, before you act\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits))
+    events.note(extra_scopes=extra or None, **events.text_fields("prompt", text))
+    if extra:
+        rows = []
+        for s in extra:
+            rows += [l for l in all_lessons([s], "active") if l["scope"] == s and l["kind"] != "note"]
+        rows.sort(key=lambda l: -l["confidence"])
+        if rows:
+            tgt = primary_scope(extra)
+            out.append(f"## Your prompt names {', '.join(extra)}, but this session started in "
+                       f"{primary_scope(scopes)}\n\nWork scope follows the project, not the directory. While "
+                       f"on this task recall with `scope=\"{','.join(extra + scopes)}\"`, and record anything "
+                       f"you learn with `scope=\"{tgt}\"` so a future session in that repo actually sees it.\n\n"
+                       + "\n\n".join(fmt(l, brief=True) for l in rows[:6]))
+    return PlainTextResponse("\n\n".join(out) + ("\n" if out else ""))
+
+
+async def _write_note(request: Request) -> Response:
+    """Automatic note writing for the PreCompact / SessionEnd / constraint-capture hooks."""
+    body = await request.json()
+    try:
+        l = do_note(body.get("text", ""), primary_scope(parse_scopes(body.get("scope"))),
+                    int(body.get("ttl_days", 2)), body.get("tags") or ["auto"],
+                    body.get("constraints"), body.get("decisions"), body.get("artifacts"),
+                    body.get("next_step", ""))
+        # A raw note written by a hook can be replaced later by a summarised one, without the hook ever
+        # having to wait for a model.
+        replaces = body.get("replaces")
+        if replaces and replaces != l["id"]:
+            try:
+                patch(replaces, status="superseded", superseded_by=l["id"])
+            except Exception:  # noqa: BLE001
+                pass
+        return JSONResponse({"ok": True, "id": l["id"], "scope": l["scope"], "expires_at": l["expires_at"],
+                             "replaced": replaces or ""})
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+async def _gc(request: Request) -> Response:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    return JSONResponse(do_gc(bool(body.get("dry_run", False))))
+
+
+# ---- route wrappers: one event per hook call -----------------------------------
+def hook_fields(request: Request, body: dict | None = None) -> dict:
+    """Hooks identify themselves and their Claude session, so server events can be tied to a chat."""
+    q, b = request.query_params, body or {}
+    sess = q.get("session") or b.get("session_id") or ""
+    return {"session": sess[:12] or None, "hook": q.get("hook") or b.get("hook") or None}
+
+
+async def json_body(request: Request) -> dict:
+    try:
+        return await request.json()      # starlette caches the body, so the implementation can re-read it
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def resp_chars(resp: Response) -> int:
+    return len(getattr(resp, "body", b"") or b"")
+
+
+@mcp.custom_route("/context", methods=["GET"])
+async def context(request: Request) -> Response:
+    with events.span("http.context", scope=request.query_params.get("scope"), **hook_fields(request)):
+        resp = await _context(request)
+        events.note(result_chars=resp_chars(resp), result_tok_est=resp_chars(resp) // 4)
+        return resp
+
+
+@mcp.custom_route("/prompt", methods=["POST"])
+async def prompt(request: Request) -> Response:
+    body = await json_body(request)
+    with events.span("http.prompt", scope=body.get("scope"), trigger=body.get("trigger"),
+                     **hook_fields(request, body)):
+        resp = await _prompt(request)
+        events.note(result_chars=resp_chars(resp), result_tok_est=resp_chars(resp) // 4,
+                    injected=resp_chars(resp) > 0)
+        return resp
+
+
+@mcp.custom_route("/note", methods=["POST"])
+async def write_note(request: Request) -> Response:
+    body = await json_body(request)
+    with events.span("http.note", scope=body.get("scope"), tags=body.get("tags"),
+                     n_constraints=len(body.get("constraints") or []), **hook_fields(request, body)):
+        resp = await _write_note(request)
+        events.note(status=resp.status_code)
+        return resp
+
+
+@mcp.custom_route("/gc", methods=["POST"])
+async def gc(request: Request) -> Response:
+    body = await json_body(request)
+    with events.span("http.gc", **hook_fields(request, body)):
+        return await _gc(request)
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> Response:
+    try:
+        info = memory.vector_store.client.get_collection("lessons")
+        return JSONResponse({"ok": True, "points": info.points_count, "user": USER,
+                             "selector": selector.index_status()})
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=503)
+
+
+if __name__ == "__main__":
+    log.info("serving MCP on http://0.0.0.0:%d/mcp", PORT)
+    selector.start_keeper(lambda: all_lessons(None, "active", None))
+    mcp.run(transport="streamable-http", host="0.0.0.0", port=PORT)

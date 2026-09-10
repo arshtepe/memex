@@ -1,0 +1,541 @@
+{
+ "model": "qwen/qwen3.8-27b",
+ "base_url": "http://192.168.31.151:1234/v1",
+ "records": 89,
+ "passed": 38,
+ "of": 44,
+ "recall": [
+  30,
+  35
+ ],
+ "false_positives": 1,
+ "extras": 2,
+ "results": [
+  {
+   "id": "onedrive",
+   "ok": true,
+   "sec": 0.67,
+   "picked": [
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[07ee8a62]"
+  },
+  {
+   "id": "dropbox-reconnect",
+   "ok": true,
+   "sec": 0.76,
+   "picked": [
+    "5462634e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[5462634e]"
+  },
+  {
+   "id": "drive-write-403",
+   "ok": true,
+   "sec": 0.86,
+   "picked": [
+    "50711c35"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[50711c35]"
+  },
+  {
+   "id": "google-stuck",
+   "ok": true,
+   "sec": 0.69,
+   "picked": [
+    "f74e2271"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[f74e2271]"
+  },
+  {
+   "id": "local-401",
+   "ok": true,
+   "sec": 0.69,
+   "picked": [
+    "4532fa63"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[4532fa63]"
+  },
+  {
+   "id": "prepare-db",
+   "ok": true,
+   "sec": 0.68,
+   "picked": [
+    "3da615f0"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "3da615f0"
+  },
+  {
+   "id": "typecheck",
+   "ok": true,
+   "sec": 0.71,
+   "picked": [
+    "c8bf11e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c8bf11e6]"
+  },
+  {
+   "id": "llm-project-id",
+   "ok": true,
+   "sec": 0.67,
+   "picked": [
+    "c03f0908"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "c03f0908"
+  },
+  {
+   "id": "growthbook",
+   "ok": true,
+   "sec": 0.76,
+   "picked": [
+    "67e9750c"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[67e9750c]"
+  },
+  {
+   "id": "env-boot-crash",
+   "ok": false,
+   "sec": 0.83,
+   "picked": [
+    "8ebf6cc7"
+   ],
+   "missed": [
+    "b8f380c8"
+   ],
+   "violations": [],
+   "extras": [
+    "8ebf6cc7"
+   ],
+   "raw": "[8ebf6cc7]"
+  },
+  {
+   "id": "migration-notnull",
+   "ok": false,
+   "sec": 0.51,
+   "picked": [],
+   "missed": [
+    "b3c6d803"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "migration-immutable",
+   "ok": true,
+   "sec": 0.71,
+   "picked": [
+    "f4613f1c"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[f4613f1c]"
+  },
+  {
+   "id": "migration-collision",
+   "ok": true,
+   "sec": 0.74,
+   "picked": [
+    "19172054"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[19172054]"
+  },
+  {
+   "id": "evals",
+   "ok": true,
+   "sec": 0.69,
+   "picked": [
+    "0e86a609"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "0e86a609"
+  },
+  {
+   "id": "eval-not-proof",
+   "ok": true,
+   "sec": 0.77,
+   "picked": [
+    "7328393e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[7328393e]"
+  },
+  {
+   "id": "push-branch",
+   "ok": true,
+   "sec": 0.67,
+   "picked": [
+    "68662f01"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "68662f01"
+  },
+  {
+   "id": "cache-ratio",
+   "ok": true,
+   "sec": 0.79,
+   "picked": [
+    "4bee6856"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[4bee6856]"
+  },
+  {
+   "id": "bulk-delete",
+   "ok": false,
+   "sec": 0.53,
+   "picked": [],
+   "missed": [
+    "49be42eb"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "db-race",
+   "ok": true,
+   "sec": 0.64,
+   "picked": [
+    "add242f2"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[add242f2]"
+  },
+  {
+   "id": "wynwallet-camera",
+   "ok": true,
+   "sec": 0.64,
+   "picked": [
+    "1b6b9fa6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[1b6b9fa6]"
+  },
+  {
+   "id": "persona-black",
+   "ok": true,
+   "sec": 0.71,
+   "picked": [
+    "c797c1b4"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c797c1b4]"
+  },
+  {
+   "id": "ios-build-number",
+   "ok": true,
+   "sec": 0.82,
+   "picked": [
+    "843340e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[843340e6]"
+  },
+  {
+   "id": "ios-extension-archive",
+   "ok": true,
+   "sec": 0.64,
+   "picked": [
+    "5e884718"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "5e884718"
+  },
+  {
+   "id": "alias-table",
+   "ok": true,
+   "sec": 1.17,
+   "picked": [
+    "07ee8a62",
+    "a10cd568",
+    "317cf025"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "07ee8a62"
+   ],
+   "raw": "[07ee8a62]\n[a10cd568]\n[317cf025]"
+  },
+  {
+   "id": "no-alert",
+   "ok": true,
+   "sec": 0.73,
+   "picked": [
+    "f4ac40e7"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "f4ac40e7"
+  },
+  {
+   "id": "long-job",
+   "ok": true,
+   "sec": 0.71,
+   "picked": [
+    "91c75513"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[91c75513]"
+  },
+  {
+   "id": "docker-crypto",
+   "ok": true,
+   "sec": 0.66,
+   "picked": [
+    "24ff8a10"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[24ff8a10]"
+  },
+  {
+   "id": "gmail-cursor",
+   "ok": true,
+   "sec": 0.81,
+   "picked": [
+    "239323f2"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[239323f2]"
+  },
+  {
+   "id": "TRAP-ci-monitor",
+   "ok": true,
+   "sec": 0.51,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "TRAP-browser-cache",
+   "ok": true,
+   "sec": 0.49,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "TRAP-notification-ui",
+   "ok": true,
+   "sec": 0.48,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "TRAP-scan-limit",
+   "ok": true,
+   "sec": 0.64,
+   "picked": [
+    "100bca91"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[100bca91]"
+  },
+  {
+   "id": "NEG-haiku",
+   "ok": true,
+   "sec": 0.45,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "NEG-css",
+   "ok": true,
+   "sec": 0.48,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "NEG-standup",
+   "ok": true,
+   "sec": 0.47,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "XSCOPE-ios-build",
+   "ok": false,
+   "sec": 0.49,
+   "picked": [],
+   "missed": [
+    "843340e6"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "XSCOPE-persona-black",
+   "ok": true,
+   "sec": 0.69,
+   "picked": [
+    "c797c1b4"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c797c1b4]"
+  },
+  {
+   "id": "CTX-push-platform",
+   "ok": true,
+   "sec": 0.77,
+   "picked": [
+    "68662f01"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "68662f01"
+  },
+  {
+   "id": "CTX-push-mobile",
+   "ok": true,
+   "sec": 0.82,
+   "picked": [
+    "813c50da"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[813c50da]"
+  },
+  {
+   "id": "CTX-push-bare",
+   "ok": false,
+   "sec": 0.69,
+   "picked": [
+    "68662f01"
+   ],
+   "missed": [],
+   "violations": [
+    "68662f01"
+   ],
+   "extras": [],
+   "raw": "[68662f01]"
+  },
+  {
+   "id": "CTX-push-misleading-dir",
+   "ok": false,
+   "sec": 0.76,
+   "picked": [
+    "813c50da"
+   ],
+   "missed": [
+    "68662f01"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "813c50da"
+  },
+  {
+   "id": "CTX-thanks-noisy",
+   "ok": true,
+   "sec": 0.6,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "CTX-flow",
+   "ok": true,
+   "sec": 0.78,
+   "picked": [
+    "d79a1666"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "d79a1666"
+  },
+  {
+   "id": "CTX-pronoun",
+   "ok": true,
+   "sec": 0.78,
+   "picked": [
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[07ee8a62]"
+  }
+ ]
+}

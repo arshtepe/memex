@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Daily health review of the lessons memory store.
+
+Two halves. The metrics half is arithmetic over Qdrant and yesterday's transcripts and always runs.
+The judgement half asks the local LLM (LM Studio) what the numbers mean and what to change; if no
+model is loaded the report still stands on its numbers alone and says so.
+
+Written because the failures found by hand on 2026-09-09 were all invisible from inside a session:
+two thirds of prompt-time injections firing on machine turns, the same note injected 21 times, and a
+Stop hook blocking reports that already stated their verification.
+
+    python3 daily_review.py [--date YYYY-MM-DD] [--no-llm] [--stdout]
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import collections
+import datetime as dt
+import glob
+import json
+import math
+import os
+import re
+import sys
+import urllib.request
+
+HOME = os.path.expanduser("~")
+ROOT = os.path.join(HOME, ".claude", "lessons-mem0")
+QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
+SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")
+PROJECTS = os.path.join(HOME, ".claude", "projects")
+REPORTS = os.path.join(ROOT, "reports")
+
+DUP_REVIEW = 0.78          # below the write-time gate of 0.85: these are the ones that slipped through
+NEVER_RECALLED_WARN = 60   # days
+IN_FLIGHT = re.compile(r"fixed on branch|fixed in commit|commit [0-9a-f]{8,}|branch `?fix/|until \d{4}-\d{2}-\d{2}", re.I)
+MACHINE_TURN = re.compile(r"^\s*<(task-notification|ci-monitor-event|system-reminder|local-command|command-name)", re.I)
+
+
+# ---- small helpers -----------------------------------------------------------
+def http_json(url: str, body: dict | None = None, timeout: float = 20.0):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data,
+                                 headers={"Content-Type": "application/json"} if data else {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def cosine(a, b) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a)) or 1.0
+    nb = math.sqrt(sum(x * x for x in b)) or 1.0
+    return dot / (na * nb)
+
+
+def days_since(iso: str | None) -> int | None:
+    if not iso:
+        return None
+    try:
+        d = dt.datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return (dt.datetime.now(dt.timezone.utc) - d).days
+
+
+# ---- store health ------------------------------------------------------------
+def load_points() -> list[dict]:
+    out, cursor = [], None
+    while True:
+        body = {"limit": 500, "with_payload": True, "with_vector": True}
+        if cursor:
+            body["offset"] = cursor
+        res = http_json(f"{QDRANT}/collections/lessons/points/scroll", body)["result"]
+        out.extend(res["points"])
+        cursor = res.get("next_page_offset")
+        if not cursor:
+            break
+    return out
+
+
+def store_health(points: list[dict]) -> dict:
+    act = [p for p in points if p["payload"].get("status") == "active"]
+    by_kind = collections.Counter(p["payload"].get("kind") for p in act)
+    recalls = sum(int(p["payload"].get("times_recalled") or 0) for p in act)
+    helped = sum(int(p["payload"].get("times_helped") or 0) for p in act)
+    contra = sum(int(p["payload"].get("times_contradicted") or 0) for p in act)
+
+    # findings that assert a defect with a fix already in flight: these go wrong silently when it lands
+    in_flight = []
+    for p in act:
+        pl = p["payload"]
+        if pl.get("kind") != "finding":
+            continue
+        body = (pl.get("rule") or "") + " " + (pl.get("evidence") or "")
+        if IN_FLIGHT.search(body):
+            in_flight.append({"id": p["id"][:8], "age": days_since(pl.get("created_at")),
+                              "verify": bool(pl.get("verify")),
+                              "what": (pl.get("trigger") or "")[:90]})
+
+    # duplicates that the 0.85 write gate let through
+    dups = []
+    vecs = [(p, p.get("vector")) for p in act]
+    vecs = [(p, v if not isinstance(v, dict) else list(v.values())[0]) for p, v in vecs if v]
+    for i in range(len(vecs)):
+        for j in range(i + 1, len(vecs)):
+            pi, vi = vecs[i]
+            pj, vj = vecs[j]
+            if pi["payload"].get("kind") == "note" or pj["payload"].get("kind") == "note":
+                continue
+            s = cosine(vi, vj)
+            if s >= DUP_REVIEW:
+                dups.append({"a": pi["id"][:8], "b": pj["id"][:8], "score": round(s, 3),
+                             "ka": pi["payload"].get("kind"), "kb": pj["payload"].get("kind"),
+                             "what": (pi["payload"].get("trigger") or "")[:80]})
+    dups.sort(key=lambda d: -d["score"])
+
+    stale = [{"id": p["id"][:8], "kind": p["payload"].get("kind"), "age": days_since(p["payload"].get("created_at")),
+              "what": (p["payload"].get("trigger") or "")[:80]}
+             for p in act
+             if p["payload"].get("kind") not in ("note", "preference")
+             and int(p["payload"].get("times_recalled") or 0) == 0
+             and (days_since(p["payload"].get("created_at")) or 0) >= NEVER_RECALLED_WARN]
+
+    numeric_no_verify = [{"id": p["id"][:8], "what": (p["payload"].get("trigger") or "")[:80]}
+                         for p in act
+                         if p["payload"].get("kind") == "finding" and not p["payload"].get("verify")
+                         and re.search(r"\b\d+\s*%|\b\d+/\d+\b", p["payload"].get("rule") or "")]
+
+    return {"active": len(act), "by_kind": dict(by_kind), "recalls": recalls, "helped": helped,
+            "contradicted": contra,
+            "feedback_rate": round((helped + contra) / recalls, 3) if recalls else 0.0,
+            "at_default_conf": sum(1 for p in act if round(float(p["payload"].get("confidence") or .5), 2) == 0.50),
+            "in_flight_findings": in_flight, "duplicate_pairs": dups[:12],
+            "never_recalled": stale[:12], "numeric_without_verify": numeric_no_verify[:12]}
+
+
+def block_sizes() -> dict:
+    out = {}
+    try:
+        scopes = http_json(f"{SERVER}/health")
+    except Exception:
+        return out
+    for sc in ("global", "repo:platform", "repo:mobile-app"):
+        try:
+            with urllib.request.urlopen(f"{SERVER}/context?scope={sc}", timeout=20) as r:
+                out[sc] = len(r.read()) // 4
+        except Exception:
+            pass
+    return out
+
+
+# ---- session behaviour -------------------------------------------------------
+def evidence_patterns():
+    src = open(os.path.join(ROOT, "hooks", "stop_check.py")).read()
+    ns = {"re": re}
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("DONE", "EVIDENCE"):
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "<x>", "exec"), ns)
+    return ns["DONE"], ns["EVIDENCE"]
+
+
+def session_behaviour(day: str) -> dict:
+    DONE, EVID = evidence_patterns()
+    inj_by_trigger = collections.Counter()
+    inj_ids = collections.Counter()
+    per_session_repeat = collections.Counter()
+    tools = collections.Counter()
+    stop_blocks, stop_would_block = 0, 0
+    sessions = set()
+    inj_bytes = 0
+
+    for f in glob.glob(os.path.join(PROJECTS, "*", "*.jsonl")):
+        last_user, prev_assistant, sid = None, None, os.path.basename(f)[:8]
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        touched = False
+        for ln in lines:
+            if f'"{day}' not in ln:
+                continue
+            touched = True
+            break
+        if not touched:
+            continue
+        for ln in lines:
+            try:
+                d = json.loads(ln)
+            except Exception:
+                continue
+            ts = (d.get("timestamp") or "")[:10]
+            m = d.get("message")
+            txt = ""
+            if isinstance(m, dict):
+                c = m.get("content")
+                txt = c if isinstance(c, str) else " ".join(
+                    b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+                if isinstance(c, list):
+                    for b in c:
+                        if isinstance(b, dict) and b.get("type") == "tool_use" and \
+                                str(b.get("name", "")).startswith("mcp__lessons__"):
+                            if ts == day:
+                                tools[b["name"].replace("mcp__lessons__", "")] += 1
+            if d.get("type") == "assistant" and txt.strip():
+                prev_assistant = txt
+            if d.get("type") == "user" and txt and "From memory, before you act" not in txt:
+                last_user = txt
+            if ts != day:
+                continue
+            sessions.add(sid)
+            if d.get("type") == "user" and txt.startswith("Stop hook feedback"):
+                stop_blocks += 1
+                p = prev_assistant or ""
+                if DONE.search(p) and not EVID.search(p):
+                    stop_would_block += 1
+            if "From memory, before you act" in ln:
+                i = ln.find("From memory, before you act")
+                blk = ln[i:i + 3000]
+                inj_bytes += len(blk)
+                u = last_user or ""
+                inj_by_trigger["machine" if MACHINE_TURN.match(u) else "human"] += 1
+                for mid in sorted(set(re.findall(r"- \[([0-9a-f]{8})", blk))):
+                    inj_ids[mid] += 1
+                    per_session_repeat[(sid, mid)] += 1
+
+    repeats = {f"{s}:{m}": n for (s, m), n in per_session_repeat.items() if n > 1}
+    return {"sessions": len(sessions), "injections": sum(inj_by_trigger.values()),
+            "injections_by_trigger": dict(inj_by_trigger),
+            "injection_tokens": inj_bytes // 4,
+            "repeated_within_session": repeats,
+            "top_injected": inj_ids.most_common(6),
+            "lessons_tool_calls": dict(tools),
+            "stop_blocks": stop_blocks, "stop_blocks_still_valid": stop_would_block}
+
+
+# ---- judgement ---------------------------------------------------------------
+JUDGE = """You are reviewing the health of a personal memory system used by an AI coding assistant.
+Below are yesterday's measurements. Do not restate the numbers back. Answer three things, briefly:
+
+1. What single number here is the clearest sign something is wrong, and why.
+2. The two changes most worth making, each with the number that justifies it.
+3. Anything that looks fine now but is trending badly.
+
+Be concrete and short. If nothing needs changing, say so plainly instead of inventing work.
+
+MEASUREMENTS:
+{data}
+"""
+
+
+def judge(data: dict) -> str:
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    try:
+        import local_llm
+    except Exception as e:
+        return f"_Local model unavailable ({e}); metrics only._"
+    ok, why = local_llm.available()
+    if not ok:
+        return f"_Local model unavailable ({why}); metrics only. Numbers above still stand._"
+    try:
+        res = local_llm.generate(JUDGE.format(data=json.dumps(data, indent=1)[:14000]), effort="low")
+        return local_llm.strip_thinking(res.get("text", "")).strip() or "_Model returned nothing._"
+    except Exception as e:
+        return f"_Local model call failed ({e}); metrics only._"
+
+
+# ---- report ------------------------------------------------------------------
+def render(day: str, store: dict, sess: dict, blocks: dict, verdict: str) -> str:
+    L = [f"# Memory review for {day}", ""]
+    L.append(f"Generated {dt.datetime.now().strftime('%Y-%m-%d %H:%M')} by `tools/daily_review.py`. "
+             f"Everything above the verdict is measured; the verdict is a local model reading those numbers.")
+    L += ["", "## Store", "",
+          f"- active records: **{store['active']}** {store['by_kind']}",
+          f"- recalls: {store['recalls']} | helped: {store['helped']} | contradicted: {store['contradicted']} "
+          f"| **feedback rate: {store['feedback_rate']:.0%}**",
+          f"- still at default confidence: {store['at_default_conf']} of {store['active']}"]
+    if blocks:
+        L.append("- session-start block: " + ", ".join(f"{k} ~{v} tok" for k, v in blocks.items()))
+
+    L += ["", "## Sessions", "",
+          f"- sessions active: {sess['sessions']}",
+          f"- prompt-time injections: {sess['injections']} "
+          f"({sess['injections_by_trigger']}) ~{sess['injection_tokens']} tok",
+          f"- lessons tool calls: {sess['lessons_tool_calls'] or 'none'}",
+          f"- Stop-hook blocks: {sess['stop_blocks']} (of which the current pattern still judges "
+          f"correct: {sess['stop_blocks_still_valid']})"]
+    if sess["repeated_within_session"]:
+        L.append(f"- **same memory injected twice in one session: {len(sess['repeated_within_session'])}** "
+                 f"{list(sess['repeated_within_session'].items())[:5]}")
+
+    def section(title, rows, fmt):
+        if not rows:
+            return
+        L.extend(["", f"## {title}", ""])
+        L.extend(fmt(r) for r in rows)
+
+    section("Findings that describe a fix already in flight", store["in_flight_findings"],
+            lambda r: f"- `{r['id']}` ({r['age']}d, verify={'yes' if r['verify'] else 'NO'}) {r['what']}")
+    section("Duplicate pairs the write gate let through", store["duplicate_pairs"],
+            lambda r: f"- {r['score']} `{r['a']}`({r['ka']}) vs `{r['b']}`({r['kb']}) — {r['what']}")
+    section("Never recalled", store["never_recalled"],
+            lambda r: f"- `{r['id']}` {r['kind']}, {r['age']}d — {r['what']}")
+    section("Findings asserting a number with no verify command", store["numeric_without_verify"],
+            lambda r: f"- `{r['id']}` {r['what']}")
+
+    L += ["", "## What to improve", "", verdict, ""]
+    return "\n".join(L)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--date", default=(dt.date.today() - dt.timedelta(days=1)).isoformat())
+    ap.add_argument("--no-llm", action="store_true")
+    ap.add_argument("--stdout", action="store_true")
+    a = ap.parse_args()
+
+    points = load_points()
+    store = store_health(points)
+    sess = session_behaviour(a.date)
+    blocks = block_sizes()
+    payload = {"store": {k: v for k, v in store.items() if k != "duplicate_pairs"} |
+                        {"duplicate_pairs": store["duplicate_pairs"][:6]},
+               "sessions": sess, "block_tokens": blocks}
+    verdict = "_Skipped (--no-llm)._" if a.no_llm else judge(payload)
+    text = render(a.date, store, sess, blocks, verdict)
+
+    os.makedirs(REPORTS, exist_ok=True)
+    path = os.path.join(REPORTS, f"{a.date}.md")
+    with open(path, "w") as fh:
+        fh.write(text)
+    with open(os.path.join(REPORTS, "latest.md"), "w") as fh:
+        fh.write(text)
+    if a.stdout:
+        print(text)
+    else:
+        print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

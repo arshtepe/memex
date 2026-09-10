@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""SessionStart hook: inject this scope's memories, then what recent sessions in this org were doing."""
+from __future__ import annotations  # hooks may run under macOS system python 3.9
+
+import json
+import os
+import subprocess
+import signal
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+try:  # a closed stdout must not turn into a traceback
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+except (AttributeError, ValueError):
+    pass
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scopes import org_for, repo_for  # noqa: E402
+from hooklog import Run  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+try:
+    payload = json.load(sys.stdin)
+except Exception:
+    payload = {}
+cwd = payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+scope = f"{repo_for(cwd)},{org_for(cwd)}"
+run = Run("session_start", payload)
+run.set(scope=scope)
+sess = (payload.get("session_id") or "")
+
+try:
+    url = "http://127.0.0.1:8765/context?" + urllib.parse.urlencode(
+        {"scope": scope, "session": sess, "hook": "session_start"})
+    t = time.perf_counter()
+    with urllib.request.urlopen(url, timeout=4) as r:
+        body = r.read().decode()
+    print(body)
+    run.set(context_chars=len(body), context_tok_est=len(body) // 4,
+            context_ms=round((time.perf_counter() - t) * 1000))
+except Exception as e:
+    # store down: a session without memories is fine, a session that fails to start is not
+    run.set(context_error=f"{type(e).__name__}: {e}"[:200])
+
+# Once a day, sweep memory that has gone stale. Cheap, and the store has to shrink as well as grow.
+STAMP = os.path.join(HERE, "..", ".last_gc")
+try:
+    last = os.path.getmtime(STAMP) if os.path.exists(STAMP) else 0
+    if time.time() - last > 20 * 3600:
+        req = urllib.request.Request("http://127.0.0.1:8765/gc",
+                                     data=json.dumps({"dry_run": False, "session_id": sess,
+                                                      "hook": "session_start"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=20) as r:
+            gc = json.loads(r.read().decode())
+        open(STAMP, "w").write(json.dumps(gc))
+        run.set(gc_ran=True, gc_actions=gc.get("total_actions"))
+        if gc.get("total_actions"):
+            parts = [f"{len(v)} {k.replace('_', ' ')}" for k, v in gc.items() if isinstance(v, list) and v]
+            print(f"\n_Memory upkeep: {', '.join(parts)}._\n")
+except Exception as e:
+    run.set(gc_error=f"{type(e).__name__}: {e}"[:200])
+
+try:
+    out = subprocess.run([sys.executable, os.path.join(HERE, "..", "tools", "recent_sessions.py"),
+                          cwd, "48", org_for(cwd), payload.get("session_id", "")],
+                         capture_output=True, text=True, timeout=15)
+    if out.stdout.strip():
+        print(out.stdout)
+    run.set(recent_sessions_chars=len(out.stdout or ""))
+except Exception as e:
+    run.set(recent_sessions_error=f"{type(e).__name__}: {e}"[:200])
+
+# A daily review lands in reports/. Announce it once, headline only: the point is that Artem sees it
+# exists, not that every session pays for the whole thing.
+try:
+    rep = os.path.join(HERE, "..", "reports", "latest.md")
+    seen = os.path.join(HERE, "..", ".last_report_seen")
+    if os.path.exists(rep):
+        stamp = open(seen).read().strip() if os.path.exists(seen) else ""
+        mtime = str(int(os.path.getmtime(rep)))
+        if stamp != mtime:
+            head = [l for l in open(rep).read().splitlines() if l.startswith("# ")]
+            open(seen, "w").write(mtime)
+            print(f"\n_New memory review: {head[0][2:] if head else 'reports/latest.md'} "
+                  f"(`cat ~/.claude/lessons-mem0/reports/latest.md`)._\n")
+            run.set(report_announced=True)
+except Exception:
+    pass
+run.done()

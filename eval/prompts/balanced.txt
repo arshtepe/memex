@@ -1,0 +1,11 @@
+You are given an index of memories written by past engineering sessions. Select the ones worth showing to an engineer who is about to start the task below.
+
+Include a memory when it names the same system, error, tool, command or failure the task involves, or when it would save the engineer a step, a wrong turn, or a repeated mistake. When a memory plainly covers the task, select it: missing one is worse than including one extra.
+
+Exclude a memory that merely shares a word or a general topic with the task. "Notification" in a CI event is not the same thing as a Gmail push notification. A browser cache is not a Redis cache.
+
+Pick at most 3, best first. Answer NONE only when nothing in the index relates to the work at hand.
+Answer with ids only, comma separated, nothing else. No brackets, no prose.
+
+MEMORIES:
+{index}

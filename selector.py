@@ -1,0 +1,267 @@
+"""Pick the memories that bear on a task, using a model instead of cosine distance.
+
+Cosine measures whether two texts embed near each other, which is a proxy for "about the same thing"
+and says nothing about "would change what I do". Measured on this store: real matches score 0.62-0.80
+and unrelated text scores 0.55-0.60, so no threshold separates them. On 2026-09-09 that put a Gmail
+push-notification lesson in front of a CI monitor event fifteen times, and answering one CI question
+returned 1,449 tokens where 147 were useful.
+
+The whole index sits in the system prompt so the serving model prefix-caches it: the first call after a
+rebuild pays ~10s, every call after that lands in ~0.5s because only the task line is new. That is why
+the index is rebuilt on a timer and not on every write.
+
+Benchmarked by eval/run_eval.py, 2026-09-09, qwen3.8-27b: 33/35 cases, 93% recall, zero false positives.
+
+Everything here fails soft. Any error, timeout, missing key or unreachable host returns None and the
+caller falls back to cosine.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+import urllib.request
+
+try:
+    import events
+except Exception:  # noqa: BLE001  (lets eval/run_eval.py import this module outside the container)
+    events = None
+
+ENABLED = os.environ.get("LESSONS_SELECTOR", "1") not in ("0", "false", "")
+URL = os.environ.get("LESSONS_SELECTOR_URL", "http://192.168.31.151:1234/v1")
+MODEL = os.environ.get("LESSONS_SELECTOR_MODEL", "qwen/qwen3.8-27b")
+KEY_FILE = os.environ.get("LESSONS_SELECTOR_KEY_FILE", "/run/secrets/llm_key")
+TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_TIMEOUT", "15"))          # model-initiated recall
+PROMPT_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_PROMPT_TIMEOUT", "20"))  # every-prompt path.
+# Was 3s. On 2026-09-10 every real prompt through the new pipeline timed out at 3s against a cold prefix
+# (11-20s measured), so memory never arrived. Artem's call: memory arriving matters more than prompt latency.
+# The hook allows 24s and Claude Code allows the hook 30s, so this must stay under both.
+BREAKER_FAILS = int(os.environ.get("LESSONS_SELECTOR_BREAKER_FAILS", "2"))
+BREAKER_OPEN_S = float(os.environ.get("LESSONS_SELECTOR_BREAKER_OPEN_S", "300"))
+WARM_EVERY = float(os.environ.get("LESSONS_SELECTOR_WARM_EVERY", "240"))
+INDEX_TTL = float(os.environ.get("LESSONS_SELECTOR_INDEX_TTL", "900"))   # 15 min
+TRIGGER_CHARS = int(os.environ.get("LESSONS_SELECTOR_TRIGGER_CHARS", "150"))
+RULE_CHARS = int(os.environ.get("LESSONS_SELECTOR_RULE_CHARS", "300"))
+MAX_PICKS = int(os.environ.get("LESSONS_SELECTOR_MAX", "3"))
+
+# Wording matters more than the model here: a precision-first phrasing of this same prompt scored 74%
+# against this one's 94%, and produced MORE false positives, not fewer. An earlier scope paragraph that
+# said "prefer memories in that scope" turned the SCOPE line into a filter: a WynWallet iOS task asked
+# from a platform terminal returned NONE instead of the build-number lesson. Do not "tighten" any of this
+# without re-running eval/run_eval.py, which imports this exact string. A later "repo-scoped memories need
+# evidence of that repo" rule did it a third time (4 cases went NONE, 2026-09-10): give the model no scope rule.
+PROMPT = """You are given an index of memories written by past engineering sessions. Select the ones worth showing to an engineer who is about to start the task below.
+
+Include a memory when it names the same system, error, tool, command or failure the task involves, or when it would save the engineer a step, a wrong turn, or a repeated mistake. When a memory plainly covers the task, select it: missing one is worse than including one extra.
+
+Exclude a memory that merely shares a word or a general topic with the task. "Notification" in a CI event is not the same thing as a Gmail push notification. A browser cache is not a Redis cache.
+
+Each memory shows the scope it was filed under. Judge by the task text, not by the scope: a task can name a project the session was not opened in. Use scope only to break a tie between two memories that fit the task equally well.
+
+The TASK is what you select for. It may come with CONTEXT describing the session: the project it is working in and the last few things said. Use CONTEXT to work out what a short or vague TASK refers to ("push it": push what, in which project). Select a memory because of what the TASK needs, never because the CONTEXT happens to mention its topic; a thank-you or a plain yes needs nothing.
+
+Pick at most {max_picks}, best first. Answer NONE only when nothing in the index relates to the work at hand.
+Answer with ids only, comma separated, nothing else. No brackets, no prose.
+
+MEMORIES:
+{index}"""
+
+_lock = threading.Lock()
+_cache: dict = {"text": None, "built": 0.0, "n": 0}
+_last_error: str = ""
+# Circuit breaker. With a 20s budget, a LAN box that is off or asleep would stall EVERY prompt for 20s. After
+# BREAKER_FAILS consecutive failures, user-facing calls skip the selector for BREAKER_OPEN_S; the background
+# keeper keeps probing and closes it the moment the model answers again.
+_breaker = {"fails": 0, "open_until": 0.0}
+
+
+def _key() -> str:
+    try:
+        return open(KEY_FILE).read().strip()
+    except OSError:
+        return ""
+
+
+def build_index(rows: list[dict]) -> str:
+    """rows: the store's own lesson dicts. Notes are left out on purpose: they are session carry-over,
+    they are the largest records, and they were the top cosine match 21 times on 2026-09-09."""
+    lines = []
+    for l in rows:
+        if l.get("kind") == "note" or l.get("status") != "active":
+            continue
+        lines.append(f"[{l['id'][:8]}] ({l.get('kind')}, {l.get('scope')}) "
+                     f"WHEN: {(l.get('trigger') or '')[:TRIGGER_CHARS]}\n"
+                     f"     DO: {(l.get('rule') or '')[:RULE_CHARS]}")
+    lines.sort()
+    return "\n".join(lines)
+
+
+def index_status() -> dict:
+    age = time.time() - _cache["built"] if _cache["built"] else None
+    return {"enabled": ENABLED, "url": URL, "model": MODEL, "have_key": bool(_key()),
+            "records": _cache["n"], "age_s": round(age) if age is not None else None,
+            "ttl_s": INDEX_TTL, "last_error": _last_error, "prompt_timeout_s": PROMPT_TIMEOUT,
+            "breaker_open_for_s": max(0, round(_breaker["open_until"] - time.time())),
+            "consecutive_failures": _breaker["fails"]}
+
+
+def _system(loader) -> str | None:
+    """Cached so the serving model can reuse its prefix. Rebuilt on a timer, never per write."""
+    with _lock:
+        if _cache["text"] and (time.time() - _cache["built"]) < INDEX_TTL:
+            return _cache["text"]
+    t0 = time.perf_counter()
+    prev_age = round(time.time() - _cache["built"]) if _cache["built"] else None
+    try:
+        rows = loader()
+    except Exception as e:
+        globals()["_last_error"] = f"index load failed: {e}"
+        if events:
+            events.emit("selector.index_build", ok=False, error=_last_error)
+        return None
+    index = build_index(rows)
+    if not index:
+        return None
+    text = PROMPT.replace("{index}", index).replace("{max_picks}", str(MAX_PICKS))
+    n = index.count("\n[") + 1
+    import hashlib
+    with _lock:
+        changed = text != _cache["text"]
+        _cache.update({"text": text, "built": time.time(), "n": n,
+                       "sha1": hashlib.sha1(text.encode()).hexdigest()[:12]})
+    if events:
+        events.emit("selector.index_build", ok=True, records=n, chars=len(text), tok_est=len(text) // 4,
+                    ms=round((time.perf_counter() - t0) * 1000), previous_age_s=prev_age, ttl_s=INDEX_TTL,
+                    changed=changed)
+    return text
+
+
+def invalidate() -> None:
+    with _lock:
+        _cache.update({"text": None, "built": 0.0, "n": 0})
+
+
+def user_message(task: str, context: str | None = None, kind: str | None = None) -> str:
+    """The user turn. Imported by eval/run_eval.py: the eval scored a system nobody ran twice already, once
+    through a copied prompt and once through a copied index builder."""
+    msg = f"TASK: {task[:1500]}"
+    if context and context.strip():
+        msg += f"\n\nCONTEXT (only to resolve what the TASK refers to):\n{context.strip()[:1800]}"
+    if kind:
+        msg += f"\n\nONLY memories of kind: {kind}"
+    return msg
+
+
+def select(situation: str, scopes: list[str], loader, limit: int | None = None, context: str | None = None,
+           timeout: float | None = None, kind: str | None = None, purpose: str = "recall") -> list[str] | None:
+    """Return chosen 8-char id prefixes, [] for 'nothing relevant', or None meaning 'could not decide',
+    which the caller must treat as a signal to fall back to cosine. The distinction matters: [] is an
+    answer, None is an outage."""
+    global _last_error
+    if not ENABLED or not situation.strip():
+        return None
+    if purpose != "warm" and time.time() < _breaker["open_until"]:
+        if events:
+            events.emit("selector.call", ok=False, purpose=purpose, skipped="breaker_open",
+                        error=f"breaker open for {round(_breaker['open_until'] - time.time())}s after "
+                              f"{_breaker['fails']} failures: {_last_error[:120]}")
+        return None
+    system = _system(loader)
+    if not system:
+        return None
+    key = _key()
+    umsg = user_message(situation, context, kind)
+    body = {"model": MODEL, "max_tokens": 48, "temperature": 0.0,
+            "messages": [{"role": "system", "content": system},
+                         # No SCOPE line. Measured 2026-09-10: sending one turns scope into a filter,
+                         # and a WynWallet iOS task asked from a platform terminal returned NONE instead
+                         # of the build-number lesson. Each record carries its scope in the index, and
+                         # dropping the line cost nothing on the in-scope cases.
+                         # Context and kind go in the user turn, never the system prompt, so the cached
+                         # prefix is shared by every call whatever it asks for.
+                         {"role": "user", "content": umsg}],
+            "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(URL.rstrip("/") + "/chat/completions",
+                                 data=json.dumps(body).encode(), headers=headers)
+    t0 = time.perf_counter()
+    index_age = round(time.time() - _cache["built"]) if _cache["built"] else None
+    try:
+        with urllib.request.urlopen(req, timeout=timeout or TIMEOUT) as r:
+            d = json.loads(r.read().decode())
+        text = d["choices"][0]["message"].get("content") or ""
+    except Exception as e:
+        detail = ""
+        if hasattr(e, "read"):
+            try:
+                detail = e.read().decode()[:300]      # LM Studio says "No models loaded" in the body, not the status
+            except Exception:  # noqa: BLE001
+                pass
+        _last_error = f"{type(e).__name__}: {e}" + (f" | {detail}" if detail else "")
+        _breaker["fails"] += 1
+        if _breaker["fails"] >= BREAKER_FAILS and time.time() >= _breaker["open_until"]:
+            _breaker["open_until"] = time.time() + BREAKER_OPEN_S
+            if events:
+                events.emit("selector.breaker", state="open", fails=_breaker["fails"], open_s=BREAKER_OPEN_S,
+                            error=_last_error[:200])
+        if events:
+            events.emit("selector.call", ok=False, model=MODEL, error=_last_error, purpose=purpose, kind=kind,
+                        ms=round((time.perf_counter() - t0) * 1000), timeout_s=timeout or TIMEOUT,
+                        index_age_s=index_age)
+        return None
+    _last_error = ""
+    if _breaker["open_until"] and events:
+        events.emit("selector.breaker", state="closed", after_fails=_breaker["fails"], by=purpose)
+    _breaker.update({"fails": 0, "open_until": 0.0})
+    usage = d.get("usage") or {}
+    ptd = usage.get("prompt_tokens_details") or {}
+    if re.search(r"\bNONE\b", text, re.I) and not re.search(r"\b[0-9a-f]{8}\b", text):
+        out = []
+    else:
+        out = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{8}\b", text)))[:(limit or MAX_PICKS)]
+    if events:
+        events.emit("selector.call", ok=True, model=d.get("model") or MODEL, purpose=purpose, kind=kind,
+                    context_chars=len(context or ""),
+                    # The exact user turn, already redacted by the server. A preview is not enough: on
+                    # 2026-09-10 a real wrong pick could not be replayed because the 240-char context preview
+                    # cut off what the model had actually read. With this plus index_sha1, any live pick can
+                    # be reproduced and turned into an eval case.
+                    user_msg=umsg if purpose != "warm" else None,
+                    index_sha1=_cache.get("sha1"),
+                    ms=round((time.perf_counter() - t0) * 1000), index_age_s=index_age,
+                    prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
+                    cached_tokens=ptd.get("cached_tokens"), raw=" ".join(text.split())[:120], ids=out)
+    return out
+
+
+def warm(loader) -> None:
+    """One tiny request with the real system prompt, so the serving model holds the prefix. Rebuilds the
+    index first if it is due. Runs in the background; its whole purpose is that no user prompt ever pays the
+    ~11s cold prefill."""
+    with _lock:
+        due = not _cache["text"] or (time.time() - _cache["built"]) >= INDEX_TTL
+    if due:
+        with _lock:
+            _cache["built"] = 0.0          # force _system() to rebuild rather than serve the stale text
+    select("warmup: reply NONE", [], loader, limit=1, timeout=60, purpose="warm")
+
+
+def start_keeper(loader) -> None:
+    if not ENABLED:
+        return
+
+    def loop():
+        time.sleep(5)                      # let the server finish starting
+        while True:
+            try:
+                warm(loader)
+            except Exception as e:  # noqa: BLE001
+                if events:
+                    events.emit("selector.warm", ok=False, error=f"{type(e).__name__}: {e}"[:300])
+            time.sleep(WARM_EVERY)
+
+    threading.Thread(target=loop, name="selector-keeper", daemon=True).start()

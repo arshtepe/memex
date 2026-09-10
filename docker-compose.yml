@@ -1,0 +1,60 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.19.1
+    ports:
+      - "127.0.0.1:6333:6333"   # dashboard at http://localhost:6333/dashboard
+    volumes:
+      - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:0.33.3
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h
+      - EMBED_MODEL=nomic-embed-text
+    volumes:
+      - ollama_models:/root/.ollama
+      - ./ollama-entrypoint.sh:/entrypoint.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list | grep -q nomic-embed-text"]
+      interval: 10s
+      timeout: 5s
+      retries: 90
+      start_period: 20s
+    restart: unless-stopped
+
+  lessons:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"   # MCP at /mcp, hook at /context, /health
+    environment:
+      - LESSONS_USER=artem
+      - QDRANT_HOST=qdrant
+      - OLLAMA_URL=http://ollama:11434
+      - EMBED_MODEL=nomic-embed-text
+      - EMBED_DIMS=768
+      - LLM_MODEL=qwen2.5:0.5b
+      - MEM0_TELEMETRY=false
+      - LESSONS_SELECTOR=1
+      - LESSONS_SELECTOR_URL=http://192.168.31.151:1234/v1
+      - LESSONS_SELECTOR_MODEL=qwen/qwen3.8-27b
+      - LESSONS_SELECTOR_KEY_FILE=/run/secrets/llm_key
+      - LESSONS_LOG_DIR=/logs
+    volumes:
+      - lessons_data:/data
+      # the LAN selector model's key: mounted, never baked into the image or this file
+      - ./.llm_key:/run/secrets/llm_key:ro
+      # events.jsonl lands next to the hooks' own hooks.jsonl on the host
+      - ./logs:/logs
+    depends_on:
+      qdrant:
+        condition: service_started
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  qdrant_data:
+  ollama_models:
+  lessons_data:

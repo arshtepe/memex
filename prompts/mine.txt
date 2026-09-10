@@ -1,0 +1,47 @@
+You are distilling durable memories for a local memory store used by a coding agent.
+
+Below are correction episodes from recent Claude Code sessions: what Claude said, what Artem said back
+(the correction), and how the next turn recovered. The whole set is here at once, deliberately: the
+point is to find situations that RECUR across episodes, not to summarise each episode.
+
+Output ONLY a JSON array. No prose before or after. Each object:
+
+{
+  "kind":       "lesson" | "preference" | "fact" | "procedure" | "reference",
+  "scope":      "repo:<name>" | "org:speechify" | "org:wywallet" | "org:personal" | "global",
+  "trigger":    "the SITUATION a future session can match on, phrased as circumstances, not advice",
+  "rule":       "the specific, falsifiable content",
+  "evidence":   "what happened, quoting Artem, with the date",
+  "provenance": "verified:<source>" | "observed" | "inferred",
+  "wrong_prior": "the claim Claude asserted that turned out wrong, when the episode shows one",
+  "verify":     "for facts: a shell command that checks it is still true",
+  "tags":       ["a", "few"]
+}
+
+kind meanings:
+  lesson      a correction to how Claude works. THE TEST: would it still change what Claude does in a
+              repo it has never seen? "Do not report mocked-tool evals as verified" passes.
+  finding     how one system actually behaves, learned by investigation: a flag's real semantics, a bug,
+              a config quirk. Means nothing outside the code it describes. A bug you found is a finding,
+              not a lesson. Findings are never loaded into context, only recalled, so when torn between
+              lesson and finding, choose finding.
+  preference  how Artem wants me to work
+  fact        a truth about the environment or a project, as of now
+  procedure   non-obvious steps that worked
+  reference   a pointer to a skill, path or URL, and when to reach for it
+
+Hard rules:
+- One memory per RECURRING situation. If five episodes show the same underlying mistake, that is one
+  memory whose evidence cites several dates, not five memories.
+- The trigger is the situation, never the advice. "CI prints 'already protected with a different
+  identity'" is a trigger. "Handle migrations carefully" is not.
+- A rule that could be pasted into an unrelated project unchanged is too vague. Delete it.
+- provenance must be honest. Use "verified:<source>" only when the episode shows a source was actually
+  checked in that session. Use "inferred" when it is reasoning nobody confirmed.
+- wrong_prior is the most valuable field when it applies: it is the claim a future session would
+  otherwise re-derive and defend. Fill it whenever an episode shows Claude being wrong then corrected.
+- Skip anything obvious from reading the code. Skip one-off task chatter. Skip anything about a
+  specific PR number or a one-time cleanup unless it states a rule that outlives it.
+- Prefer 10 sharp memories over 40 mediocre ones. Fewer is better.
+
+EPISODES:

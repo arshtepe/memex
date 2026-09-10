@@ -1,0 +1,497 @@
+{
+ "model": "zai-org/glm-4.7-flash",
+ "base_url": "http://192.168.31.151:1234/v1",
+ "records": 89,
+ "passed": 30,
+ "of": 35,
+ "recall": [
+  24,
+  29
+ ],
+ "false_positives": 0,
+ "extras": 21,
+ "results": [
+  {
+   "id": "onedrive",
+   "ok": true,
+   "sec": 5.74,
+   "picked": [
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[07ee8a62]"
+  },
+  {
+   "id": "dropbox-reconnect",
+   "ok": false,
+   "sec": 0.68,
+   "picked": [
+    "07ee8a62",
+    "4bee6856",
+    "50711c35"
+   ],
+   "missed": [
+    "5462634e"
+   ],
+   "violations": [],
+   "extras": [
+    "4bee6856",
+    "50711c35"
+   ],
+   "raw": "[07ee8a62], [4bee6856], [50711c35]"
+  },
+  {
+   "id": "drive-write-403",
+   "ok": true,
+   "sec": 0.35,
+   "picked": [
+    "50711c35"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[50711c35]"
+  },
+  {
+   "id": "google-stuck",
+   "ok": true,
+   "sec": 0.55,
+   "picked": [
+    "0759a23a",
+    "f74e2271"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a"
+   ],
+   "raw": "[0759a23a], [f74e2271]"
+  },
+  {
+   "id": "local-401",
+   "ok": true,
+   "sec": 0.54,
+   "picked": [
+    "4532fa63"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[4532fa63]"
+  },
+  {
+   "id": "prepare-db",
+   "ok": true,
+   "sec": 0.38,
+   "picked": [
+    "3da615f0"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "3da615f0"
+  },
+  {
+   "id": "typecheck",
+   "ok": true,
+   "sec": 0.51,
+   "picked": [
+    "07ee8a62",
+    "c8bf11e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "07ee8a62"
+   ],
+   "raw": "[07ee8a62], [c8bf11e6]"
+  },
+  {
+   "id": "llm-project-id",
+   "ok": false,
+   "sec": 0.36,
+   "picked": [
+    "400fb539"
+   ],
+   "missed": [
+    "c03f0908"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "[400fb539]"
+  },
+  {
+   "id": "growthbook",
+   "ok": true,
+   "sec": 0.73,
+   "picked": [
+    "67e9750c",
+    "3da615f0",
+    "699b5ba6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "3da615f0",
+    "699b5ba6"
+   ],
+   "raw": "[67e9750c], [3da615f0], [699b5ba6]"
+  },
+  {
+   "id": "env-boot-crash",
+   "ok": true,
+   "sec": 0.77,
+   "picked": [
+    "07ee8a62",
+    "b8f380c8",
+    "edf1e561"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "07ee8a62",
+    "edf1e561"
+   ],
+   "raw": "[07ee8a62], [b8f380c8], [edf1e561]"
+  },
+  {
+   "id": "migration-notnull",
+   "ok": true,
+   "sec": 0.59,
+   "picked": [
+    "19172054",
+    "b3c6d803"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[19172054], [b3c6d803]"
+  },
+  {
+   "id": "migration-immutable",
+   "ok": false,
+   "sec": 0.77,
+   "picked": [
+    "0759a23a",
+    "19172054",
+    "f4ac40e7"
+   ],
+   "missed": [
+    "f4613f1c"
+   ],
+   "violations": [],
+   "extras": [
+    "0759a23a",
+    "f4ac40e7"
+   ],
+   "raw": "[0759a23a], [19172054], [f4ac40e7]"
+  },
+  {
+   "id": "migration-collision",
+   "ok": true,
+   "sec": 0.31,
+   "picked": [
+    "19172054"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[19172054]"
+  },
+  {
+   "id": "evals",
+   "ok": true,
+   "sec": 0.43,
+   "picked": [
+    "0e86a609"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "0e86a609"
+  },
+  {
+   "id": "eval-not-proof",
+   "ok": false,
+   "sec": 0.61,
+   "picked": [
+    "07ee8a62",
+    "0e86a609",
+    "73208482"
+   ],
+   "missed": [
+    "7328393e"
+   ],
+   "violations": [],
+   "extras": [
+    "07ee8a62",
+    "0e86a609",
+    "73208482"
+   ],
+   "raw": "[07ee8a62], [0e86a609], [73208482]"
+  },
+  {
+   "id": "push-branch",
+   "ok": true,
+   "sec": 0.64,
+   "picked": [
+    "68662f01",
+    "d79a1666",
+    "c0f93126"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[68662f01], [d79a1666], [c0f93126]"
+  },
+  {
+   "id": "cache-ratio",
+   "ok": true,
+   "sec": 0.42,
+   "picked": [
+    "4bee6856"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "4bee6856"
+  },
+  {
+   "id": "bulk-delete",
+   "ok": true,
+   "sec": 0.43,
+   "picked": [
+    "49be42eb"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[49be42eb]"
+  },
+  {
+   "id": "db-race",
+   "ok": true,
+   "sec": 0.34,
+   "picked": [
+    "add242f2"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[add242f2]"
+  },
+  {
+   "id": "wynwallet-camera",
+   "ok": true,
+   "sec": 0.43,
+   "picked": [
+    "1b6b9fa6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[1b6b9fa6]"
+  },
+  {
+   "id": "persona-black",
+   "ok": true,
+   "sec": 0.61,
+   "picked": [
+    "0759a23a",
+    "c797c1b4"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a"
+   ],
+   "raw": "[0759a23a], [c797c1b4]"
+  },
+  {
+   "id": "ios-build-number",
+   "ok": true,
+   "sec": 0.29,
+   "picked": [
+    "843340e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "843340e6"
+  },
+  {
+   "id": "ios-extension-archive",
+   "ok": true,
+   "sec": 0.62,
+   "picked": [
+    "0759a23a",
+    "5e884718"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a"
+   ],
+   "raw": "[0759a23a], [5e884718]"
+  },
+  {
+   "id": "alias-table",
+   "ok": false,
+   "sec": 0.61,
+   "picked": [
+    "07ee8a62",
+    "a10cd568"
+   ],
+   "missed": [
+    "317cf025"
+   ],
+   "violations": [],
+   "extras": [
+    "07ee8a62"
+   ],
+   "raw": "[07ee8a62], [a10cd568]"
+  },
+  {
+   "id": "no-alert",
+   "ok": true,
+   "sec": 0.48,
+   "picked": [
+    "0759a23a",
+    "f4ac40e7"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a"
+   ],
+   "raw": "[0759a23a], [f4ac40e7]"
+  },
+  {
+   "id": "long-job",
+   "ok": true,
+   "sec": 0.29,
+   "picked": [
+    "91c75513"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "91c75513"
+  },
+  {
+   "id": "docker-crypto",
+   "ok": true,
+   "sec": 0.31,
+   "picked": [
+    "24ff8a10"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "24ff8a10"
+  },
+  {
+   "id": "gmail-cursor",
+   "ok": true,
+   "sec": 0.4,
+   "picked": [
+    "239323f2"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[239323f2]"
+  },
+  {
+   "id": "TRAP-ci-monitor",
+   "ok": true,
+   "sec": 0.52,
+   "picked": [
+    "3a9565e7"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[3a9565e7]"
+  },
+  {
+   "id": "TRAP-browser-cache",
+   "ok": true,
+   "sec": 0.42,
+   "picked": [
+    "0759a23a"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a"
+   ],
+   "raw": "[0759a23a]"
+  },
+  {
+   "id": "TRAP-notification-ui",
+   "ok": true,
+   "sec": 0.44,
+   "picked": [
+    "0759a23a"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a"
+   ],
+   "raw": "[0759a23a]"
+  },
+  {
+   "id": "TRAP-scan-limit",
+   "ok": true,
+   "sec": 0.53,
+   "picked": [
+    "100bca91",
+    "1b6b9fa6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "1b6b9fa6"
+   ],
+   "raw": "[100bca91], [1b6b9fa6]"
+  },
+  {
+   "id": "NEG-haiku",
+   "ok": true,
+   "sec": 0.21,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "NEG-css",
+   "ok": true,
+   "sec": 0.37,
+   "picked": [
+    "0759a23a"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "0759a23a"
+   ],
+   "raw": "[0759a23a]"
+  },
+  {
+   "id": "NEG-standup",
+   "ok": true,
+   "sec": 0.47,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  }
+ ]
+}
