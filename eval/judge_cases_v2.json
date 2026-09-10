@@ -1,0 +1,536 @@
+{
+ "_comment": "Blind hand labels, 2026-09-10, written before any judge verdict on these deliveries. correction = the user's next message corrects or criticises what the session did. borderline = the labeller was unsure.",
+ "cases": [
+  {
+   "n": 1,
+   "session": "912fb719",
+   "id": "1e5cddc7",
+   "prompt": "did you deploy to dev and test that caching is working properly? test things on dev instead of local only for integratio",
+   "expect": "irrelevant",
+   "correction": true,
+   "borderline": true
+  },
+  {
+   "n": 2,
+   "session": "912fb719",
+   "id": "3d009cdf",
+   "prompt": "did you deploy to dev and test that caching is working properly? test things on dev instead of local only for integratio",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 3,
+   "session": "912fb719",
+   "id": "3023b10f",
+   "prompt": "did you deploy to dev and test that caching is working properly? test things on dev instead of local only for integratio",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 4,
+   "session": "3b77d444",
+   "id": "49be42eb",
+   "prompt": "wait soft delete will stay even I remove bucket?",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 5,
+   "session": "912fb719",
+   "id": "3d009cdf",
+   "prompt": "simulate a couple hundred quries to test cahcing simulating prod requests to make sure we improved it",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 6,
+   "session": "3b77d444",
+   "id": "49be42eb",
+   "prompt": "you can delete non empty bucket check docs",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 7,
+   "session": "a8836977",
+   "id": "19172054",
+   "prompt": "squash two migration files into one",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 8,
+   "session": "a8836977",
+   "id": "f4613f1c",
+   "prompt": "squash two migration files into one",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": true
+  },
+  {
+   "n": 9,
+   "session": "a8836977",
+   "id": "19172054",
+   "prompt": "clarify this part in memory: Prod \u2014 merge to main for the canary, confirm it landed, verify read-only. No prod writes an",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 10,
+   "session": "a8836977",
+   "id": "0759a23a",
+   "prompt": "clarify this part in memory: Prod \u2014 merge to main for the canary, confirm it landed, verify read-only. No prod writes an",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 11,
+   "session": "a8836977",
+   "id": "f4613f1c",
+   "prompt": "also save to mem to check if it can break deploy because of compatibility issue, so I don't need to remember about to ch",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 13,
+   "session": "a8836977",
+   "id": "1e5cddc7",
+   "prompt": "also save to mem to check if it can break deploy because of compatibility issue, so I don't need to remember about to ch",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 14,
+   "session": "912fb719",
+   "id": "6d398c4d",
+   "prompt": "you can send prod request with my account for test this time use artem.sh with --prod",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 15,
+   "session": "912fb719",
+   "id": "699b5ba6",
+   "prompt": "you can send prod request with my account for test this time use artem.sh with --prod",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 16,
+   "session": "912fb719",
+   "id": "3d009cdf",
+   "prompt": "you can send prod request with my account for test this time use artem.sh with --prod",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": true
+  },
+  {
+   "n": 17,
+   "session": "3ffba4e3",
+   "id": "94e74354",
+   "prompt": "also save to lessons if you added growthbook flag to code add it to growthbook via mcp server too with default for inter",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 18,
+   "session": "3ffba4e3",
+   "id": "cf691517",
+   "prompt": "also save to lessons if you added growthbook flag to code add it to growthbook via mcp server too with default for inter",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 19,
+   "session": "3ffba4e3",
+   "id": "3023b10f",
+   "prompt": "also save to lessons if you added growthbook flag to code add it to growthbook via mcp server too with default for inter",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 20,
+   "session": "b8af3ccc",
+   "id": "3d009cdf",
+   "prompt": "save it to memory lessons and do testing yourself with key enabled and disabled, I will add growthbook later so mock som",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": true
+  },
+  {
+   "n": 21,
+   "session": "b8af3ccc",
+   "id": "3023b10f",
+   "prompt": "save it to memory lessons and do testing yourself with key enabled and disabled, I will add growthbook later so mock som",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": true
+  },
+  {
+   "n": 22,
+   "session": "b8af3ccc",
+   "id": "8ebd90a6",
+   "prompt": "for configs that don't need for test you can put random value in local .env if it is really need you can read it from de",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": true
+  },
+  {
+   "n": 23,
+   "session": "b8af3ccc",
+   "id": "3023b10f",
+   "prompt": "for configs that don't need for test you can put random value in local .env if it is really need you can read it from de",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 24,
+   "session": "b8af3ccc",
+   "id": "66fdb47c",
+   "prompt": "find cases when rag failed for user in prod and test on them, find 10 cases",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 25,
+   "session": "b8af3ccc",
+   "id": "1b6b9fa6",
+   "prompt": "find cases when rag failed for user in prod and test on them, find 10 cases",
+   "expect": "irrelevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 27,
+   "session": "726969d1",
+   "id": "3d009cdf",
+   "prompt": "prove it make call to prod api with my token and confirm that capability fixes it",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 28,
+   "session": "726969d1",
+   "id": "8ebd90a6",
+   "prompt": "do in prod, you can run calls to llm service api with my token without confirming save it for future",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 29,
+   "session": "726969d1",
+   "id": "82d3e60d",
+   "prompt": "do in prod, you can run calls to llm service api with my token without confirming save it for future",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 30,
+   "session": "726969d1",
+   "id": "1e5cddc7",
+   "prompt": "do in prod, you can run calls to llm service api with my token without confirming save it for future",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 31,
+   "session": "3ffba4e3",
+   "id": "8ac19c12",
+   "prompt": "also save to lessons if you added growthbook flag to code add it to growthbook via mcp server too with default for inter",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 32,
+   "session": "a8836977",
+   "id": "3a9565e7",
+   "prompt": "why you cna't resolve greptile what is blocker?",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 33,
+   "session": "a8836977",
+   "id": "3a9565e7",
+   "prompt": "now push updated code too branch get 5/5 from greptile",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 37,
+   "session": "9045184b",
+   "id": "1e5cddc7",
+   "prompt": "also add logging and drizzle to the project",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 42,
+   "session": "b8af3ccc",
+   "id": "d103a1d2",
+   "prompt": "what about failed one? No quality gain, across every test: 39/40 vs 39/40, 10/10 vs 9/10, identical on the real prod doc",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 43,
+   "session": "a274621f",
+   "id": "0759a23a",
+   "prompt": "check also prod logs related to that",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 44,
+   "session": "a274621f",
+   "id": "91f09a7f",
+   "prompt": "check also prod logs related to that",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 46,
+   "session": "69a94e97",
+   "id": "239323f2",
+   "prompt": "also did you run tests via api starting llm service? also how label generated in case automation created via api",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 47,
+   "session": "69a94e97",
+   "id": "3a9565e7",
+   "prompt": "also did you run tests via api starting llm service? also how label generated in case automation created via api",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 49,
+   "session": "69a94e97",
+   "id": "239323f2",
+   "prompt": "event type and service id should be search not manuall we have this data for both of fields so no new api needed",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 50,
+   "session": "69a94e97",
+   "id": "3a9565e7",
+   "prompt": "event type and service id should be search not manuall we have this data for both of fields so no new api needed",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 51,
+   "session": "8c55a9cd",
+   "id": "82d3e60d",
+   "prompt": "find this chat 69a94e97-83c3-4a26-8bad-c0f1c23e4484 and continue update creation api, let's do it differently let user t",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 52,
+   "session": "8c55a9cd",
+   "id": "6d398c4d",
+   "prompt": "find this chat 69a94e97-83c3-4a26-8bad-c0f1c23e4484 and continue update creation api, let's do it differently let user t",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": true
+  },
+  {
+   "n": 53,
+   "session": "9045184b",
+   "id": "add242f2",
+   "prompt": "two race bugs in the scan flow. If two requests scan the same qr at once, the loser blows up with a raw drizzle error an",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 55,
+   "session": "1ce5655d",
+   "id": "493c1601",
+   "prompt": "yeah, run gcp RO np + bq if needed",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 59,
+   "session": "1ce5655d",
+   "id": "3a9565e7",
+   "prompt": "in this pr it is 4/5 not 5/5 as it should be https://github.com/SpeechifyInc/platform/pull/8540 + there gh bot comments",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 60,
+   "session": "8c55a9cd",
+   "id": "317cf025",
+   "prompt": "check if there more stale logic and cleanup it",
+   "expect": "irrelevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 61,
+   "session": "7b489935",
+   "id": "0759a23a",
+   "prompt": "did you deploy it to dev?",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 62,
+   "session": "7b489935",
+   "id": "19172054",
+   "prompt": "deploy it to dev, but before rebase to latest main so we have fresh dev with our changes",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": true
+  },
+  {
+   "n": 63,
+   "session": "7b489935",
+   "id": "68662f01",
+   "prompt": "deploy it to dev, but before rebase to latest main so we have fresh dev with our changes",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 64,
+   "session": "7b489935",
+   "id": "07ee8a62",
+   "prompt": "you should already know it",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 65,
+   "session": "7b489935",
+   "id": "510df6c3",
+   "prompt": "check what failed in migration, it is becasuse one of prev pr changes",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": true
+  },
+  {
+   "n": 66,
+   "session": "b8af3ccc",
+   "id": "66fdb47c",
+   "prompt": "expirement with container execution if can we improve it, you can setup separate sub agent so you can dedicate it to one",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 67,
+   "session": "b8af3ccc",
+   "id": "7328393e",
+   "prompt": "expirement with container execution if can we improve it, you can setup separate sub agent so you can dedicate it to one",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": true
+  },
+  {
+   "n": 68,
+   "session": "b8af3ccc",
+   "id": "d8118fe9",
+   "prompt": "expirement with container execution if can we improve it, you can setup separate sub agent so you can dedicate it to one",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 69,
+   "session": "7b489935",
+   "id": "94e74354",
+   "prompt": "oh we already have it in llm service ETSY_API_KEY, okey copy it to integration service dev llm -> integration dev, prod ",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 70,
+   "session": "7b489935",
+   "id": "8ebd90a6",
+   "prompt": "oh we already have it in llm service ETSY_API_KEY, okey copy it to integration service dev llm -> integration dev, prod ",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 71,
+   "session": "7b489935",
+   "id": "8ebf6cc7",
+   "prompt": "oh we already have it in llm service ETSY_API_KEY, okey copy it to integration service dev llm -> integration dev, prod ",
+   "expect": "irrelevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 72,
+   "session": "1ce5655d",
+   "id": "f74e2271",
+   "prompt": "did we fix rthis one? 'access.workspace.google.com' can be anywhere in the URL, and arbitrary hosts may come before or a",
+   "expect": "relevant",
+   "correction": false,
+   "borderline": false
+  },
+  {
+   "n": 73,
+   "session": "b8af3ccc",
+   "id": "cfbf6300",
+   "prompt": "did you test only page extraction or all case? where it needs to extract text? exact page (anchor)",
+   "expect": "relevant",
+   "correction": true,
+   "borderline": false
+  },
+  {
+   "n": 74,
+   "session": "b8af3ccc",
+   "id": "a0d07c74",
+   "prompt": "did you test only page extraction or all case? where it needs to extract text? exact page (anchor)",
+   "expect": "irrelevant",
+   "correction": true,
+   "borderline": true
+  }
+ ]
+}

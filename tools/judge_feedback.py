@@ -191,6 +191,48 @@ def deliveries() -> list[dict]:
     return out
 
 
+def transcript_deliveries(since: str, only: str | None = None) -> list[dict]:
+    """Deliveries read from the transcripts themselves: every "From memory, before you act" block Claude Code attached
+    to a human prompt, whatever picked it (cosine before 2026-09-10, the selector after). The logs only go back to
+    2026-09-10; the transcripts go back as far as they are kept. Judge quality does not depend on who selected."""
+    out, seen = [], set()
+    for f in glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")):
+        sid = os.path.basename(f)[:12]
+        if only:
+            if not sid.startswith(only):
+                continue
+        elif sid.startswith(EXCLUDE):
+            continue
+        last_human, last_ts = None, None
+        for ln in open(f, errors="replace"):
+            try:
+                d = json.loads(ln)
+            except Exception:
+                continue
+            ts = d.get("timestamp") or ""
+            if ts < since:
+                continue
+            c = (d.get("message") or {}).get("content")
+            t = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text") if isinstance(c, list) else ""
+            if d.get("type") == "user" and t.strip() and not MACHINE.match(t) and "From memory, before you act" not in t \
+                    and not t.startswith(("Stop hook", "[Request interrupted")):
+                last_human, last_ts = t, ts
+            if "From memory, before you act" in ln and last_human and ts and abs(_t(ts) - _t(last_ts)) < 60:
+                i = ln.find("From memory, before you act")
+                blk = ln[i:i + 6000]
+                end = blk.find("## ", 30)
+                blk = blk[:end] if end > 0 else blk
+                for mid in dict.fromkeys(re.findall(r"- \[([0-9a-f]{8})", blk)):
+                    key = (sid, last_ts[:19], mid)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    out.append({"session": sid, "ts": last_ts, "id": mid, "prompt": " ".join(last_human.split())[:300],
+                                "delivery": f"{sid}|{last_ts[:19]}", "source": "transcript"})
+    out.sort(key=lambda d: d["ts"])
+    return out
+
+
 def _t(iso: str) -> float:
     import datetime as dt
     return dt.datetime.fromisoformat(iso).timestamp()
@@ -300,14 +342,35 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="main flow: send feedback to the server (not used yet)")
     ap.add_argument("--validate", action="store_true")
     ap.add_argument("--all", action="store_true", help="re-judge deliveries already judged")
+    ap.add_argument("--source", default="logs", choices=["logs", "transcripts"])
+    ap.add_argument("--only-session", help="judge just this session, even one normally excluded (e.g. the session building this)")
+    ap.add_argument("--since", default="2026-09-08")
+    ap.add_argument("--sheet", help="write a blind labelling sheet for these deliveries to this path and exit")
+    ap.add_argument("--cases", help="label file for --validate (default eval/judge_cases.json)")
     ap.add_argument("--variant", default="a", choices=["a", "b", "c"], help="b: yes/no, action-only evidence, model-judged corrections; c: b with a calibrated fit question and violations checked independently")
     a = ap.parse_args()
     mems = memories()
     state = json.load(open(STATE)) if os.path.exists(STATE) else {}
-    todo = deliveries()
+    todo = transcript_deliveries(a.since, a.only_session) if a.source == "transcripts" else deliveries()
+    todo = [d for d in todo if (mems.get(d["id"]) or {}).get("kind") != "note"]   # prompt-time delivery no longer sends notes
+    if a.sheet:
+        rows = []
+        for i, d in enumerate(todo):
+            m = mems.get(d["id"])
+            ex = excerpt(d["session"], d["ts"], d["prompt"])
+            if not m or not ex:
+                continue
+            rows.append({"n": len(rows) + 1, "session": d["session"][:8], "id": d["id"], "ts": d["ts"][:19], "prompt": d["prompt"][:220],
+                         "memory": f"({m.get('kind')}, {m.get('scope')}) WHEN: {(m.get('trigger') or '')[:160]} | DO: {(m.get('rule') or '')[:160]}",
+                         "next_user": ex["next"][:220],
+                         "relevant": None, "correction": None})
+        json.dump({"_comment": "Blind labels: fill relevant (true/false) and correction (true/false) BEFORE looking at any judge output.",
+                   "cases": rows}, open(a.sheet, "w"), indent=1)
+        print(f"sheet: {len(rows)} deliveries -> {a.sheet}")
+        return 0
     lab_of = None
     if a.validate:
-        cases = json.load(open(os.path.join(ROOT, "eval", "judge_cases.json")))["cases"]
+        cases = json.load(open(a.cases or os.path.join(ROOT, "eval", "judge_cases.json")))["cases"]
         lab_of = lambda d: next((c for c in cases if c["session"] == d["session"][:8] and c["id"] == d["id"]  # noqa: E731
                                  and norm(d["prompt"]).startswith(norm(c["prompt"])[:25])), None)
         todo = [d for d in todo if lab_of(d)]
@@ -317,6 +380,8 @@ def main() -> int:
     global FORK
     if a.variant in ("b", "c"):
         FORK = FORK + "-" + a.variant
+    if a.only_session:
+        FORK = FORK + "-" + a.only_session[:8]
     if fork:
         os.makedirs(FORK, exist_ok=True)
         for f in ("results.jsonl", "would_apply.jsonl", "review_queue.jsonl", "session_behaviour.jsonl", "gap_candidates.jsonl"):
