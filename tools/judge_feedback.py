@@ -342,6 +342,7 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="main flow: send feedback to the server (not used yet)")
     ap.add_argument("--validate", action="store_true")
     ap.add_argument("--all", action="store_true", help="re-judge deliveries already judged")
+    ap.add_argument("--resume", action="store_true", help="fork: keep this fork's results and judge only what is not in them yet")
     ap.add_argument("--source", default="logs", choices=["logs", "transcripts"])
     ap.add_argument("--only-session", help="judge just this session, even one normally excluded (e.g. the session building this)")
     ap.add_argument("--since", default="2026-09-08")
@@ -382,12 +383,30 @@ def main() -> int:
         FORK = FORK + "-" + a.variant
     if a.only_session:
         FORK = FORK + "-" + a.only_session[:8]
+    by_prompt: dict = {}
     if fork:
         os.makedirs(FORK, exist_ok=True)
-        for f in ("results.jsonl", "would_apply.jsonl", "review_queue.jsonl", "session_behaviour.jsonl", "gap_candidates.jsonl"):
+        done = []
+        if a.resume and os.path.exists(os.path.join(FORK, "results.jsonl")):
+            done = [json.loads(l) for l in open(os.path.join(FORK, "results.jsonl")) if l.strip()]
+        # gap_candidates and proposed cases are rebuilt at the end from every result, old and new; the per-verdict
+        # files only ever get appended to, so on resume they already hold the earlier deliveries
+        for f in ("gap_candidates.jsonl",) + (() if done else ("results.jsonl", "would_apply.jsonl", "review_queue.jsonl", "session_behaviour.jsonl")):
             open(os.path.join(FORK, f), "w").close()
         proposed = []
-    by_prompt: dict = {}
+        if done:
+            pf = os.path.join(FORK, "proposed_eval_cases.json")
+            proposed = json.load(open(pf)).get("cases", []) if os.path.exists(pf) else []
+            seen = {f"{r['delivery']}|{r['id']}" for r in done}
+            before = len(todo)
+            todo = [d for d in todo if f"{d['delivery']}|{d['id']}" not in seen]
+            print(f"resume: {len(done)} already judged in this fork, {before - len(todo)} of them in this set")
+            for r in done:
+                key = (r["session"], r["prompt"][:60])
+                g = by_prompt.setdefault(key, {"prompt": r["prompt"], "session": r["session"], "ts": r["ts"], "next": r.get("next_user") or "", "verdicts": []})
+                g["verdicts"].append((r["id"], r.get("verdict"), r.get("unused_because")))
+                if a.variant in ("b", "c"):
+                    g["correction"] = g.get("correction") or bool(r.get("next_is_correction"))
     print(f"{len(todo)} deliveries to judge ({'APPLY to main flow' if a.apply else 'validate' if a.validate else 'fork: ' + FORK})\n")
     agree = n_lab = 0
     for d in todo:
