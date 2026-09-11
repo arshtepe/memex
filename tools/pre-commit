@@ -1,10 +1,7 @@
 #!/bin/sh
-# Refuse a commit that would ship a hook which crashes: hooks go live in every open session the moment they change.
+# Refuse a commit that fails the fast test stages (compile under both pythons, pyflakes, unit tests). Hooks go live
+# in every open session the moment they change, so a broken one must not even reach a commit.
 # Installed as .git/hooks/pre-commit by tools/install-git-hooks.sh. Bypass only knowingly: git commit --no-verify.
 here="$(git rev-parse --show-toplevel)"
-for f in $(git diff --cached --name-only --diff-filter=ACM | grep '\.py$'); do
-  /usr/bin/python3 -m py_compile "$here/$f" || { echo "pre-commit: $f does not compile under /usr/bin/python3"; exit 1; }
-done
-if git diff --cached --name-only | grep -qE '^hooks/|^pathkey\.py$'; then
-  /usr/bin/python3 "$here/tests/test_hooks.py" || { echo "pre-commit: a hook crashes; see above"; exit 1; }
-fi
+"$here/tests/run.sh" fast >/tmp/lessons-precommit.log 2>&1 || { tail -40 /tmp/lessons-precommit.log; echo "pre-commit: fast tests failed (full log /tmp/lessons-precommit.log)"; exit 1; }
+tail -1 /tmp/lessons-precommit.log

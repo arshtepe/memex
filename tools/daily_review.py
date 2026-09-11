@@ -140,7 +140,7 @@ def store_health(points: list[dict]) -> dict:
 def block_sizes() -> dict:
     out = {}
     try:
-        scopes = http_json(f"{SERVER}/health")
+        http_json(f"{SERVER}/health")          # only whether the server is up
     except Exception:
         return out
     for sc in ("global", "repo:platform", "repo:mobile-app"):

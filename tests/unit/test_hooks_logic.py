@@ -1,0 +1,168 @@
+"""Unit tests for the hooks' decision logic. Run under /usr/bin/python3 (3.9) as well: that is what hooks run on.
+
+Most cases here are regressions from real sessions: the guard reading `>` inside a heredoc as a redirect, a
+shell-local $SP joined onto the wrong checkout, backticks guessed into a path, the check-in asking mid-task.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HOOKS = os.path.join(ROOT, "hooks")
+sys.path.insert(0, HOOKS)
+os.environ.setdefault("LESSONS_SERVER", "http://127.0.0.1:9")      # nothing listens: hooks must fail open
+
+import account  # noqa: E402
+import path_guard  # noqa: E402
+import stop_feedback  # noqa: E402
+import user_prompt  # noqa: E402
+
+CWD = "/Users/x/work/platform"
+
+
+def ops(cmd, cwd=CWD):
+    return [(p, op) for p, op, _ in path_guard.bash_targets(cmd, cwd)]
+
+
+class PathGuardTargets(unittest.TestCase):
+    def test_plain_redirect_resolves_against_cwd(self):
+        self.assertEqual(ops("echo hi > out/a.txt"), [(CWD + "/out/a.txt", "edit")])
+
+    def test_heredoc_body_is_not_parsed(self):
+        cmd = "cat > /tmp/x/script.sh <<'SH'\necho 'a > b' > /etc/passwd\ngit checkout main\nSH"
+        self.assertEqual(ops(cmd), [("/tmp/x/script.sh", "edit")])
+
+    def test_quoted_gt_is_not_a_redirect(self):
+        self.assertEqual(ops("grep -n 'a > b' file.txt"), [])
+
+    def test_shell_local_variable_is_expanded(self):
+        # 2026-09-10: `SP=... cat > $SP/f` was joined onto the platform checkout and raised a false drift stop
+        self.assertEqual(ops("SP=/tmp/scratch cat > $SP/etsy-probe.sh <<'SH'\nx\nSH"), [("/tmp/scratch/etsy-probe.sh", "edit")])
+        self.assertEqual(ops("OUT=/x/repo/out; echo hi > $OUT/a.txt"), [("/x/repo/out/a.txt", "edit")])
+
+    def test_unresolvable_paths_are_skipped_not_guessed(self):
+        self.assertEqual(ops("echo hi > $UNSET_THING_XYZ/a.txt"), [])
+        self.assertEqual(ops("echo hi > `mktemp`"), [])
+
+    def test_git_operations(self):
+        self.assertEqual(ops("git checkout main"), [(CWD, "branch")])
+        self.assertEqual(ops("git add -A"), [(CWD, "stage_all")])
+        self.assertEqual(ops("git commit -am wip"), [(CWD, "stage_all")])
+        self.assertEqual([op for _, op in ops("git add services/a.ts")], ["index"])
+
+    def test_cd_changes_the_base(self):
+        self.assertEqual(ops('cd "/tmp/other" && git add -A'), [("/tmp/other", "stage_all")])
+
+    def test_read_only_commands_have_no_targets(self):
+        for cmd in ("ls -la", "git status", "git log --oneline -3", "cat a.txt | grep x"):
+            self.assertEqual(ops(cmd), [], cmd)
+
+    def test_repo_of_survives_a_folder_without_git(self):
+        # 2026-09-10: a misplaced edit made repo_of crash on repos with no remote; the guard is live everywhere
+        root, remote, branch = path_guard.repo_of(tempfile.mkdtemp())
+        self.assertIsInstance((root, remote, branch), tuple)
+
+
+class StopFeedbackFinished(unittest.TestCase):
+    def test_finished_turns(self):
+        for t in ("Fixed it and committed as abc123; all tests pass.", "Deployed to dev; PR #8548 is green."):
+            self.assertTrue(stop_feedback.finished(t), t)
+
+    def test_unfinished_turns(self):
+        for t in ("I changed the handler. Should I also update the tests?",
+                  "Build is running in the background; I will report when it finishes.",
+                  "Here is how the selector works: it reads the whole index.",
+                  "Everything green except the Greptile re-run in flight. Still need your prod userId."):
+            self.assertFalse(stop_feedback.finished(t), t)
+
+    def test_scan_counts_only_human_prompts(self):
+        tr = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        rows = [{"type": "user", "message": {"content": "do the thing"}},
+                {"type": "user", "message": {"content": "<task-notification>x</task-notification>"}},
+                {"type": "user", "message": {"content": "Stop hook feedback: check in"}},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "name": "mcp__lessons__lesson_feedback", "input": {"id": "3a9565e7-xx"}},
+                    {"type": "text", "text": "Done."}]}}]
+        with open(tr, "w") as fh:
+            fh.write("\n".join(json.dumps(r) for r in rows))
+        self.assertEqual(stop_feedback.scan(tr), (1, {"3a9565e7"}, "Done."))
+
+
+class UserPrompt(unittest.TestCase):
+    def test_machine_turns_are_recognised(self):
+        for t in ("<task-notification>x", "  <ci-monitor-event>", "<scheduled-task>"):
+            self.assertTrue(user_prompt.MACHINE.match(t), t)
+        self.assertFalse(user_prompt.MACHINE.match("push it"))
+
+    def test_drop_seen_works_per_section(self):
+        # 2026-09-10: deduping one item deleted the next section's heading with it
+        seen = os.path.join(tempfile.mkdtemp(), "seen")
+        block = ("## From memory, before you act\n\n- [aaaa1111-0000] (lesson) one\n\n- [bbbb2222-0000] (lesson) two\n\n"
+                 "## Your prompt names repo:x\n\nrecord with scope repo:x")
+        first = user_prompt.drop_seen(block, seen)
+        self.assertIn("aaaa1111", first)
+        self.assertEqual(user_prompt.drop_seen(block, seen), "", "nothing new: guidance alone is not worth interrupting for")
+        newer = block.replace("- [bbbb2222-0000] (lesson) two", "- [cccc3333-0000] (lesson) three")
+        out = user_prompt.drop_seen(newer, seen)
+        self.assertNotIn("aaaa1111", out, "seen items are removed")
+        self.assertRegex(out, r"## From memory, before you act\s+- \[cccc3333", "the heading stays with its remaining item")
+        self.assertIn("## Your prompt names repo:x", out, "guidance goes along when there is something new")
+
+
+class Account(unittest.TestCase):
+    def test_detect_reads_names_not_values_and_compares_accounts(self):
+        home = tempfile.mkdtemp()
+        work = os.path.join(home, ".claude-work")
+        os.makedirs(work)
+        json.dump({"oauthAccount": {"emailAddress": "me@personal.com"},
+                   "mcpServers": {"sentry": {"env": {"TOKEN": "secret-value"}}},
+                   "projects": {"/p/platform": {"mcpServers": {"growthbook": {}}}}}, open(os.path.join(home, ".claude.json"), "w"))
+        json.dump({"oauthAccount": {"emailAddress": "me@work.com"}, "mcpServers": {"lessons": {}}},
+                  open(os.path.join(work, ".claude.json"), "w"))
+        old_home, old_env = account.HOME, os.environ.get("CLAUDE_CONFIG_DIR")
+        try:
+            account.HOME = home
+            os.environ["CLAUDE_CONFIG_DIR"] = work
+            a = account.detect("/p/platform")
+            self.assertEqual((a["email"], a["servers"]), ("me@work.com", ["lessons"]))
+            self.assertEqual(a["others"][0]["only_there"], ["growthbook", "sentry"])
+            text = account.render(a)
+            self.assertIn("Only in the other account (me@personal.com", text)
+            self.assertNotIn("secret-value", json.dumps(a) + text)
+        finally:
+            account.HOME = old_home
+            if old_env is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = old_env
+
+
+class StopCheck(unittest.TestCase):
+    """stop_check.py does its work at import, so it is run as the hook runs: a subprocess reading stdin."""
+
+    def run_hook(self, last_text, mutated=True):
+        tr = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        content = ([{"type": "tool_use", "name": "Edit", "input": {}}] if mutated else []) + [{"type": "text", "text": last_text}]
+        with open(tr, "w") as fh:
+            fh.write(json.dumps({"type": "assistant", "message": {"content": content}}))
+        p = subprocess.run([sys.executable, os.path.join(HOOKS, "stop_check.py")], capture_output=True, text=True,
+                           input=json.dumps({"session_id": "TSTUNIT-SC01", "transcript_path": tr}), timeout=10)
+        return json.loads(p.stdout).get("decision") if p.stdout.strip() else None
+
+    def test_claim_without_evidence_is_blocked(self):
+        self.assertEqual(self.run_hook("All done, the fix is complete."), "block")
+
+    def test_claim_with_evidence_passes(self):
+        self.assertIsNone(self.run_hook("Done. I ran the tests against the real API: 12 tests passed."))
+
+    def test_no_change_no_check(self):
+        self.assertIsNone(self.run_hook("All done.", mutated=False))
+
+
+if __name__ == "__main__":
+    unittest.main()

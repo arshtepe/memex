@@ -1,0 +1,130 @@
+"""Unit tests for server.py's own logic. Run INSIDE the test container (tests/run.sh does it): server.py needs mem0,
+and there it talks to the test collection (LESSONS_COLLECTION=lessons_test), never the real store.
+
+    docker exec lessons-mem0_lessons-test_1 python -m unittest discover -s /app/tests/server_unit -t /app
+"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, "/app")
+assert os.environ.get("LESSONS_COLLECTION") == "lessons_test", "server unit tests only run against the test collection"
+import server  # noqa: E402
+
+
+class Redaction(unittest.TestCase):
+    def test_secrets_are_redacted(self):
+        cases = {
+            "key sk-lm-Abcdefgh:Xy12Ab34Cd56Ef78 url": "[redacted key]",       # LM Studio's shape leaked on 2026-09-09
+            "sk-proj-abcdefghijklmnopqrstuvwxyz0123": "[redacted key]",
+            "ghp_abcdefghijklmnopqrstuvwxyz0123": "[redacted key]",
+            "AIzaSyA1234567890abcdefghijklmnopqrs": "[redacted key]",
+            "eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4f": "[redacted jwt]",
+            "ETSY_API_KEY=abc123secret": "ETSY_API_KEY=[redacted]",
+            "password for db: hunter2": "password for [redacted]",
+        }
+        for text, marker in cases.items():
+            out = server.redact(text)
+            self.assertIn(marker, out, text)
+            self.assertNotIn("hunter2", out)
+
+    def test_ordinary_text_is_untouched(self):
+        for t in ("fix the build on platform/1", "sk- is a prefix", "PR #8548 merged", "ask-lm-questions later"):
+            self.assertEqual(server.redact(t), t)
+
+
+class Scopes(unittest.TestCase):
+    def test_parse_and_primary(self):
+        self.assertEqual(server.parse_scopes("repo:x,org:y"), ["repo:x", "org:y", "global"])
+        self.assertEqual(server.primary_scope(["global", "org:y", "repo:x"]), "repo:x")
+        self.assertEqual(server.primary_scope(["global"]), "global")
+
+    def test_what_session_start_loads(self):
+        injected = {k for k, (_, inject, _) in server.KINDS.items() if inject}
+        self.assertEqual(injected, {"note", "preference", "lesson", "fact"})
+        self.assertFalse(server.KINDS["finding"][1], "findings are recall-only")
+
+
+FAKE = {"id": "fake0000-0000-0000-0000-000000000000", "times_helped": 0, "times_contradicted": 0, "confidence": 0.5,
+        "status": "active", "evidence": "", "kind": "finding", "scope": "repo:test", "provenance": "observed", "judged": ""}
+
+
+class Feedback(unittest.TestCase):
+    """do_feedback / do_judged_feedback with the store stubbed out: only the arithmetic and routing are under test."""
+
+    def setUp(self):
+        self.got = {}
+        self.row = dict(FAKE)
+        p1 = mock.patch.object(server, "get_lesson", lambda mid: dict(self.row))
+        p2 = mock.patch.object(server, "patch", lambda mid, **f: (self.got.clear(), self.got.update(f), {**self.row, **f})[2])
+        p1.start(), p2.start()
+        self.addCleanup(p1.stop), self.addCleanup(p2.stop)
+
+    def test_deltas(self):
+        for outcome, conf in (("helped", 0.65), ("confirmed", 0.6), ("contradicted", 0.2), ("noise", 0.3)):
+            server.do_feedback(FAKE["id"], outcome, "n")
+            self.assertAlmostEqual(self.got["confidence"], conf, msg=outcome)
+
+    def test_not_used_costs_nothing(self):
+        server.do_feedback(FAKE["id"], "not_used", "did not fit")
+        self.assertEqual(self.got, {"times_unused": 1})
+
+    def test_repeated_contradictions_retire(self):
+        self.row.update(times_contradicted=1, confidence=0.9)
+        server.do_feedback(FAKE["id"], "contradicted", "wrong again")
+        self.assertEqual(self.got["status"], "retired")
+
+    def test_bad_outcome_is_rejected(self):
+        with self.assertRaises(ValueError):
+            server.do_feedback(FAKE["id"], "great", "")
+
+    def test_account_is_written_into_the_note(self):
+        server.do_feedback(FAKE["id"], "contradicted", "no growthbook here", account="me@work.com")
+        self.assertIn("[contradicted", self.got["evidence"])
+        self.assertIn(", me@work.com] no growthbook here", self.got["evidence"])
+
+    def test_answer_without_session_is_tied_to_the_check_in(self):
+        server._EXPECT["fake0000"] = ("TSTSRV-EXP01", "me@work.com", time.time())
+        server.lesson_feedback("fake0000", "helped", "applied it")
+        self.assertIn("me@work.com", self.got["evidence"])
+
+    def test_judge_verdicts_never_penalise(self):
+        server.do_judged_feedback(FAKE["id"], "followed", "s|1")
+        self.assertAlmostEqual(self.got["confidence"], 0.575)
+        server.do_judged_feedback(FAKE["id"], "wrong_memory", "s|2")
+        self.assertEqual({k: v for k, v in self.got.items() if k != "judged"}, {"judge_misfit": 1})
+        server.do_judged_feedback(FAKE["id"], "contradicted", "s|3")
+        self.assertIn("needs_review", self.got)
+        self.assertNotIn("confidence", self.got)
+        server.do_judged_feedback(FAKE["id"], "checked", "s|4")
+        self.assertEqual(self.got.get("judge_checked"), 1)
+
+    def test_the_same_delivery_is_judged_once(self):
+        self.row["judged"] = "s|1"
+        server.do_judged_feedback(FAKE["id"], "followed", "s|1")
+        self.assertEqual(self.got, {})
+
+
+class StoreRoundTrip(unittest.TestCase):
+    """Against the real test collection: record, feedback, supersede."""
+
+    def test_supersede_keeps_what_the_old_version_earned(self):
+        l = server.do_record("finding", f"unit test trigger {time.time()}", "unit test rule, first version", "unit test",
+                             "repo:test", [], force=True)
+        server.do_feedback(l["id"], "helped", "used it")
+        new = server.do_supersede(l["id"], "unit test rule, second version", None, "fold in a note", None)
+        self.assertAlmostEqual(new["confidence"], 0.65)
+        self.assertEqual(new["times_helped"], 1)
+        self.assertEqual(server.get_lesson(l["id"])["status"], "superseded")
+
+    def test_short_ids_resolve(self):
+        l = server.do_record("finding", f"unit test short id {time.time()}", "rule", "ev", "repo:test", [], force=True)
+        self.assertEqual(server.resolve_id(l["id"][:8]), l["id"])
+
+
+if __name__ == "__main__":
+    unittest.main()

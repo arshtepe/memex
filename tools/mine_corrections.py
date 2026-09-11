@@ -14,13 +14,11 @@ Writes state/corrections-<session>/ only; touches nothing else.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import glob
 import json
 import os
 import re
 import sys
-import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

@@ -15,6 +15,8 @@ import subprocess
 import sys
 import urllib.request
 
+SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 NOISE = re.compile(r"<system-reminder>.*?</system-reminder>|<local-command-[^>]*>.*?</local-command-[^>]*>|"
                    r"<command-(?:name|message|args)>.*?</command-(?:name|message|args)>", re.S)
@@ -76,7 +78,7 @@ def main() -> int:
             "constraints": note.get("constraints") or [], "decisions": note.get("decisions") or [],
             "artifacts": note.get("artifacts") or [], "next_step": note.get("next_step") or "",
             "replaces": note_id}
-    req = urllib.request.Request("http://127.0.0.1:8765/note", data=json.dumps(body).encode(),
+    req = urllib.request.Request(SERVER + "/note", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
     urllib.request.urlopen(req, timeout=30).read()
     return 0

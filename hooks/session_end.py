@@ -11,13 +11,15 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hooklog import Run  # noqa: E402
 
+SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+
 try:
     payload = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
 run = Run("session_end", payload)
 try:
-    req = urllib.request.Request("http://127.0.0.1:8765/session/end",
+    req = urllib.request.Request(SERVER + "/session/end",
                                  data=json.dumps({"session_id": payload.get("session_id") or ""}).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=4) as r:

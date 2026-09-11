@@ -1,0 +1,69 @@
+#!/bin/bash
+# The lessons-mem0 test suite. Stages, fastest first; run with no argument for all of them.
+#
+#   tests/run.sh static        compile every file (hooks under /usr/bin/python3, which they run on) + pyflakes
+#   tests/run.sh unit          host unit tests: modules, selector (fake LLM), hook logic under both pythons, tools
+#   tests/run.sh server        server.py unit tests inside the test container (needs mem0)
+#   tests/run.sh integration   API + hooks against the test server (port 18765, collection lessons_test, fake LLM)
+#   tests/run.sh fast          static + unit: what pre-commit runs
+#
+# Nothing here touches the live server, the live store or the live logs. The test server is built from the
+# current code every time it is needed, so a stale image cannot pass a test the code would fail.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+STAGES=("${@:-static unit server integration}")
+[ "${STAGES[*]}" = "fast" ] && STAGES=(static unit)
+STAGES=(${STAGES[*]})
+FAILED=()
+TEST_CONTAINER=lessons-mem0_lessons-test_1
+
+stage() { echo; echo "=== $1"; }
+fail() { FAILED+=("$1"); echo "--- FAILED: $1"; }
+
+test_server_up() {
+  docker compose --profile test up -d --build lessons-test >/dev/null 2>&1 || { echo "cannot start the test server"; return 1; }
+  for _ in $(seq 1 90); do curl -sf -m 2 localhost:18765/health >/dev/null && return 0; sleep 1; done
+  echo "test server not healthy"; docker logs --tail 20 $TEST_CONTAINER 2>&1 | grep -v httpx; return 1
+}
+
+for s in "${STAGES[@]}"; do
+  case "$s" in
+    static)
+      stage "static: compile + pyflakes"
+      ok=1
+      for f in server.py selector.py events.py locks.py presence.py pathkey.py resources.py tools/*.py tests/*/*.py; do
+        python3 -m py_compile "$f" || ok=0
+      done
+      for f in hooks/*.py; do /usr/bin/python3 -m py_compile "$f" || ok=0; done
+      if [ -x .venv/bin/python ]; then
+        .venv/bin/python -m pyflakes server.py selector.py events.py locks.py presence.py pathkey.py resources.py hooks/*.py tools/*.py tests/*.py tests/*/*.py || ok=0
+      else
+        echo "(pyflakes skipped: python3 -m venv .venv && .venv/bin/pip install pyflakes)"
+      fi
+      [ $ok = 1 ] && echo "ok" || fail static ;;
+    unit)
+      stage "unit (host)"
+      python3 -m unittest discover -s tests/unit -t . 2>&1 | grep -v "ResourceWarning\|_warnings.warn\|tracemalloc" | tail -4
+      [ "${PIPESTATUS[0]}" = 0 ] || fail "unit"
+      stage "unit: hook logic under /usr/bin/python3"
+      /usr/bin/python3 -m unittest tests.unit.test_hooks_logic 2>&1 | tail -3
+      [ "${PIPESTATUS[0]}" = 0 ] || fail "unit-hooks-py39" ;;
+    server)
+      stage "server unit (in the test container)"
+      if test_server_up; then
+        docker exec $TEST_CONTAINER python -m unittest discover -s /app/tests/server_unit -t /app 2>&1 | grep -v "httpx\|INFO \|WARNING mem0\|qdrant" | tail -4
+        [ "${PIPESTATUS[0]}" = 0 ] || fail server
+      else fail server; fi ;;
+    integration)
+      stage "integration (API + hooks against the test server)"
+      if test_server_up; then
+        python3 -m unittest discover -s tests/integration -t . 2>&1 | grep -v "ResourceWarning\|_warnings.warn\|tracemalloc\|result = method" | tail -6
+        [ "${PIPESTATUS[0]}" = 0 ] || fail integration
+      else fail integration; fi ;;
+    *) echo "unknown stage: $s"; exit 2 ;;
+  esac
+done
+
+echo
+if [ ${#FAILED[@]} = 0 ]; then echo "ALL STAGES PASSED: ${STAGES[*]}"; exit 0; fi
+echo "FAILED STAGES: ${FAILED[*]}"; exit 1

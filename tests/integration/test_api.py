@@ -1,0 +1,349 @@
+"""API integration tests: the real server image, on the test port, with its own collection and data, the fake LLM
+standing in for the LAN box, and the real hooks pointed at it. Nothing here touches the live store or the live logs.
+
+    tests/run.sh integration        (starts the test server if needed, resets it, runs this)
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(TESTS)
+sys.path.insert(0, TESTS)
+from support import api, fake_llm  # noqa: E402
+
+HOOK_ENV = dict(os.environ, LESSONS_SERVER=api.BASE, LESSONS_HOOK_LOG_DIR=os.path.join(ROOT, "logs-test"),
+                LESSONS_HOOK_STATE_DIR=tempfile.mkdtemp(prefix="lessons-hookstate-"))
+
+
+def setUpModule():
+    fake_llm.start()
+    api.reset_store()
+
+
+def record(trigger, rule, kind="lesson", scope="repo:test"):
+    out = api.mcp("lesson_record", {"trigger": trigger, "rule": rule, "evidence": "integration test", "kind": kind,
+                                    "scope": scope, "force": True})
+    assert "Recorded " in out, out
+    return out.split("Recorded ", 1)[1].split(" ", 1)[0]
+
+
+def index_has(mid, timeout=15.0):
+    """Whether the selector's index (the system prompt the fake receives) lists `mid`, waiting for a rebuild."""
+    end = time.time() + timeout
+    while True:
+        fake_llm.control(mode="none")
+        api.post("/prompt", {"text": f"index probe {time.time()}", "scope": "repo:test", "trigger": "all", "session_id": api.sid()})
+        reqs = [r for r in fake_llm.requests() if "index probe" in r["messages"][1]["content"]]
+        found = bool(reqs) and f"[{mid[:8]}]" in reqs[-1]["messages"][0]["content"]
+        if found or time.time() > end:
+            return found
+        time.sleep(0.5)
+
+
+def breaker_closed():
+    """The test server opens its breaker for 2s after two failures; outage tests wait it out."""
+    time.sleep(2.5)
+
+
+def hook(name, payload, timeout=40):
+    p = subprocess.run(["/usr/bin/python3", os.path.join(ROOT, "hooks", name)], input=json.dumps(payload),
+                       capture_output=True, text=True, timeout=timeout, env=HOOK_ENV)
+    return p.returncode, p.stdout, p.stderr
+
+
+class Health(unittest.TestCase):
+    def test_health_reports_the_test_collection_and_fake_selector(self):
+        code, body = api.get("/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["user"], "test")
+        self.assertEqual(body["selector"]["model"], "fake-selector")
+
+
+class Memory(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pref = record("Pushing a branch in the test repo", "Run the test suite first", kind="preference")
+        cls.finding = record("The test widget returns 500 on empty input", "It needs a non-empty list", kind="finding")
+        cls.pinned = record("Before presenting any claim", "Verify it first", kind="preference", scope="global")
+        api.mcp("lesson_pin", {"id": cls.pinned})
+
+    def setUp(self):
+        fake_llm.control(reset=True)
+
+    def test_session_start_block(self):
+        code, text = api.get("/context?scope=repo:test&session=" + api.sid())
+        self.assertEqual(code, 200)
+        self.assertLess(text.index("## Always, before anything else"), text.index("## preferences"), "pinned rules come first")
+        self.assertIn(self.pref[:8], text)
+        self.assertNotIn(self.finding[:8], text, "findings are recall-only")
+        self.assertIn("findings for these scopes are stored but deliberately NOT loaded", text)
+
+    def test_prompt_delivers_what_the_selector_picks(self):
+        fake_llm.control(mode="ids", ids=[self.finding[:8]])
+        code, text = api.post("/prompt", {"text": "the widget throws a 500", "scope": "repo:test", "trigger": "all",
+                                          "session_id": api.sid()})
+        self.assertEqual(code, 200)
+        self.assertIn("## From memory, before you act", text)
+        self.assertIn(self.finding[:8], text)
+
+    def test_selector_outage_gives_nothing_for_ordinary_prompts(self):
+        self.addCleanup(breaker_closed)
+        fake_llm.control(mode="error", status=500)
+        _, text = api.post("/prompt", {"text": "the widget throws a 500", "scope": "repo:test", "trigger": "all",
+                                       "session_id": api.sid()})
+        self.assertNotIn("From memory", text)
+
+    def test_context_goes_only_with_vague_prompts(self):
+        fake_llm.control(mode="none")
+        ctx = "working in: test\nlast reply ended: ... talked about evals"
+        api.post("/prompt", {"text": "follow feature implementation flow", "scope": "repo:test", "trigger": "all",
+                             "session_id": api.sid(), "context": ctx})
+        api.post("/prompt", {"text": "push it", "scope": "repo:test", "trigger": "all", "session_id": api.sid(), "context": ctx})
+        users = [r["messages"][1]["content"] for r in fake_llm.requests() if not r["messages"][1]["content"].startswith("TASK: warmup")]
+        self.assertNotIn("CONTEXT", users[-2])
+        self.assertIn("CONTEXT", users[-1])
+
+    def test_recall_tool_uses_the_selector(self):
+        fake_llm.control(mode="ids", ids=[self.pref[:8]])
+        out = api.mcp("lessons_recall", {"situation": "about to push the test repo branch", "scope": "repo:test"})
+        self.assertIn(self.pref[:8], out)
+
+    def test_secrets_are_redacted_before_storage(self):
+        code, body = api.post("/note", {"text": "use key sk-lm-Abcdefgh:Xy12Ab34Cd56Ef78 for the box", "scope": "repo:test",
+                                        "tags": ["test"]})
+        self.assertEqual(code, 200, body)
+        listing = api.mcp("lessons_list", {"scope": "repo:test", "kind": "note"})
+        self.assertIn("[redacted key]", listing)
+        self.assertNotIn("Xy12Ab34Cd56Ef78", listing)
+
+    def test_brief_and_judge_routes(self):
+        _, brief = api.get(f"/lessons/brief?ids={self.pref[:8]}")
+        self.assertEqual(brief[0]["kind"], "preference")
+        before = api.get(f"/lessons/brief?ids={self.pref[:8]}")[1]
+        code, r = api.post("/feedback/judge", {"id": self.pref[:8], "verdict": "wrong_memory", "delivery": api.sid() + "|x",
+                                               "session": api.sid(), "evidence": "judge"})
+        self.assertEqual(code, 200, r)
+        self.assertIsNotNone(before)
+        self.assertAlmostEqual(r["confidence"], 0.5, msg="wrong_memory never lowers confidence")
+
+    def test_feedback_records_the_account(self):
+        s = api.sid("F")
+        api.post("/prompt", {"text": "x y z w", "scope": "repo:test", "session_id": s, "presence": {"account": "me@work.com"}})
+        mid = record(f"Feedback account test {time.time()}", "rule", kind="finding")
+        out = api.mcp("lesson_feedback", {"id": mid[:8], "outcome": "helped", "note": "used it", "session": s})
+        self.assertIn("confidence now 0.65", out)
+
+    def test_check_in_answer_without_session_is_attributed(self):
+        mid = record(f"Expect test {time.time()}", "rule", kind="finding")
+        api.post("/feedback/expect", {"session_id": api.sid("E"), "account": "me@work.com", "ids": [mid[:8]]})
+        out = api.mcp("lesson_feedback", {"id": mid[:8], "outcome": "not_used", "note": "did not fit"})
+        self.assertIn(mid, out)
+
+    def test_supersede_by_short_id_keeps_confidence(self):
+        mid = record(f"Supersede test {time.time()}", "first version", kind="finding")
+        api.mcp("lesson_feedback", {"id": mid[:8], "outcome": "helped", "note": "ok"})
+        out = api.mcp("lesson_supersede", {"id": mid[:8], "rule": "second version", "reason": "test"})
+        self.assertIn("confidence 0.65", out)
+
+    def test_a_new_memory_is_selectable_within_seconds(self):
+        # 2026-09-11: the index was rebuilt only every 15 minutes, so new and corrected memories lagged that long
+        mid = record(f"Freshness test {time.time()}", "rule", kind="finding")
+        self.assertTrue(index_has(mid), "new memory never reached the selector's index")
+
+    def test_low_confidence_leaves_the_selector_index(self):
+        mid = record(f"Contradicted test {time.time()}", "wrong rule", kind="finding")
+        self.assertTrue(index_has(mid))
+        api.mcp("lesson_feedback", {"id": mid[:8], "outcome": "contradicted", "note": "wrong"})
+        end = time.time() + 15
+        while index_has(mid, timeout=0) and time.time() < end:
+            time.sleep(0.5)
+        self.assertFalse(index_has(mid, timeout=0), "a memory contradicted below 0.30 must leave the index")
+        self.assertTrue(index_has(self.pref), "other memories stay")
+
+
+def chk(sess, path, op, root, remote, branch="feature"):
+    _, r = api.post("/lock/check", {"session_id": sess, "tool": "test", "targets": [
+        {"path": path, "op": op, "root": root, "remote": remote, "branch": branch, "why": op}]})
+    return r["allowed"], (r["message"].split(":")[0].split(" ")[0] if r["message"] else "")
+
+
+class Coordination(unittest.TestCase):
+    """The cooperation rules end to end (ported from tests/test_coordination.py, now on the test server)."""
+
+    def test_rules(self):
+        COOP, PLAT = "acme/coop", "SpeechifyInc/platform"
+        C, P, D, E, W = "/t/coop", "/t/platform", "/t/drift", "/t/excl", "C:/Users/T/coop"
+        u = api.sid()[6:10]
+        s = {k: f"TST{k}{u}"[:12].ljust(12, "0") for k in ("A1", "B2", "C3", "P1", "P2", "P3", "D1", "E1", "E2", "W1", "W2")}
+        cases = [
+            ("A1 edits web/a.ts", lambda: chk(s["A1"], f"{C}/web/a.ts", "edit", C, COOP), True),
+            ("B2 edits services/b.ts (FE + BE)", lambda: chk(s["B2"], f"{C}/services/b.ts", "edit", C, COOP), True),
+            ("B2 edits web/a.ts (same FILE)", lambda: chk(s["B2"], f"{C}/web/a.ts", "edit", C, COOP), False),
+            ("B2 git checkout (A1 working)", lambda: chk(s["B2"], C, "branch", C, COOP), False),
+            ("A1 git add -A (B2 working)", lambda: chk(s["A1"], C, "stage_all", C, COOP), False),
+            ("A1 git add web/a.ts (explicit)", lambda: chk(s["A1"], f"{C}/web/a.ts", "index", C, COOP), True),
+            ("B2 ends its session", lambda: (api.post("/session/end", {"session_id": s["B2"]}) and (True, "")), True),
+            ("A1 git checkout (alone now)", lambda: chk(s["A1"], C, "branch", C, COOP), True),
+            ("C3 edits during A1's switch", lambda: chk(s["C3"], f"{C}/web/z.ts", "edit", C, COOP), False),
+            ("P1 edits platform on feat/x", lambda: chk(s["P1"], f"{P}/services/llm/a.ts", "edit", P, PLAT, "feat/x"), True),
+            ("P2 edits platform, not joined", lambda: chk(s["P2"], f"{P}/services/web/b.ts", "edit", P, PLAT, "feat/x"), False),
+            ("P2 joins with path_lock", lambda: ("Claimed" in api.mcp("path_lock", {"session": s["P2"], "path": P, "purpose": "helping"}), ""), True),
+            ("P2 edits after joining", lambda: chk(s["P2"], f"{P}/services/web/b.ts", "edit", P, PLAT, "feat/x"), True),
+            ("D1 edits on feature", lambda: chk(s["D1"], f"{D}/a.ts", "edit", D, COOP, "feature"), True),
+            ("D1 edits, checkout on main (drift)", lambda: chk(s["D1"], f"{D}/a.ts", "edit", D, COOP, "main"), False),
+            ("D1 retries (shown once)", lambda: chk(s["D1"], f"{D}/a.ts", "edit", D, COOP, "main"), True),
+            ("E1 exclusive claim", lambda: ("Claimed" in api.mcp("path_lock", {"session": s["E1"], "path": f"{E}/services", "purpose": "refactor", "exclusive": True}), ""), True),
+            ("E2 edits inside it", lambda: chk(s["E2"], f"{E}/services/x.ts", "edit", E, COOP), False),
+            ("E2 edits outside it", lambda: chk(s["E2"], f"{E}/web/y.ts", "edit", E, COOP), True),
+            ("W1 edits a Windows path", lambda: chk(s["W1"], "C:\\Users\\T\\coop\\web\\a.ts", "edit", W, COOP), True),
+            ("W2 same file, other case/slashes", lambda: chk(s["W2"], "c:/users/t/COOP/web/a.ts", "edit", W, COOP), False),
+        ]
+        for label, fn, want in cases:
+            with self.subTest(label):
+                self.assertEqual(fn()[0], want, label)
+
+
+class Resources(unittest.TestCase):
+    def test_http_queue_and_session_end(self):
+        a, b = api.sid("A"), api.sid("B")
+        _, r1 = api.post("/resource/acquire", {"session_id": a, "resource": "gpu", "purpose": "render"})
+        _, r2 = api.post("/resource/acquire", {"session_id": b, "resource": "gpu"})
+        self.assertEqual((r1["granted"], r2["granted"], r2["position"]), (True, False, 1))
+        self.assertEqual(r2["holders"][0]["purpose"], "render")
+        _, board = api.get("/presence?session=" + api.sid())
+        self.assertIn("Shared resources in use", board)
+        api.post("/session/end", {"session_id": a})
+        _, r3 = api.post("/resource/acquire", {"session_id": b, "resource": "gpu"})
+        self.assertTrue(r3["granted"], "session end released A's hold")
+        api.post("/session/end", {"session_id": b})
+
+    def test_mcp_tools_say_grant_and_wait(self):
+        a, b = api.sid("A"), api.sid("B")
+        self.assertIn("GRANTED", api.mcp("resource_acquire", {"session": a, "resource": "lan-llm", "purpose": "eval"}))
+        self.assertIn("WAIT", api.mcp("resource_acquire", {"session": b, "resource": "lan-llm", "purpose": "judge"}))
+        self.assertIn("released lan-llm", api.mcp("resource_release", {"session": a}))
+        self.assertIn("GRANTED", api.mcp("resource_acquire", {"session": b, "resource": "lan-llm", "purpose": "judge"}))
+        api.mcp("resource_release", {"session": b})
+
+    def cli(self, *args, timeout=30):
+        return subprocess.run([sys.executable, os.path.join(ROOT, "tools", "resource.py"), *args], capture_output=True,
+                              text=True, timeout=timeout, env=dict(os.environ, LESSONS_SERVER=api.BASE))
+
+    def test_run_wrapper(self):
+        a, b = api.sid("A"), api.sid("B")
+        holder = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "resource.py"), "run", "gpu", "--session", a,
+                                   "--purpose", "long render", "--", "sleep", "3"], env=dict(os.environ, LESSONS_SERVER=api.BASE),
+                                  stderr=subprocess.PIPE, text=True)
+        time.sleep(1.0)
+        p = self.cli("run", "gpu", "--session", b, "--wait", "0", "--", "echo", "should-not-run")
+        self.assertEqual(p.returncode, 75)
+        self.assertNotIn("should-not-run", p.stdout)
+        self.assertEqual(holder.wait(20), 0)
+        self.assertEqual(self.cli("run", "gpu", "--session", b, "--", "sh", "-c", "exit 7").returncode, 7, "exit code passes through")
+        self.assertEqual(self.cli("run", "gpu", "--session", b, "--", "no-such-program-xyz").returncode, 127)
+        _, st = api.get("/resource/status?resource=gpu")
+        self.assertEqual(st[0]["used"], 0, "every run released its hold, even the failed ones")
+
+
+class Concurrency(unittest.TestCase):
+    def test_lock_checks_stay_fast_while_the_selector_is_slow(self):
+        # 2026-09-10: one 10s selector call froze /lock/check and a live session's guard failed open
+        breaker_closed()
+        mid = record(f"Concurrency test {time.time()}", "rule", kind="finding")     # an empty index skips the call
+        self.assertTrue(index_has(mid))
+        fake_llm.control(mode="sleep", seconds=4)
+        t = threading.Thread(target=lambda: api.post("/prompt", {"text": "slow selection please", "scope": "repo:test",
+                                                                  "trigger": "all", "session_id": api.sid()}))
+        t.start()
+        time.sleep(0.3)
+        lat = []
+        while t.is_alive():
+            t0 = time.time()
+            api.post("/lock/check", {"session_id": api.sid(), "tool": "Bash", "targets": [{"path": "/tmp/x", "op": "edit"}]})
+            lat.append(time.time() - t0)
+            time.sleep(0.2)
+        fake_llm.control(reset=True)
+        self.assertGreater(len(lat), 5)
+        self.assertLess(max(lat), 1.0, lat)
+
+
+class Hooks(unittest.TestCase):
+    """The real hook scripts, under the interpreter they run on, against the test server."""
+
+    def test_session_start_prints_memories_account_and_board(self):
+        code, out, _ = hook("session_start.py", {"session_id": api.sid(), "cwd": ROOT, "source": "startup"})
+        self.assertEqual(code, 0)
+        for part in ("# Memories from past sessions", "**Account:**", "Your session id"):
+            self.assertIn(part, out)
+
+    def test_user_prompt_delivers_and_skips_machine_turns(self):
+        mid = record(f"Hook delivery test {time.time()}", "rule", kind="finding")
+        fake_llm.control(mode="ids", ids=[mid[:8]])
+        s = api.sid("H")
+        code, out, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "the hook delivery test case", "transcript_path": ""})
+        self.assertEqual(code, 0)
+        self.assertIn(mid[:8], out)
+        _, again, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "the hook delivery test case", "transcript_path": ""})
+        self.assertNotIn(mid[:8], again, "never delivered twice to one session")
+        _, machine, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "<task-notification>done</task-notification>"})
+        self.assertEqual(machine.strip(), "")
+
+    def test_path_guard_stops_a_second_session_on_the_same_file(self):
+        repo = tempfile.mkdtemp(prefix="lessons-guard-test-", dir=os.path.expanduser("~"))   # not /tmp: the guard skips it
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        f = os.path.join(repo, "shared.txt")
+        try:
+            a, b = api.sid("A"), api.sid("B")
+            ok, _, _ = hook("path_guard.py", {"session_id": a, "cwd": os.path.dirname(f), "tool_name": "Write", "tool_input": {"file_path": f}})
+            self.assertEqual(ok, 0)
+            code, _, err = hook("path_guard.py", {"session_id": b, "cwd": os.path.dirname(f), "tool_name": "Write", "tool_input": {"file_path": f}})
+            self.assertEqual(code, 2, err)
+            self.assertIn(a[:8], err)
+        finally:
+            import shutil
+            shutil.rmtree(os.path.dirname(f), ignore_errors=True)
+
+    def test_path_guard_fails_open_when_the_server_is_down(self):
+        env = dict(HOOK_ENV, LESSONS_SERVER="http://127.0.0.1:9")
+        p = subprocess.run(["/usr/bin/python3", os.path.join(ROOT, "hooks", "path_guard.py")], capture_output=True, text=True,
+                           input=json.dumps({"session_id": api.sid(), "cwd": os.path.expanduser("~"), "tool_name": "Write",
+                                             "tool_input": {"file_path": os.path.expanduser("~/x-never-written.txt")}}), env=env, timeout=20)
+        self.assertEqual(p.returncode, 0)
+
+    def test_stop_check_in_asks_after_finished_work_and_registers_the_ask(self):
+        mid = record(f"Check-in test {time.time()}", "rule", kind="finding")
+        fake_llm.control(mode="ids", ids=[mid[:8]])
+        s = api.sid("S")
+        hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "run the check-in test flow", "transcript_path": ""})
+        tr = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(tr, "w") as fh:
+            for text in ("first prompt", "second prompt"):
+                fh.write(json.dumps({"type": "user", "message": {"content": text}}) + "\n")
+            fh.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Fixed and committed; all tests pass."}]}}) + "\n")
+        code, out, _ = hook("stop_feedback.py", {"session_id": s, "transcript_path": tr, "stop_hook_active": False})
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["decision"], "block")
+        self.assertIn(mid[:8], json.loads(out)["reason"])
+        answered = api.mcp("lesson_feedback", {"id": mid[:8], "outcome": "helped", "note": "attributed by the check-in"})
+        self.assertIn("confidence now", answered)
+
+    def test_session_end_releases_everything(self):
+        s = api.sid("X")
+        api.post("/resource/acquire", {"session_id": s, "resource": "gpu"})
+        api.mcp("path_lock", {"session": s, "path": "/t/end-test", "purpose": "x"})
+        code, _, _ = hook("session_end.py", {"session_id": s, "cwd": ROOT})
+        self.assertEqual(code, 0)
+        _, st = api.get("/resource/status?resource=gpu")
+        self.assertEqual([h for h in st[0]["holders"] if h["session"] == s], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

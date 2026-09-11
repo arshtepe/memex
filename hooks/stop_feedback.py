@@ -23,7 +23,9 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hooklog import Run  # noqa: E402
 
-STATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state")
+SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+
+STATE = os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state")
 EVERY = 2            # human prompts between two asks, so a busy session is not asked every turn
 MAX_IDS = 6
 # Ask only when the turn ends with the work finished (Artem, 2026-09-10: "it should send feedback only when task
@@ -115,7 +117,7 @@ def main() -> int:
         return 0
     ask = pending[-MAX_IDS:]
     try:
-        url = "http://127.0.0.1:8765/lessons/brief?" + urllib.parse.urlencode(
+        url = SERVER + "/lessons/brief?" + urllib.parse.urlencode(
             {"ids": ",".join(ask), "session": sess, "hook": "stop_feedback"})
         with urllib.request.urlopen(url, timeout=3) as r:
             brief = {b["id"]: b for b in json.loads(r.read().decode())}
@@ -146,7 +148,7 @@ def main() -> int:
         "never acted on it; no penalty). Load the tool first with ToolSearch \"select:mcp__lessons__lesson_feedback\". "
         "One short note each, then end the turn without repeating your earlier reply.")
     try:   # so an answer that omits `session` can still be tied to this session and its account
-        req = urllib.request.Request("http://127.0.0.1:8765/feedback/expect", data=json.dumps(
+        req = urllib.request.Request(SERVER + "/feedback/expect", data=json.dumps(
             {"session_id": sess, "account": run.rec.get("account"), "ids": ask}).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
         urllib.request.urlopen(req, timeout=2).read()

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/workspace.py against a throwaway local repo and a temp config; touches nothing real.
 
-    python3 tests/test_workspace.py
+    LESSONS_SERVER=http://127.0.0.1:18765 python3 tests/integration/workspace_scenarios.py
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import sys
 import tempfile
 import urllib.request
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # repo root
 WS = os.path.join(HERE, "tools", "workspace.py")
 
 
@@ -22,7 +22,7 @@ def sh(*a, cwd=None):
 
 
 def end(s):
-    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8765/session/end", data=json.dumps({"session_id": s}).encode(),
+    urllib.request.urlopen(urllib.request.Request(os.environ.get("LESSONS_SERVER", "http://127.0.0.1:18765") + "/session/end", data=json.dumps({"session_id": s}).encode(),
                                                   headers={"Content-Type": "application/json"}), timeout=10)
 
 

@@ -1,4 +1,4 @@
-import json, glob, os, re, sys, time
+import json, glob, os, re, time
 root = os.path.expanduser("~/.claude/projects")
 cutoff = time.time() - 7*86400
 skip_session = "b02ebcb3-c8f4-4f39-814e-4e82867ff585"

@@ -127,7 +127,6 @@ def main() -> int:
         print(f"\n{label}  {len(rows)} calls | path {dict(path)} | returned nothing {empty}")
         if why:
             print(f"  why cosine: {dict(why)}")
-        xs = [e["id"] if False else None for e in rows]
         cross = sum(1 for e in rows if e.get("cross_scope"))
         if cross:
             print(f"  served a memory from outside the session's scope: {cross}")

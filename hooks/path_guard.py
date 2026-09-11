@@ -29,6 +29,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pathkey  # noqa: E402  (shared with the server: one idea of what a path is)
 from hooklog import Run  # noqa: E402
 
+SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+
 _DEFAULT_SKIP = ["/dev/", "/tmp/", "/private/tmp/", "/private/var/", "/var/folders/", "C:/Windows/"]
 for _v in ("TEMP", "TMP", "TMPDIR"):                       # the OS temp dir, whatever it is called here
     if os.environ.get(_v):
@@ -231,7 +233,7 @@ def main() -> int:
         run.done(decision="skipped_outside_git", tool=tool)
         return 0
     try:
-        req = urllib.request.Request("http://127.0.0.1:8765/lock/check",
+        req = urllib.request.Request(SERVER + "/lock/check",
                                      data=json.dumps({"session_id": payload.get("session_id") or "",
                                                       "tool": tool, "targets": targets}).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")

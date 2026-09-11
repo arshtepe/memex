@@ -26,6 +26,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from patterns import RISK, constraints_in  # noqa: E402
 from scopes import mentioned_scopes, org_for, repo_for  # noqa: E402
 
+SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+
 # Machine-generated turns: CI monitors, task notifications, hook and tool text. Measured 2026-09-09:
 # 25 of 37 prompt-time injections that day fired on these, and the top match was a stale handoff note
 # 21 times and a Gmail push-notification lesson 15 times (matched on the word "notification" alone).
@@ -38,7 +40,7 @@ MACHINE = re.compile(r"^\s*<(task-notification|ci-monitor-event|scheduled-task|s
 
 def seen_path(session_id: str) -> str:
     """Per-session record of memory ids already injected, so the same one is never paid for twice."""
-    d = os.path.join(os.path.expanduser("~/.claude/lessons-mem0/state"), "seen")
+    d = os.path.join(os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.expanduser("~/.claude/lessons-mem0/state"), "seen")
     os.makedirs(d, exist_ok=True)
     cutoff = time.time() - 7 * 86400          # these are per-session and tiny; do not let them pile up
     try:
@@ -180,7 +182,7 @@ def session_context(cwd: str, transcript: str, current: str) -> str:
 
 
 def post(path: str, body: dict, timeout: float = 5.0) -> str:
-    req = urllib.request.Request("http://127.0.0.1:8765" + path,
+    req = urllib.request.Request(SERVER + path,
                                  data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:

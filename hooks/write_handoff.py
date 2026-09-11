@@ -29,6 +29,8 @@ def clean(t: str, n: int) -> str:
 
 from hooklog import Run  # noqa: E402
 
+SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+
 try:
     payload = json.load(sys.stdin)
 except Exception:
@@ -92,7 +94,7 @@ body = {
 }
 note_id = ""
 try:
-    req = urllib.request.Request("http://127.0.0.1:8765/note", data=json.dumps(body).encode(),
+    req = urllib.request.Request(SERVER + "/note", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
     note_id = json.loads(urllib.request.urlopen(req, timeout=8).read().decode()).get("id", "")
     run.set(decision="written", note_id=note_id[:8] or None, note_chars=len(body["text"]))

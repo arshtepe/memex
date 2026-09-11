@@ -14,7 +14,7 @@ import json
 import os
 import time
 
-LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
+LOG_DIR = os.environ.get("LESSONS_HOOK_LOG_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
 LOG_FILE = os.path.join(LOG_DIR, "hooks.jsonl")
 MAX_BYTES = 10 * 1024 * 1024
 

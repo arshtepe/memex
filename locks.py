@@ -85,7 +85,7 @@ def overlaps(a: str, b: str) -> bool:
 
 
 def _load() -> None:
-    global _loaded, _st
+    global _loaded
     if _loaded:
         return
     _loaded = True

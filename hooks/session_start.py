@@ -21,6 +21,8 @@ from scopes import org_for, repo_for  # noqa: E402
 from hooklog import Run  # noqa: E402
 import account  # noqa: E402
 
+SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 try:
     payload = json.load(sys.stdin)
@@ -33,7 +35,7 @@ run.set(scope=scope)
 sess = (payload.get("session_id") or "")
 
 try:
-    url = "http://127.0.0.1:8765/context?" + urllib.parse.urlencode(
+    url = SERVER + "/context?" + urllib.parse.urlencode(
         {"scope": scope, "session": sess, "hook": "session_start", "account": run.rec.get("account") or ""})
     t = time.perf_counter()
     with urllib.request.urlopen(url, timeout=4) as r:
@@ -47,7 +49,7 @@ except Exception as e:
 
 # Once a day, sweep memory that has gone stale. Cheap, and the store has to shrink as well as grow.
 try:
-    with urllib.request.urlopen("http://127.0.0.1:8765/presence?" + urllib.parse.urlencode({"session": sess}),
+    with urllib.request.urlopen(SERVER + "/presence?" + urllib.parse.urlencode({"session": sess}),
                                 timeout=3) as r:
         board = r.read().decode()
     try:
@@ -65,7 +67,7 @@ STAMP = os.path.join(HERE, "..", ".last_gc")
 try:
     last = os.path.getmtime(STAMP) if os.path.exists(STAMP) else 0
     if time.time() - last > 20 * 3600:
-        req = urllib.request.Request("http://127.0.0.1:8765/gc",
+        req = urllib.request.Request(SERVER + "/gc",
                                      data=json.dumps({"dry_run": False, "session_id": sess,
                                                       "hook": "session_start"}).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
