@@ -116,5 +116,57 @@ class Select(unittest.TestCase):
         self.assertIsNone(selector.select("   ", [], lambda: ROWS))
 
 
+
+class Box(unittest.TestCase):
+    """Knowing the box is down before a prompt waits on it (2026-09-11: a prompt sat 20s against an unreachable box)."""
+
+    def setUp(self):
+        fake_llm.start()
+        fake_llm.control(reset=True)
+        selector._breaker.update({"fails": 0, "open_until": 0.0})
+        selector._set_box(True)
+        self.addCleanup(lambda: (fake_llm.start(), fake_llm.control(reset=True), selector._set_box(True)))
+
+    def test_probe_sees_a_loaded_model(self):
+        self.assertTrue(selector.probe())
+        self.assertTrue(selector.box_state()["up"])
+
+    def test_probe_sees_no_model_loaded(self):
+        fake_llm.control(mode="unloaded")
+        self.assertFalse(selector.probe())
+        st = selector.box_state()
+        self.assertEqual((st["up"], st["reason"]), (False, "no model loaded"))
+        self.assertGreater(st["outage"], 0)
+
+    def test_probe_sees_a_stopped_server(self):
+        fake_llm.stop()
+        self.assertFalse(selector.probe())
+        self.assertEqual(selector.box_state()["reason"], "unreachable")
+
+    def test_a_down_box_is_skipped_without_a_request(self):
+        fake_llm.control(mode="unloaded")
+        selector.probe()
+        n = len(fake_llm.requests())
+        t = time.time()
+        self.assertIsNone(selector.select("about to push", ["repo:test"], lambda: ROWS, purpose="prompt"))
+        self.assertLess(time.time() - t, 0.2)
+        self.assertEqual(len(fake_llm.requests()), n)
+
+    def test_a_prompt_checks_reachability_first_and_fails_in_seconds(self):
+        fake_llm.stop()
+        selector._box["checked"] = 0.0          # last check long ago, box still believed up
+        t = time.time()
+        self.assertIsNone(selector.select("about to push", ["repo:test"], lambda: ROWS, purpose="prompt", timeout=20))
+        self.assertLess(time.time() - t, 2.5)
+        self.assertFalse(selector.box_state()["up"])
+
+    def test_recovery_reopens_the_path(self):
+        fake_llm.control(mode="unloaded")
+        selector.probe()
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        self.assertTrue(selector.probe())
+        self.assertEqual(selector.select("about to push", ["repo:test"], lambda: ROWS), ["aaaa1111"])
+
+
 if __name__ == "__main__":
     unittest.main()

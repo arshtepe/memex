@@ -43,6 +43,10 @@ when something behaves unexpectedly, or you move into code the prompt never name
 genuinely need only one kind; the selection already weighs every kind, and narrowing it early is how a
 relevant lesson gets missed.
 
+When the local model that picks those memories is down, a prompt instead brings "Memory selector is down: pick
+from this index yourself": read its WHEN lines against the task and fetch the matching ones with
+`lessons_get(ids)` before acting. That list is the only memory the session gets until the model is back.
+
 If nothing comes back, that is an answer too: say so rather than implying the memory was consulted and
 confirmed something.
 

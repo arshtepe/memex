@@ -345,5 +345,87 @@ class Hooks(unittest.TestCase):
         self.assertEqual([h for h in st[0]["holders"] if h["session"] == s], [])
 
 
+def box_up(want, timeout=15.0):
+    """Wait until the test server's probe (every 1s) sees the fake as up or down."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if api.get("/health")[1]["selector"]["box_up"] == want:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+class Outage(unittest.TestCase):
+    """Memory keeps working when LM Studio is down (Artem, 2026-09-11: critical). The session picks from an index."""
+
+    @classmethod
+    def setUpClass(cls):
+        fake_llm.start()
+        cls.finding = record(f"Deploying the outage test widget to staging {time.time()}", "Drain the queue first", kind="finding")
+        cls.twin = record("rotate the outage test signing certificate before it expires", "Use the rotate script", kind="finding")
+        cls.pref = record(f"Outage test preference {time.time()}", "loaded at start already", kind="preference")
+
+    def setUp(self):
+        fake_llm.start()
+        fake_llm.control(mode="unloaded")
+        self.assertTrue(box_up(False), "server never noticed the box going down")
+        self.addCleanup(self.recover)
+
+    def recover(self):
+        fake_llm.start()
+        fake_llm.control(reset=True)
+        box_up(True)
+
+    def prompt(self, sess, text="what should I check before deploying the widget"):
+        t = time.time()
+        code, out = api.post("/prompt", {"text": text, "scope": "repo:test", "trigger": "all", "session_id": sess})
+        return out, time.time() - t
+
+    def test_the_session_gets_the_index_once_then_a_reminder(self):
+        s = api.sid("O")
+        out, took = self.prompt(s)
+        self.assertLess(took, 3.0, "a known-down box must not be waited on")
+        self.assertIn("## Memory selector is down: pick from this index yourself", out)
+        self.assertIn(f"`{self.finding[:8]}`", out)
+        self.assertNotIn(f"`{self.pref[:8]}`", out, "preferences came at session start; not listed again")
+        again, _ = self.prompt(s)
+        self.assertIn("## Memory selector is still down", again)
+        self.assertNotIn(f"`{self.finding[:8]}`", again)
+        other, _ = self.prompt(api.sid("P"))
+        self.assertIn("pick from this index yourself", other, "every session gets it once")
+
+    def test_strict_similarity_still_delivers_the_obvious_match(self):
+        out, _ = self.prompt(api.sid("Q"), text="rotate the outage test signing certificate before it expires")
+        self.assertIn("## From memory, before you act", out)
+        self.assertIn(self.twin[:8], out)
+
+    def test_lessons_get_fetches_what_the_session_picked(self):
+        got = api.mcp("lessons_get", {"ids": [self.finding[:8]]})
+        self.assertIn("Drain the queue first", got)
+
+    def test_a_stopped_server_is_noticed_and_skipped(self):
+        fake_llm.stop()
+        self.assertTrue(box_up(False))
+        out, took = self.prompt(api.sid("R"))
+        self.assertLess(took, 3.0)
+        self.assertIn("Memory selector is down", out)
+
+    def test_recovery_goes_back_to_the_selector(self):
+        self.recover()
+        fake_llm.control(mode="ids", ids=[self.finding[:8]])
+        out, _ = self.prompt(api.sid("S"))
+        self.assertNotIn("Memory selector is", out)
+        self.assertIn(self.finding[:8], out)
+
+    def test_the_hook_passes_the_index_through_its_dedupe(self):
+        s = api.sid("T")
+        code, out, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "what should I check before deploying the widget",
+                                               "transcript_path": ""})
+        self.assertEqual(code, 0)
+        self.assertIn("pick from this index yourself", out)
+        _, again, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "and the staging widget deploy?", "transcript_path": ""})
+        self.assertIn("Memory selector is still down", again)
+
+
 if __name__ == "__main__":
     unittest.main()

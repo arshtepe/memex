@@ -78,6 +78,8 @@ services:
       - LESSONS_SELECTOR_WARM_EVERY=100000
       - LESSONS_SELECTOR_REBUILD_DELAY=0.3
       - LESSONS_SELECTOR_BREAKER_OPEN_S=2
+      - LESSONS_SELECTOR_PROBE_UP=1
+      - LESSONS_SELECTOR_PROBE_DOWN=1
       - LESSONS_LOG_DIR=/logs
     extra_hosts:
       - "host.docker.internal:host-gateway"

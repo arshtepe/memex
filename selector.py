@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import threading
 import time
 import urllib.request
@@ -42,6 +43,12 @@ BREAKER_FAILS = int(os.environ.get("LESSONS_SELECTOR_BREAKER_FAILS", "2"))
 BREAKER_OPEN_S = float(os.environ.get("LESSONS_SELECTOR_BREAKER_OPEN_S", "300"))
 WARM_EVERY = float(os.environ.get("LESSONS_SELECTOR_WARM_EVERY", "240"))
 MIN_CONF = float(os.environ.get("LESSONS_SELECTOR_MIN_CONF", "0.30"))
+# Is the box there at all? Probed in the background, so a prompt never waits on a box that is known to be down: on
+# 2026-09-11 a prompt sat through the whole 20s timeout against an unreachable box and then got nothing.
+PROBE_EVERY_UP = float(os.environ.get("LESSONS_SELECTOR_PROBE_UP", "60"))
+PROBE_EVERY_DOWN = float(os.environ.get("LESSONS_SELECTOR_PROBE_DOWN", "15"))
+CONNECT_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_CONNECT_TIMEOUT", "1.5"))
+_box = {"up": True, "reason": "", "since": time.time(), "outage": 0.0, "checked": 0.0}
 REBUILD_DELAY = float(os.environ.get("LESSONS_SELECTOR_REBUILD_DELAY", "3"))   # batch a burst of writes
 INDEX_TTL = float(os.environ.get("LESSONS_SELECTOR_INDEX_TTL", "900"))   # 15 min
 TRIGGER_CHARS = int(os.environ.get("LESSONS_SELECTOR_TRIGGER_CHARS", "150"))
@@ -105,13 +112,66 @@ def build_index(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def box_state() -> dict:
+    """up, reason, since, and `outage`: when the current outage began (0 while up), so callers can do something once
+    per outage."""
+    return dict(_box)
+
+
+def _set_box(up: bool, reason: str = "") -> None:
+    if up == _box["up"]:
+        _box["reason"] = reason or _box["reason"]
+        return
+    _box.update(up=up, reason=reason, since=time.time(), outage=0.0 if up else time.time())
+    if events:
+        events.emit("selector.box", state="up" if up else "down", reason=reason[:200])
+    if up:
+        _breaker.update({"fails": 0, "open_until": 0.0})
+        mark_stale()                       # rebuild and warm right away, the box probably lost its cache
+
+
+def _host_port() -> tuple[str, int]:
+    from urllib.parse import urlparse
+    u = urlparse(URL)
+    return u.hostname or "127.0.0.1", u.port or (443 if u.scheme == "https" else 80)
+
+
+def reachable() -> bool:
+    """A TCP connect with a short timeout: tells a box that is off or asleep (connect hangs) from one that answers."""
+    try:
+        with socket.create_connection(_host_port(), timeout=CONNECT_TIMEOUT):
+            return True
+    except OSError:
+        return False
+
+
+def probe() -> bool:
+    """Box up = reachable AND a model loaded. LM Studio answers 400 'No models loaded' when it has none."""
+    _box["checked"] = time.time()
+    if not reachable():
+        _set_box(False, "unreachable")
+        return False
+    headers = {"Authorization": "Bearer " + _key()} if _key() else {}
+    base = URL.rstrip("/").rsplit("/v1", 1)[0]
+    try:
+        with urllib.request.urlopen(urllib.request.Request(base + "/api/v0/models", headers=headers), timeout=5) as r:
+            models = json.loads(r.read().decode()).get("data", [])
+        loaded = any(m.get("state") == "loaded" for m in models if m.get("type") in (None, "llm", "vlm"))
+        _set_box(loaded, "" if loaded else "no model loaded")
+        return loaded
+    except Exception as e:  # noqa: BLE001  not LM Studio's native API: reachable is the best we can say
+        _set_box(True, f"probe: {type(e).__name__}")
+        return True
+
+
 def index_status() -> dict:
     age = time.time() - _cache["built"] if _cache["built"] else None
     return {"enabled": ENABLED, "url": URL, "model": MODEL, "have_key": bool(_key()),
             "records": _cache["n"], "age_s": round(age) if age is not None else None,
             "ttl_s": INDEX_TTL, "last_error": _last_error, "prompt_timeout_s": PROMPT_TIMEOUT,
             "breaker_open_for_s": max(0, round(_breaker["open_until"] - time.time())),
-            "consecutive_failures": _breaker["fails"]}
+            "consecutive_failures": _breaker["fails"], "box_up": _box["up"], "box_reason": _box["reason"],
+            "box_since_s": round(time.time() - _box["since"])}
 
 
 def _system(loader) -> str | None:
@@ -243,6 +303,17 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
     global _last_error
     if not ENABLED or not situation.strip():
         return None
+    if purpose != "warm" and not _box["up"]:
+        if events:
+            events.emit("selector.call", ok=False, purpose=purpose, skipped="box_down", error=f"box down: {_box['reason']}")
+        return None
+    if purpose == "prompt" and time.time() - _box["checked"] > PROBE_EVERY_DOWN:
+        _box["checked"] = time.time()
+        if not reachable():                # 1.5s instead of the whole prompt timeout against a box that went to sleep
+            _set_box(False, "unreachable")
+            if events:
+                events.emit("selector.call", ok=False, purpose=purpose, skipped="box_down", error="unreachable")
+            return None
     if purpose != "warm" and time.time() < _breaker["open_until"]:
         if events:
             events.emit("selector.call", ok=False, purpose=purpose, skipped="breaker_open",
@@ -283,6 +354,8 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
             except Exception:  # noqa: BLE001
                 pass
         _last_error = f"{type(e).__name__}: {e}" + (f" | {detail}" if detail else "")
+        if "No models loaded" in detail or "Connection refused" in str(e) or not reachable():
+            _set_box(False, "no model loaded" if "No models loaded" in detail else "unreachable")
         _breaker["fails"] += 1
         if _breaker["fails"] >= BREAKER_FAILS and time.time() >= _breaker["open_until"]:
             _breaker["open_until"] = time.time() + BREAKER_OPEN_S
@@ -356,3 +429,14 @@ def start_keeper(loader) -> None:
                             events.emit("selector.index_build", ok=False, reason="write", error=f"{type(e).__name__}: {e}"[:300])
 
     threading.Thread(target=loop, name="selector-keeper", daemon=True).start()
+
+    def probing():
+        while True:
+            time.sleep(PROBE_EVERY_UP if _box["up"] else PROBE_EVERY_DOWN)
+            try:
+                probe()
+            except Exception as e:  # noqa: BLE001
+                if events:
+                    events.emit("selector.box", state="probe_error", reason=f"{type(e).__name__}: {e}"[:200])
+
+    threading.Thread(target=probing, name="selector-probe", daemon=True).start()

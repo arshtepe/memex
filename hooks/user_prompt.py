@@ -85,7 +85,10 @@ def drop_seen(block: str, path: str) -> str:
         if fresh:
             kept_sections.append(head + "\n" + "\n".join(fresh))
     if not new_ids:
-        return ""                      # guidance alone is not worth interrupting for
+        # guidance alone is not worth interrupting for, except the selector-down sections: the server already sends
+        # those once per session per outage, and dropping them would leave the session with no memory at all
+        keep = [sec for sec in kept_sections if sec.startswith("## Memory selector is")]
+        return "\n\n".join(keep)
     try:
         with open(path, "a") as fh:
             fh.write("\n".join(new_ids) + "\n")

@@ -87,6 +87,15 @@ def start() -> None:
     threading.Thread(target=_server.serve_forever, daemon=True).start()
 
 
+def stop() -> None:
+    """Shut the fake down: the server under test then gets "connection refused", like LM Studio stopped."""
+    global _server
+    if _server:
+        _server.shutdown()
+        _server.server_close()
+        _server = None
+
+
 def control(**mode) -> None:
     with STATE.lock:
         if mode.get("reset"):

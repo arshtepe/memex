@@ -102,6 +102,10 @@ DUPLICATE_SCORE = 0.85
 RECALL_MIN_SCORE = 0.55    # nomic-embed-text: real matches 0.62-0.80; unrelated text reaches 0.55-0.60
 RECALL_MAX_GAP = 0.10      # also drop hits more than this far below the best hit
 GUARDRAIL_MIN_SCORE = 0.60 # prompt-time injection is stricter: only clear matches
+# Safety net while the selector's box is down. Measured on the 49 eval cases (2026-09-11): 0.68 finds 16 of 41
+# required memories with 0 wrong picks and 5 unlabelled extras; 0.60 finds 20 but with 18 extras. The selector finds
+# 34 of 40, so this is not the fallback: the session choosing from the index is (see prompt_outage_block).
+STRICT_MIN_SCORE = 0.68
 
 # ---- garbage collection ------------------------------------------------------
 # A stale memory is worse than no memory: it is confidently wrong about a world that moved on.
@@ -460,7 +464,8 @@ def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | Non
 
 def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
               min_score: float = RECALL_MIN_SCORE, count: bool = True, timeout: float | None = None,
-              cosine_fallback: bool = True, purpose: str = "recall", context: str | None = None) -> list[dict]:
+              cosine_fallback: bool = True, purpose: str = "recall", context: str | None = None,
+              outage: dict | None = None) -> list[dict]:
     """Ask the selector model which memories bear on this situation; fall back to cosine if it cannot
     answer. A `kind` filter always goes to cosine: the selector's index deliberately excludes notes and
     is not built per kind.
@@ -482,6 +487,8 @@ def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
                              purpose=purpose)
     if picked is None:
         err = selector.index_status()["last_error"]
+        if outage is not None:
+            outage["down"] = True
         if not cosine_fallback:
             # With the keyword gate gone every prompt reaches here. Falling back to cosine on each of them
             # during an outage would bring back exactly the noise the selector replaced.
@@ -845,6 +852,26 @@ def lesson_promote(id: str, kind: str, trigger: str, rule: str | None = None, sc
     return f"Promoted {id} to {l['id']} ({l['kind']}, scope {l['scope']}).\n\n{fmt(l)}"
 
 
+@mcp.tool()
+@safe
+def lessons_get(ids: list[str] | str) -> str:
+    """Fetch memories in full by id (8-character prefixes are fine), e.g. the ones you picked from the memory index
+    sent while the selector is down. A superseded id returns its current version."""
+    wanted = [i.strip() for i in (ids.split(",") if isinstance(ids, str) else ids) if i and i.strip()][:20]
+    out = []
+    for i in wanted:
+        try:
+            l = get_lesson(current_version(resolve_id(i)))
+        except ValueError as e:
+            out.append(f"{i}: {e}")
+            continue
+        memory.update(l["id"], metadata={"times_recalled": int(l.get("times_recalled") or 0) + 1})
+        out.append(fmt(l))
+    events.note(n=len(wanted), ids=[w[:8] for w in wanted])
+    return "\n\n".join(out) + ("\n\nThen report with lesson_feedback: helped, confirmed, contradicted or not_used, "
+                                "passing your session id as `session`." if out else "")
+
+
 # Stop-hook check-in asks: 8-char id -> (session, account, time). A session started before `session` existed on
 # this tool never passes it (its tool list is loaded at start), so on 2026-09-10 all 14 answers from three other
 # sessions arrived with no account. The hook knows who it asked; this ties the answer back without the model.
@@ -971,9 +998,30 @@ def lessons_review() -> str:
 # These handlers run on the event loop, so anything slow goes through asyncio.to_thread (which carries the event
 # span along). Before that, one 10s selector call on /prompt held up every /lock/check behind it: on 2026-09-10 the
 # path guard of a live session gave up after 2.5s and let a Bash command through unchecked.
+def startup_selection(scopes: list[str]) -> dict:
+    """What session start loads for these scopes: {"pinned": [...], "kinds": {kind: (rows shown, number available)}}.
+    Shared by /context and by the outage index, which lists only what a session was not already given."""
+    specific = [s for s in scopes if s != "global"]
+    # Pinned rules come first in every session, before notes, uncapped and unfiltered: the few Artem has said must
+    # be the first thing any session reads ("always verify your claims ... in first place", 2026-09-10).
+    pinned = [l for l in all_lessons(None, "active", None) if l.get("pinned") and l["scope"] in scopes + ["global"]]
+    pinned_ids = {l["id"] for l in pinned}
+    kinds = {}
+    for kind in INJECT_ORDER:
+        _, inject, cap = KINDS[kind]
+        if not inject:
+            continue
+        rows = [l for l in all_lessons(scopes, "active", kind) if l["confidence"] >= INJECT_MIN_CONF and l["id"] not in pinned_ids]
+        if kind == "note":
+            rows.sort(key=lambda l: l["created_at"] or "", reverse=True)
+        else:
+            rows.sort(key=lambda l: (specific.index(l["scope"]) if l["scope"] in specific else 99, -l["confidence"]))
+        kinds[kind] = (rows[:cap], len(rows))
+    return {"pinned": pinned, "kinds": kinds}
+
+
 def _context(request: Request) -> Response:
     scopes = parse_scopes(request.query_params.get("scope", "global"))
-    specific = [s for s in scopes if s != "global"]
     others = [x for x in known_scopes() if x not in scopes and x != "global"]
     n_find = len(all_lessons(scopes, "active", "finding"))
     head = (f"# Memories from past sessions\n\n"
@@ -994,33 +1042,79 @@ def _context(request: Request) -> Response:
                f"is how the same bug gets rediscovered.\n" if n_find else "")
             + f"\n{GUIDANCE}\n")
     sections = []
-    # Pinned rules come first in every session, before notes, uncapped and unfiltered: the few Artem has said must
-    # be the first thing any session reads ("always verify your claims ... in first place", 2026-09-10).
-    pinned = [l for l in all_lessons(None, "active", None) if l.get("pinned") and l["scope"] in scopes + ["global"]]
-    pinned_ids = {l["id"] for l in pinned}
+    sel = startup_selection(scopes)
+    pinned = sel["pinned"]
     if pinned:
         sections.append("## Always, before anything else\n\n" + "\n\n".join(fmt(l, brief=True) for l in pinned))
     events.note(pinned=len(pinned))
     for kind in INJECT_ORDER:
-        _, inject, cap = KINDS[kind]
-        if not inject:
+        if kind not in sel["kinds"]:
             continue
-        rows = [l for l in all_lessons(scopes, "active", kind) if l["confidence"] >= INJECT_MIN_CONF and l["id"] not in pinned_ids]
+        rows, avail = sel["kinds"][kind]
         if kind == "note":
-            rows.sort(key=lambda l: l["created_at"] or "", reverse=True)
             title = ("## recent notes (short-term)\n\nAny CONSTRAINTS below were in force when written. "
                      "Treat them as still in force unless the user says otherwise, and say so if you are "
                      "unsure rather than acting.")
         else:
-            rows.sort(key=lambda l: (specific.index(l["scope"]) if l["scope"] in specific else 99, -l["confidence"]))
             title = f"## {kind}s"
         if rows:
-            sections.append(title + "\n\n" + "\n\n".join(fmt(l, brief=True) for l in rows[:cap]))
-        events.note(**{f"inj_{kind}": len(rows[:cap]), f"avail_{kind}": len(rows)})
+            sections.append(title + "\n\n" + "\n\n".join(fmt(l, brief=True) for l in rows))
+        events.note(**{f"inj_{kind}": len(rows), f"avail_{kind}": avail})
     events.note(scopes=scopes, findings_not_loaded=n_find)
     if not sections:
         return PlainTextResponse(head + "\nNo stored memories for these scopes yet.\n")
     return PlainTextResponse(head + "\n" + "\n\n".join(sections) + "\n")
+
+
+# session -> the outage it was last sent the index for
+_INDEX_SENT: dict[str, str] = {}
+
+
+OUTAGE_INDEX_MAX_CHARS = 9000   # hook output much past ~10k is saved to a file and the session sees a 2 KB preview
+
+
+def outage_index(scopes: list[str]) -> tuple[str, int]:
+    """The memories of this session's scopes it was NOT already given at session start, one WHEN line each (findings,
+    references, procedures, lessons past the cap). Returns (text, how many did not fit)."""
+    sel = startup_selection(scopes)
+    loaded = {l["id"] for l in sel["pinned"]} | {l["id"] for rows, _ in sel["kinds"].values() for l in rows}
+    rows = [l for l in all_lessons(scopes, "active", None) if l["kind"] != "note" and l["id"] not in loaded
+            and (l["confidence"] >= INJECT_MIN_CONF or l.get("pinned"))]
+    order = {s: i for i, s in enumerate([s for s in scopes if s != "global"] + ["global"])}
+    rows.sort(key=lambda l: (order.get(l["scope"], 99), l["kind"]))
+    lines, size, cut = [], 0, 0
+    for l in rows:
+        line = f"* `{l['id'][:8]}` {l['kind']}: {' '.join((l.get('trigger') or '').split())[:120]}"
+        if size + len(line) + 1 > OUTAGE_INDEX_MAX_CHARS:
+            cut += 1
+            continue
+        lines.append(line)
+        size += len(line) + 1
+    return "\n".join(lines), cut
+
+
+def prompt_outage_block(sess: str, scopes: list[str]) -> str:
+    """When the selector's box is down, the session picks for itself (Artem, 2026-09-11: memory must keep working
+    without LM Studio). The full index once per session per outage, a one-line reminder after that. Lines are not
+    `- [id]` items, so the prompt hook's per-session dedupe never mistakes them for delivered memories."""
+    st = selector.box_state()
+    key = f"box-{int(st['outage'])}" if not st["up"] else f"breaker-{int(selector._breaker['open_until'])}"
+    if sess and _INDEX_SENT.get(sess) == key:
+        events.note(outage_block="reminder")
+        return ("## Memory selector is still down\n\nThe memory index sent earlier in this session still applies: before "
+                "you act, fetch any memory whose WHEN line matches this task with `lessons_get(ids)`.")
+    if sess:
+        _INDEX_SENT[sess] = key
+    index, cut = outage_index(scopes)
+    events.note(outage_block="index", outage_index_lines=index.count("\n") + 1 if index else 0, outage_index_cut=cut or None)
+    more = (f"\n\n{cut} more did not fit; `lessons_recall(situation)` searches them all." if cut else "")
+    return ("## Memory selector is down: pick from this index yourself\n\n"
+            f"The local model that picks memories for each prompt is unavailable ({st['reason'] or 'not answering'}). "
+            "Before you act on this prompt, read the WHEN lines below against what you are about to do and fetch every "
+            "memory that applies with `lessons_get(ids=[...])` (8-character ids). These are the memories for this "
+            "project that session start did not already give you. If none applies, carry on. This list comes once per "
+            "session while the model is down; later prompts get a one-line reminder. Other projects: "
+            "`lessons_recall(situation, scope=\"all\")`.\n\n" + index + more)
 
 
 async def _prompt(request: Request) -> Response:
@@ -1033,9 +1127,11 @@ async def _prompt(request: Request) -> Response:
     out = []
     if text.strip():
         trigger = body.get("trigger") or "risk"      # older hooks send none; treat them as the old gated path
-        hits = await asyncio.to_thread(do_recall, text, scopes, 3, None, min_score=GUARDRAIL_MIN_SCORE, count=False,
-                         timeout=selector.PROMPT_TIMEOUT, cosine_fallback=trigger in ("risk", "extra_scope"),
-                         purpose="prompt", context=(body.get("context") or "")[:2000] or None)
+        outage: dict = {}
+        hits = await asyncio.to_thread(do_recall, text, scopes, 3, None, min_score=STRICT_MIN_SCORE, count=False,
+                         timeout=selector.PROMPT_TIMEOUT, cosine_fallback=True, purpose="prompt",
+                         context=(body.get("context") or "")[:2000] or None, outage=outage)
+        events.note(trigger=trigger)
         # Only notes are held back: they are session carry-over, and on 2026-09-09 a 2-day-old handoff note
         # was the top prompt-time match 21 times. This used to pass only preference/lesson/finding, a cosine-era
         # noise filter that silently dropped every reference and procedure. On 2026-09-10 that meant the
@@ -1045,6 +1141,9 @@ async def _prompt(request: Request) -> Response:
         events.note(injected_ids=[h["id"][:8] for h in hits], dropped_kind_ids=dropped or None)
         if hits:
             out.append("## From memory, before you act\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits))
+        if outage.get("down"):
+            block = await asyncio.to_thread(prompt_outage_block, (body.get("session_id") or "")[:12], scopes)
+            out.append(block)
     events.note(extra_scopes=extra or None, **events.text_fields("prompt", text))
     pr = body.get("presence") or {}
     sess = (body.get("session_id") or "")[:12]
