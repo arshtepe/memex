@@ -116,6 +116,15 @@ class Gate(unittest.TestCase):
         self.transcript(1, extra_user=["Stop hook feedback:\nBefore finishing..."])
         self.assertIsNone(self.run_hook()[0])
 
+    def test_the_final_reply_comes_from_the_payload(self):
+        self.seen(self.A)
+        self.transcript(3, last="Should I also update the tests?")       # the transcript lags: previous reply
+        p = subprocess.run(["/usr/bin/python3", os.path.join(ROOT, "hooks", "stop_feedback.py")], env=ENV, timeout=20,
+                           input=json.dumps({"session_id": self.sess, "transcript_path": self.tr, "stop_hook_active": False,
+                                             "last_assistant_message": "Deployed to dev; all tests pass."}),
+                           capture_output=True, text=True)
+        self.assertEqual(json.loads(p.stdout or "{}").get("decision"), "block")
+
     def test_only_after_finished_work(self):
         self.seen(self.A)
         for last in ("I changed the handler. Should I also update the tests?",

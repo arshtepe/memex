@@ -58,6 +58,9 @@ for line in open(path, errors="ignore"):
         if b.get("type") == "text" and b.get("text", "").strip():
             last_text = b["text"]
 
+# The reply that ends this turn comes in the payload. Read from the transcript it can be missing: the hook runs ~100ms
+# after the reply is written, before it lands in the file, and on 2026-09-10 two blocks judged the PREVIOUS report.
+last_text = payload.get("last_assistant_message") or last_text
 done_m, evid_m = DONE.search(last_text), EVIDENCE.search(last_text)
 block = bool(mutated and done_m and not evid_m)
 # The pattern that matched is what a future widening or narrowing of these regexes needs to see: on

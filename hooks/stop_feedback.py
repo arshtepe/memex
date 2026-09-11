@@ -103,6 +103,7 @@ def main() -> int:
     asked_path = os.path.join(STATE, "feedback-asked", key(sess) + ".json")
     st = read_json(asked_path, {"asked": [], "last_ask_at_prompt": 0})
     n_prompts, reported, last_text = scan(path)
+    last_text = payload.get("last_assistant_message") or last_text     # the transcript can lag the final reply
     pending = [i for i in delivered if i not in reported and i not in st["asked"]]
     run.set(delivered=len(delivered), reported=len(reported & set(delivered)), n_prompts=n_prompts,
             pending=pending or None)

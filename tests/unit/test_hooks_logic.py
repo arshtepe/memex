@@ -145,13 +145,16 @@ class Account(unittest.TestCase):
 class StopCheck(unittest.TestCase):
     """stop_check.py does its work at import, so it is run as the hook runs: a subprocess reading stdin."""
 
-    def run_hook(self, last_text, mutated=True):
+    def run_hook(self, last_text, mutated=True, payload_text=None):
         tr = os.path.join(tempfile.mkdtemp(), "t.jsonl")
         content = ([{"type": "tool_use", "name": "Edit", "input": {}}] if mutated else []) + [{"type": "text", "text": last_text}]
         with open(tr, "w") as fh:
             fh.write(json.dumps({"type": "assistant", "message": {"content": content}}))
+        payload = {"session_id": "TSTUNIT-SC01", "transcript_path": tr}
+        if payload_text is not None:
+            payload["last_assistant_message"] = payload_text
         p = subprocess.run([sys.executable, os.path.join(HOOKS, "stop_check.py")], capture_output=True, text=True,
-                           input=json.dumps({"session_id": "TSTUNIT-SC01", "transcript_path": tr}), timeout=10)
+                           input=json.dumps(payload), timeout=10)
         return json.loads(p.stdout).get("decision") if p.stdout.strip() else None
 
     def test_claim_without_evidence_is_blocked(self):
@@ -159,6 +162,11 @@ class StopCheck(unittest.TestCase):
 
     def test_claim_with_evidence_passes(self):
         self.assertIsNone(self.run_hook("Done. I ran the tests against the real API: 12 tests passed."))
+
+    def test_the_final_reply_comes_from_the_payload_not_the_lagging_transcript(self):
+        # 2026-09-10: the transcript still held the previous report, so the hook judged the wrong message
+        self.assertIsNone(self.run_hook("All done, the fix is complete.", payload_text="Here is how it works: it reads the index."))
+        self.assertEqual(self.run_hook("Explaining the design.", payload_text="All done, the fix is complete."), "block")
 
     def test_no_change_no_check(self):
         self.assertIsNone(self.run_hook("All done.", mutated=False))
