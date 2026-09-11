@@ -84,6 +84,12 @@ id and who else is active, where, and on what.
 A local memory store (`lessons` MCP server) injects preferences, lessons, facts and short-term notes at
 session start, and guardrails when a prompt is about to do something risky.
 
+- Memory work never comes before the task. When Artem corrects the work ("did you check X?", "always do
+  Y"), the correction first means the answer is incomplete: redo the work, answer, and only then record,
+  in one call at the end of the turn, without narrating it. A turn spent on memory entries instead of the
+  problem is a failure (2026-09-11: a whole investigation drifted into recording preferences while the
+  actual cause went unchecked). Never record a verdict ("X is correct", "not a bug") until the
+  investigation is finished, and batch `lesson_feedback` at the end, not mid-task.
 - Record with `lesson_record` when something breaks, when Artem corrects a rule, or when a non-obvious
   thing finally works. Choosing between `lesson` and `finding`: would this still change what I do in a
   repo I have never seen? If yes it is a `lesson` (loaded every session, so keep them few). If it only
