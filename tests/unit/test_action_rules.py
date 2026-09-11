@@ -15,11 +15,11 @@ HOOKS = os.path.join(ROOT, "hooks")
 sys.path.insert(0, HOOKS)
 import action_rules  # noqa: E402
 
-PUSH = {"id": "aaaa1111-push", "kind": "lesson", "on": [r"bash:\bgit push\b"], "on_mode": "before",
+PUSH = {"id": "aaaa1111-push", "kind": "lesson", "scope": "global", "on": [r"bash:\bgit push\b"], "on_mode": "before",
         "text": "- [aaaa1111-push] (lesson) WHEN: About to push. DO: run the checks first."}
-GCLOUD = {"id": "bbbb2222-gcl", "kind": "fact", "on": [r"bash:(^|[\s;&|(])gcloud\s"], "on_mode": "after",
+GCLOUD = {"id": "bbbb2222-gcl", "kind": "fact", "scope": "global", "on": [r"bash:(^|[\s;&|(])gcloud\s"], "on_mode": "after",
           "text": "- [bbbb2222-gcl] (fact) WHEN: Reading logs. FACT: use the log-scope project."}
-PLAT = {"id": "cccc3333-plat", "kind": "reference", "on": ["edit:repo:platform"], "on_mode": "before",
+PLAT = {"id": "cccc3333-plat", "kind": "reference", "scope": "repo:platform", "on": ["edit:repo:platform"], "on_mode": "before",
         "text": "- [cccc3333-plat] (reference) WHEN: First platform edit. REF: load ship-platform-feature."}
 
 
@@ -74,6 +74,25 @@ class Guard(unittest.TestCase):
         finally:
             import shutil
             shutil.rmtree(os.path.dirname(repo), ignore_errors=True)
+
+    def test_a_repo_scoped_rule_fires_only_in_its_repo(self):
+        scoped = {"id": "dddd4444-pp", "kind": "lesson", "scope": "repo:platform", "on": [r"bash:\bgit push\b"],
+                  "on_mode": "before", "text": "- [dddd4444-pp] platform pre-push checklist"}
+        with open(os.path.join(self.state, "action-rules.json"), "w") as fh:
+            json.dump([scoped], fh)
+        base = tempfile.mkdtemp(dir=os.path.expanduser("~"))
+        try:
+            for name in ("platform", "mobile-app"):
+                os.makedirs(os.path.join(base, name))
+                subprocess.run(["git", "init", "-q", os.path.join(base, name)], check=True)
+            code, err, _ = self.run_guard("Bash", command=f"cd {base}/mobile-app && git push")
+            self.assertEqual(code, 0, "not a platform push")
+            code, err, _ = self.run_guard("Bash", command=f"cd {base}/platform && git push")
+            self.assertEqual(code, 2)
+            self.assertIn("pre-push checklist", err)
+        finally:
+            import shutil
+            shutil.rmtree(base, ignore_errors=True)
 
     def test_unrelated_commands_and_tools_pass_silently(self):
         for tool, inp in (("Bash", {"command": "ls -la"}), ("Read", {"file_path": "/tmp/x"}), ("Bash", {"command": "echo gitpush"})):

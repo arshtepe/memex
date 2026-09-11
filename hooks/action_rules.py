@@ -107,15 +107,44 @@ def matches(rule: dict, tool: str, inp: dict) -> bool:
     return False
 
 
-def pending(session: str, tool: str, inp: dict, server: str) -> list[dict]:
-    """Rules matching this call that this session has not been given yet."""
+CD = re.compile(r"^\s*cd\s+(\"[^\"]+\"|'[^']+'|\S+)")
+
+
+def where(tool: str, inp: dict, cwd: str) -> str:
+    """The folder the call acts in: the edited file's, a leading `cd <dir>`, or the session's cwd."""
+    if tool in FILE_TOOLS:
+        return inp.get("file_path") or inp.get("notebook_path") or cwd
+    m = CD.match(inp.get("command") or "")
+    if m:
+        d = os.path.expandvars(os.path.expanduser(m.group(1).strip("\"'")))
+        return d if os.path.isabs(d) else os.path.join(cwd, d)
+    return cwd
+
+
+def in_scope(rule: dict, place: str) -> bool:
+    """A repo- or org-scoped rule fires only where it belongs: the platform pre-push checklist is not for WynWallet."""
+    scope = rule.get("scope") or "global"
+    if scope == "global":
+        return True
+    from scopes import org_for
+    if scope.startswith("org:"):
+        return org_for(place) == scope
+    return _repo(place) == scope
+
+
+def pending(session: str, tool: str, inp: dict, server: str, cwd: str = "") -> list[dict]:
+    """Rules matching this call, in scope where it acts, that this session has not been given yet."""
     if tool not in FILE_TOOLS and tool != "Bash":
         return []
     rules = load(server)
     if not rules:
         return []
     have = delivered(session)
-    return [r for r in rules if r["id"][:8] not in have and matches(r, tool, inp)]
+    hits = [r for r in rules if r["id"][:8] not in have and matches(r, tool, inp)]
+    if not hits:
+        return []
+    place = where(tool, inp, cwd or os.getcwd())
+    return [r for r in hits if in_scope(r, place)]
 
 
 def render(rules: list[dict], before: bool) -> str:

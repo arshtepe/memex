@@ -209,7 +209,7 @@ def main() -> int:
     # added as context if the call goes ahead. Any failure here must never block the tool.
     try:
         import action_rules
-        due = action_rules.pending(sess, tool, inp, SERVER)
+        due = action_rules.pending(sess, tool, inp, SERVER, payload.get("cwd") or os.getcwd())
     except Exception:
         due = []
     before = [r for r in due if r.get("on_mode") == "before"]
