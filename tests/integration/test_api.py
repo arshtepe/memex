@@ -447,9 +447,13 @@ class ActionDelivery(unittest.TestCase):
         state = tempfile.mkdtemp(prefix="lessons-guard-act-")
         env = dict(HOOK_ENV, LESSONS_HOOK_STATE_DIR=state)
         s = api.sid("G")
+        repo = os.path.join(tempfile.mkdtemp(dir=os.path.expanduser("~")), "test")    # the rule is scoped repo:test
+        os.makedirs(repo)
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        self.addCleanup(lambda: __import__("shutil").rmtree(os.path.dirname(repo), ignore_errors=True))
         def guard(cmd):
             p = subprocess.run(["/usr/bin/python3", os.path.join(ROOT, "hooks", "path_guard.py")], env=env, capture_output=True, text=True,
-                               timeout=30, input=json.dumps({"session_id": s, "cwd": "/tmp", "tool_name": "Bash", "tool_input": {"command": cmd}}))
+                               timeout=30, input=json.dumps({"session_id": s, "cwd": repo, "tool_name": "Bash", "tool_input": {"command": cmd}}))
             return p.returncode, p.stdout
         code, out1 = guard("./scripts/development_tag.sh push integration")
         self.assertEqual(code, 0)
