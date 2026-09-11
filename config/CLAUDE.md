@@ -43,6 +43,12 @@ when something behaves unexpectedly, or you move into code the prompt never name
 genuinely need only one kind; the selection already weighs every kind, and narrowing it early is how a
 relevant lesson gets missed.
 
+Two more ways memory reaches you: rules about one action (a push, a gcloud call, the first edit in a repo)
+arrive from the path guard at that action, once per session, sometimes by stopping the call once so you read
+them first; and session start lists the less frequent rules as one line each under "Also in memory". When one
+of those lines applies, fetch it with `lessons_get(ids)` before acting. When recording a rule about one action,
+give it `on` (e.g. `on=["bash:\\bgit push\\b"]`) so it arrives there instead of in every session start.
+
 When the local model that picks those memories is down, a prompt instead brings "Memory selector is down: pick
 from this index yourself": read its WHEN lines against the task and fetch the matching ones with
 `lessons_get(ids)` before acting. That list is the only memory the session gets until the model is back.
