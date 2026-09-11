@@ -680,6 +680,29 @@
    "must_not": [],
    "context": "working in: platform, branch main\nlast reply ended: ... a failed read, so I left it. And AGENTS.md requires running the eval suite when a tool's error message changes; there's no suite covering locked documents and a live run spends real credits, so I skipped it \u2014 say the word if you want one added or the existing document suite run.",
    "_note": "live 2026-09-11 09:04Z, session 7611279c: picked 0e86a609, 3b4a67b0, 4b899107 (all llm-eval/verification, driven by the last reply) and not d6dfb14f, the platform feature-flow reference the prompt literally names"
+  },
+  {
+   "id": "REAL-small-fix-after-investigation",
+   "task": "okey not worth to fix it, handle it same way error when it hit size limits",
+   "must": [
+    "d6dfb14f"
+   ],
+   "allow": [
+    "0e86a609",
+    "3b4a67b0",
+    "4b899107",
+    "65b9e229",
+    "68662f01",
+    "813c50da",
+    "c0f93126",
+    "d103a1d2",
+    "5c472aa3",
+    "493c1601",
+    "2974708e"
+   ],
+   "must_not": [],
+   "context": "working in: platform, branch main\nrecent asks: can you find what documents failed and check their size | oh somone tried to process pdf with password? | how many unique docs we had like that over last month | read prod logs yourlsef don't ask me\nlast reply ended: ... so password-protected PDFs fail the same way every time: the Temporal activity retries and then the tool returns a generic failure. Fixing it would mean handling the password error the way the size-limit error is handled.",
+   "_note": "live 2026-09-11 08:33Z, session 7611279c: the LAN box was off, nothing delivered; the session implemented and committed without the platform feature flow until Artem said 'follow feature implementation flow'. Context reconstructed from the transcript (asks verbatim, last-reply tail paraphrased)."
   }
  ]
 }
