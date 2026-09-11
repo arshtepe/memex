@@ -1,0 +1,226 @@
+{
+ "_comment": "Delivery migration 2026-09-11 (Artem: 'do it'). action: on patterns + mode; index: load=index (one line at session start); always: unchanged. Rollback: lesson_delivery(id, on=[], load='always') for each id.",
+ "action": {
+  "d6dfb14f": {
+   "on": [
+    "edit:repo:platform",
+    "bash:development_tag\\.sh"
+   ],
+   "mode": "before",
+   "why": "platform feature flow: load it before the first platform edit and before tagging dev (7611279c)"
+  },
+  "9e4f5c23": {
+   "on": [
+    "edit:repo:platform"
+   ],
+   "mode": "before",
+   "why": "which platform checkout to work in, at the first platform edit"
+  },
+  "68662f01": {
+   "on": [
+    "bash:\\bgit\\s+push\\b"
+   ],
+   "mode": "before",
+   "why": "platform pre-push checks run before the push"
+  },
+  "65b9e229": {
+   "on": [
+    "bash:\\bgit\\s+push\\b"
+   ],
+   "mode": "after",
+   "why": "re-run Greptile after pushing fixes (9ea8ec43)"
+  },
+  "fd957b7d": {
+   "on": [
+    "bash:\\bgh\\s+pr\\s+create\\b"
+   ],
+   "mode": "after",
+   "why": "keep going after the PR opens until Greptile 5/5 and CI settle"
+  },
+  "afd7b1d8": {
+   "on": [
+    "bash:\\bgh\\s+pr\\s+create\\b"
+   ],
+   "mode": "before",
+   "why": "one PR per service, checked before creating the PR"
+  },
+  "c0f93126": {
+   "on": [
+    "bash:\\bgh\\s+pr\\s+merge\\b"
+   ],
+   "mode": "before",
+   "why": "do not merge a platform PR: that release call is Artem's"
+  },
+  "813c50da": {
+   "on": [
+    "bash:\\bgit\\s+push\\b",
+    "bash:\\bgh\\s+pr\\s+create\\b"
+   ],
+   "mode": "after",
+   "why": "name the branch when reporting the push"
+  },
+  "6a38f0d5": {
+   "on": [
+    "bash:\\bgh\\s+pr\\s+edit\\b.*--body"
+   ],
+   "mode": "before",
+   "why": "never replace a PR body wholesale (Greptile writes into it)"
+  },
+  "95f47407": {
+   "on": [
+    "bash:\\bgit\\s+(checkout|switch)\\b"
+   ],
+   "mode": "before",
+   "why": "check the checkout is not someone else's before switching"
+  },
+  "f61f6db7": {
+   "on": [
+    "bash:\\bgit\\s+add\\s+(-A|--all|\\.)(\\s|$)"
+   ],
+   "mode": "before",
+   "why": "stage new files by path, never git add -A"
+  },
+  "0e86a609": {
+   "on": [
+    "bash:\\bevals?:run"
+   ],
+   "mode": "before",
+   "why": "run only the eval suite for the changed surface"
+  },
+  "7328393e": {
+   "on": [
+    "bash:\\bevals?:run"
+   ],
+   "mode": "after",
+   "why": "eval-v4 runs are not proof the feature works"
+  },
+  "3b4a67b0": {
+   "on": [
+    "edit:/services/llm/app/src/"
+   ],
+   "mode": "after",
+   "why": "llm behaviour change: boot locally and drive the real API before the PR"
+  },
+  "84688d5d": {
+   "on": [
+    "bash:development_tag\\.sh"
+   ],
+   "mode": "after",
+   "why": "verify the dev deploy through the API with artem.sh"
+  },
+  "5c472aa3": {
+   "on": [
+    "bash:\\bgcloud\\s+logging\\b"
+   ],
+   "mode": "before",
+   "why": "log-scope project ids before the first log query"
+  },
+  "8ebf6cc7": {
+   "on": [
+    "bash:cloud-sql-proxy|\\bpsql\\b|\\bgcloud\\s+sql\\b"
+   ],
+   "mode": "after",
+   "why": "integration dev Cloud SQL instance details"
+  },
+  "f8a3b9c1": {
+   "on": [
+    "bash:cloud-sql-proxy|\\bpsql\\b|\\bgcloud\\s+sql\\b"
+   ],
+   "mode": "before",
+   "why": "reads go through BigQuery federation; never start cloud-sql-proxy or psql"
+  },
+  "a09db6d9": {
+   "on": [
+    "bash:composio"
+   ],
+   "mode": "before",
+   "why": "the Composio key is approved for Linear only"
+  },
+  "428172eb": {
+   "on": [
+    "bash:\\b(altool|notarytool|fastlane)\\b|\\bxcrun\\s+altool\\b"
+   ],
+   "mode": "before",
+   "why": "App Store Connect key path, never read into context"
+  },
+  "5e884718": {
+   "on": [
+    "bash:\\bxcodebuild\\b.*\\barchive\\b"
+   ],
+   "mode": "before",
+   "why": "archiving with an extension: no global PROVISIONING_PROFILE_SPECIFIER"
+  },
+  "dfdc4953": {
+   "on": [
+    "bash:\\bdocker\\s+(compose|exec|run|build)\\b"
+   ],
+   "mode": "after",
+   "why": "this Mac's old Docker Desktop quirks"
+  }
+ },
+ "index": [
+  "3d009cdf",
+  "d8e36348",
+  "55949383",
+  "192a775d",
+  "2a076bea",
+  "91c75513",
+  "49be42eb",
+  "317cf025",
+  "94e74354",
+  "f4ac40e7",
+  "19172054",
+  "70bc3c16",
+  "a25e3229",
+  "edf1e564",
+  "843340e6",
+  "24ff8a10",
+  "7c093035",
+  "21adda4f",
+  "de158591",
+  "8f782de6",
+  "0759a23a",
+  "37d41175",
+  "4bee6856",
+  "708abdc6",
+  "9d7da804",
+  "100bca91",
+  "8ed3b46f",
+  "1b6b9fa6",
+  "c797c1b4",
+  "33c726aa",
+  "651d150d",
+  "6920b107",
+  "239323f2",
+  "2720f364",
+  "a0d07c74",
+  "cfbf6300",
+  "b3c6d803",
+  "f4613f1c",
+  "761cf1ef",
+  "a10cd568",
+  "add242f2"
+ ],
+ "always": [
+  "97fe2101",
+  "467a6deb",
+  "699b5ba6",
+  "6d398c4d",
+  "779d2027",
+  "81e8ba33",
+  "91f09a7f",
+  "bfaa28cf",
+  "d103a1d2",
+  "e9f49bac",
+  "296a1f94",
+  "9beffd12",
+  "2dc742e8",
+  "cfc0bcfe",
+  "932dad67",
+  "febacdc1",
+  "4b899107",
+  "62a251cb",
+  "1e5cddc7",
+  "82d3e60d"
+ ]
+}
