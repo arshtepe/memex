@@ -427,5 +427,53 @@ class Outage(unittest.TestCase):
         self.assertIn("Memory selector is still down", again)
 
 
+class ActionDelivery(unittest.TestCase):
+    """Rules delivered at their action: stored by the API, served to the guard, dropped from session start."""
+
+    def test_record_with_on_reaches_the_guard_list_and_leaves_the_start_block(self):
+        out = api.mcp("lesson_record", {"trigger": f"About to tag a dev deploy in the test repo {time.time()}",
+                                        "rule": "Rebase on fresh main first", "evidence": "test", "kind": "lesson",
+                                        "scope": "repo:test", "force": True, "on": [r"bash:\bdevelopment_tag\.sh\b"],
+                                        "on_mode": "after"})
+        mid = out.split("Recorded ", 1)[1][:8]
+        _, rules = api.get("/actions/rules")
+        mine = [r for r in rules if r["id"].startswith(mid)]
+        self.assertEqual(len(mine), 1)
+        self.assertIn("Rebase on fresh main first", mine[0]["text"])
+        _, ctx = api.get("/context?scope=repo:test&session=" + api.sid())
+        self.assertNotIn(mid, ctx)
+        self.assertIn("more rules arrive with the action they are about", ctx)
+        # and the real guard delivers it beside the command, once
+        state = tempfile.mkdtemp(prefix="lessons-guard-act-")
+        env = dict(HOOK_ENV, LESSONS_HOOK_STATE_DIR=state)
+        s = api.sid("G")
+        def guard(cmd):
+            p = subprocess.run(["/usr/bin/python3", os.path.join(ROOT, "hooks", "path_guard.py")], env=env, capture_output=True, text=True,
+                               timeout=30, input=json.dumps({"session_id": s, "cwd": "/tmp", "tool_name": "Bash", "tool_input": {"command": cmd}}))
+            return p.returncode, p.stdout
+        code, out1 = guard("./scripts/development_tag.sh push integration")
+        self.assertEqual(code, 0)
+        self.assertIn("Rebase on fresh main first", out1)
+        self.assertEqual(guard("./scripts/development_tag.sh push integration")[1].strip(), "")
+
+    def test_lesson_delivery_moves_a_rule_and_index_shows_one_line(self):
+        pid = record(f"Test preference to move {time.time()}", "Do the moved thing", kind="preference")
+        _, ctx = api.get("/context?scope=repo:test&session=" + api.sid())
+        self.assertIn(pid[:8], ctx)
+        self.assertIn("shown at", api.mcp("lesson_delivery", {"id": pid[:8], "on": [r"bash:\bgh pr create\b"], "mode": "after"}))
+        _, ctx = api.get("/context?scope=repo:test&session=" + api.sid())
+        self.assertNotIn(pid[:8], ctx)
+        iid = record(f"Test preference for the index {time.time()}", "Only as one line", kind="preference")
+        self.assertIn("one line", api.mcp("lesson_delivery", {"id": iid[:8], "load": "index"}))
+        _, ctx = api.get("/context?scope=repo:test&session=" + api.sid())
+        self.assertIn("## Also in memory, one line each", ctx)
+        self.assertIn(f"`{iid[:8]}`", ctx)
+        self.assertNotIn("Only as one line", ctx, "the rule text itself is not loaded")
+
+    def test_bad_patterns_are_refused(self):
+        pid = record(f"Test bad pattern {time.time()}", "x", kind="preference")
+        self.assertIn("use bash:", api.mcp("lesson_delivery", {"id": pid[:8], "on": ["git push"]}))
+
+
 if __name__ == "__main__":
     unittest.main()

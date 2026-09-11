@@ -133,6 +133,30 @@ class StoreRoundTrip(unittest.TestCase):
         l = server.do_record("finding", f"unit test padded {time.time()}", "rule", "ev", "repo:test", [], force=True)
         self.assertEqual(server.resolve_id(l["id"][:8] + "-0000-0000-0000-000000000000"), l["id"])
 
+    def test_delivery_fields_are_validated(self):
+        self.assertEqual(server.delivery_fields([r"bash:\bgit push\b"], "before", None),
+                         {"on": [r"bash:\bgit push\b"], "on_mode": "before"})
+        self.assertEqual(server.delivery_fields([], None, None), {"on": [], "on_mode": ""}, "on=[] clears")
+        for bad in ((["push"], "after", None), (["bash:([x"], "after", None), (["bash:x"], "sometimes", None), (None, None, "maybe")):
+            with self.assertRaises((ValueError, Exception)):
+                server.delivery_fields(*bad)
+
+    def test_action_and_index_rules_leave_the_start_block(self):
+        act = server.do_record("preference", f"unit test on-push {time.time()}", "rule", "ev", "repo:unitact", [], force=True)
+        server.patch(act["id"], **server.delivery_fields([r"bash:\bgit push\b"], "before", None))
+        idx = server.do_record("preference", f"unit test index {time.time()}", "rule", "ev", "repo:unitact", [], force=True)
+        server.patch(idx["id"], load="index")
+        full = server.do_record("preference", f"unit test full {time.time()}", "rule", "ev", "repo:unitact", [], force=True)
+        sel = server.startup_selection(server.parse_scopes("repo:unitact"))
+        shown = {l["id"] for l in sel["kinds"]["preference"][0]}
+        self.assertIn(full["id"], shown)
+        self.assertNotIn(act["id"], shown)
+        self.assertNotIn(idx["id"], shown)
+        self.assertIn(idx["id"], {l["id"] for l in sel["index"]})
+        self.assertGreaterEqual(sel["actions"], 1)
+        new = server.do_supersede(act["id"], "rule v2", None, "test", None)
+        self.assertEqual((new.get("on"), new.get("on_mode")), ([r"bash:\bgit push\b"], "before"), "supersede keeps delivery")
+
     def test_short_ids_resolve(self):
         l = server.do_record("finding", f"unit test short id {time.time()}", "rule", "ev", "repo:test", [], force=True)
         self.assertEqual(server.resolve_id(l["id"][:8]), l["id"])

@@ -203,8 +203,34 @@ def main() -> int:
         payload = json.load(sys.stdin)
     except Exception:
         return 0
-    run = Run("path_guard", payload)
     tool, inp = payload.get("tool_name") or "", payload.get("tool_input") or {}
+    sess = payload.get("session_id") or ""
+    # Memories that belong to this action (action_rules.py). A "before" rule stops the call once; "after" rules are
+    # added as context if the call goes ahead. Any failure here must never block the tool.
+    try:
+        import action_rules
+        due = action_rules.pending(sess, tool, inp, SERVER)
+    except Exception:
+        due = []
+    before = [r for r in due if r.get("on_mode") == "before"]
+    if before:
+        action_rules.mark(sess, before)
+        Run("path_guard", payload).done(decision="action_rules_before", ids=[r["id"][:8] for r in before], tool=tool)
+        print(action_rules.render(before, before=True), file=sys.stderr)
+        return 2
+    code = check(payload, tool, inp)
+    after = [r for r in due if r.get("on_mode") != "before"]
+    if code == 0 and after:
+        action_rules.mark(sess, after)
+        Run("path_guard", payload).done(decision="action_rules_after", ids=[r["id"][:8] for r in after], tool=tool)
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                 "additionalContext": action_rules.render(after, before=False)}}))
+    return code
+
+
+def check(payload: dict, tool: str, inp: dict) -> int:
+    """Coordination with other sessions: 0 to allow, 2 (message on stderr) to stop."""
+    run = Run("path_guard", payload)
     cwd = pathkey.canon(payload.get("cwd") or os.getcwd())
     raw: list[tuple[str, str, str]] = []
     if tool in ("Edit", "Write", "MultiEdit"):

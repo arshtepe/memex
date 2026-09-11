@@ -130,7 +130,7 @@ FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "pro
           "confidence", "times_recalled", "times_helped", "times_contradicted", "status", "superseded_by",
           "created_at", "last_verified_at", "expires_at", "updated_at",
           "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
-          "times_unused", "judge_misfit", "judge_checked")
+          "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -601,6 +601,34 @@ def do_judged_feedback(mid: str, verdict: str, delivery: str) -> dict:
     return patch(mid, **fields)
 
 
+DELIVERY_MODES = ("before", "after")
+LOADS = ("always", "index")
+
+
+def delivery_fields(on: list[str] | None, mode: str | None, load: str | None) -> dict:
+    """Validated `on` / `on_mode` / `load` for a memory (see hooks/action_rules.py). Raises ValueError."""
+    out = {}
+    if on is not None:
+        pats = [p.strip() for p in on if p and p.strip()]
+        for p in pats:
+            kind, _, pat = p.partition(":")
+            if kind not in ("bash", "edit") or not pat:
+                raise ValueError(f"pattern {p!r}: use bash:<regex>, edit:repo:<name> or edit:<regex>")
+            if not pat.startswith("repo:"):
+                re.compile(pat)
+        out["on"] = pats
+        out["on_mode"] = (mode or "after") if pats else ""
+    if mode is not None and on is None:
+        out["on_mode"] = mode
+    if out.get("on_mode") and out["on_mode"] not in DELIVERY_MODES:
+        raise ValueError(f"mode must be one of {DELIVERY_MODES}")
+    if load:
+        if load not in LOADS:
+            raise ValueError(f"load must be one of {LOADS}")
+        out["load"] = load
+    return out
+
+
 def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: str | None,
                  kind: str | None = None, scope: str | None = None, provenance: str | None = None,
                  wrong_prior: str | None = None) -> dict:
@@ -615,7 +643,8 @@ def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: 
                       wrong_prior=wrong_prior if wrong_prior is not None else (old["wrong_prior"] or ""))
     # A replacement keeps what the old version earned from feedback (never below the starting value): folding a
     # session's "worth adding" note into d79a1666 on 2026-09-10 otherwise reset its 0.80 to 0.50.
-    carry = {k: old.get(k) for k in ("times_helped", "times_contradicted", "last_verified_at", "pinned") if old.get(k)}
+    carry = {k: old.get(k) for k in ("times_helped", "times_contradicted", "last_verified_at", "pinned", "on", "on_mode", "load")
+             if old.get(k)}
     carry["confidence"] = max(START_CONF, float(old.get("confidence") or START_CONF))
     fresh = patch(fresh["id"], **carry)
     patch(mid, status="superseded", superseded_by=fresh["id"])
@@ -781,7 +810,8 @@ def lessons_recall(situation: str, scope: str = "global", limit: int = 8, kind: 
 @safe
 def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", scope: str = "global",
                   tags: list[str] | None = None, verify: str = "", provenance: str = "observed",
-                  wrong_prior: str = "", force: bool = False) -> str:
+                  wrong_prior: str = "", force: bool = False, on: list[str] | None = None, on_mode: str = "after",
+                  load: str = "") -> str:
     """Store a durable memory.
 
     Choosing kind, hardest call first. THE TEST FOR `lesson` vs `finding`: would this still change what I
@@ -808,9 +838,17 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     was never checked. wrong_prior is the claim that turned out to be wrong, when this lesson comes from a
     correction: recording it is what stops a future session re-deriving and defending it. verify = how to
     check a fact is still true. If something similar exists the call returns the matches instead of
-    writing; pass force=true, or use lesson_supersede to replace."""
+    writing; pass force=true, or use lesson_supersede to replace.
+
+    WHEN IT IS SHOWN. A rule about one action should arrive at that action, not in every session start:
+    on=["bash:\\bgit push\\b"] (a Bash command regex) or on=["edit:repo:platform"] (first edit in that repo),
+    with on_mode "before" (the call is stopped once and the rule shown; for things that must happen first) or
+    "after" (shown beside the result). load="index" keeps a rule out of the start block except as one line."""
+    extra = delivery_fields(on, on_mode if on else None, load or None) if (on or load) else {}
     res = do_record(kind, trigger, rule, evidence, scope, tags or [], verify, force,
                     provenance=provenance, wrong_prior=wrong_prior)
+    if not isinstance(res, list) and extra:
+        res = patch(res["id"], **extra)
     if isinstance(res, list):
         return ("Not written: similar active memory(ies) exist. Use lesson_supersede on one of them, "
                 "lesson_feedback if it is simply still valid, or force=true if this is genuinely different.\n\n"
@@ -870,6 +908,24 @@ def lessons_get(ids: list[str] | str) -> str:
     events.note(n=len(wanted), ids=[w[:8] for w in wanted])
     return "\n\n".join(out) + ("\n\nThen report with lesson_feedback: helped, confirmed, contradicted or not_used, "
                                 "passing your session id as `session`." if out else "")
+
+
+@mcp.tool()
+@safe
+def lesson_delivery(id: str, on: list[str] | None = None, mode: str = "after", load: str = "") -> str:
+    """Change WHEN a memory is shown, without changing what it says.
+    on: action patterns (bash:<regex> for a command, edit:repo:<name> for the first edit in a repo, edit:<regex> for
+    a path); the memory then leaves the session-start block and arrives at that action. on=[] clears them.
+    mode: "before" stops the call once and shows the rule (for what must happen first), "after" shows it beside
+    the call's result. load: "index" shows it at session start as one line instead of in full, "always" in full."""
+    mid = current_version(resolve_id(id))
+    fields = delivery_fields(on, mode if on is not None else None, load or None)
+    if not fields:
+        raise ValueError("nothing to change: pass on and/or load")
+    l = patch(mid, **fields)
+    events.note(id=mid[:8], on=l.get("on"), on_mode=l.get("on_mode"), load=l.get("load"))
+    where = (f"at {', '.join(l['on'])} ({l.get('on_mode') or 'after'})" if l.get("on") else "at session start")
+    return f"{mid[:8]}: shown {where}" + (", as one line" if l.get("load") == "index" and not l.get("on") else "") + "."
 
 
 # Stop-hook check-in asks: 8-char id -> (session, account, time). A session started before `session` existed on
@@ -1006,18 +1062,23 @@ def startup_selection(scopes: list[str]) -> dict:
     # be the first thing any session reads ("always verify your claims ... in first place", 2026-09-10).
     pinned = [l for l in all_lessons(None, "active", None) if l.get("pinned") and l["scope"] in scopes + ["global"]]
     pinned_ids = {l["id"] for l in pinned}
-    kinds = {}
+    kinds, index, actions = {}, [], 0
     for kind in INJECT_ORDER:
         _, inject, cap = KINDS[kind]
         if not inject:
             continue
         rows = [l for l in all_lessons(scopes, "active", kind) if l["confidence"] >= INJECT_MIN_CONF and l["id"] not in pinned_ids]
+        # a rule with `on` arrives at its action instead (hooks/action_rules.py); load=index shows as one line
+        actions += sum(1 for l in rows if l.get("on"))
+        index += [l for l in rows if not l.get("on") and l.get("load") == "index"]
+        rows = [l for l in rows if not l.get("on") and l.get("load") != "index"]
         if kind == "note":
             rows.sort(key=lambda l: l["created_at"] or "", reverse=True)
         else:
             rows.sort(key=lambda l: (specific.index(l["scope"]) if l["scope"] in specific else 99, -l["confidence"]))
         kinds[kind] = (rows[:cap], len(rows))
-    return {"pinned": pinned, "kinds": kinds}
+    index.sort(key=lambda l: (specific.index(l["scope"]) if l["scope"] in specific else 99, -l["confidence"]))
+    return {"pinned": pinned, "kinds": kinds, "index": index, "actions": actions}
 
 
 def _context(request: Request) -> Response:
@@ -1060,6 +1121,15 @@ def _context(request: Request) -> Response:
         if rows:
             sections.append(title + "\n\n" + "\n\n".join(fmt(l, brief=True) for l in rows))
         events.note(**{f"inj_{kind}": len(rows), f"avail_{kind}": avail})
+    if sel["index"]:
+        sections.append("## Also in memory, one line each\n\nWhen one of these applies to what you are doing, fetch it "
+                        "in full with `lessons_get(ids)` before acting.\n\n"
+                        + "\n".join(f"* `{l['id'][:8]}` {l['kind']}: {' '.join((l.get('trigger') or '').split())[:120]}"
+                                     for l in sel["index"]))
+    if sel["actions"]:
+        sections.append(f"_{sel['actions']} more rules arrive with the action they are about (a push, a gcloud call, the "
+                        f"first edit in a repo): the path guard shows each one once, at that moment._")
+    events.note(index_lines=len(sel["index"]) or None, action_rules=sel["actions"] or None)
     events.note(scopes=scopes, findings_not_loaded=n_find)
     if not sections:
         return PlainTextResponse(head + "\nNo stored memories for these scopes yet.\n")
@@ -1077,7 +1147,8 @@ def outage_index(scopes: list[str]) -> tuple[str, int]:
     """The memories of this session's scopes it was NOT already given at session start, one WHEN line each (findings,
     references, procedures, lessons past the cap). Returns (text, how many did not fit)."""
     sel = startup_selection(scopes)
-    loaded = {l["id"] for l in sel["pinned"]} | {l["id"] for rows, _ in sel["kinds"].values() for l in rows}
+    loaded = ({l["id"] for l in sel["pinned"]} | {l["id"] for rows, _ in sel["kinds"].values() for l in rows}
+              | {l["id"] for l in sel["index"]})
     rows = [l for l in all_lessons(scopes, "active", None) if l["kind"] != "note" and l["id"] not in loaded
             and (l["confidence"] >= INJECT_MIN_CONF or l.get("pinned"))]
     order = {s: i for i, s in enumerate([s for s in scopes if s != "global"] + ["global"])}
@@ -1584,6 +1655,18 @@ async def resource_release_http(request: Request) -> Response:
 @mcp.custom_route("/resource/status", methods=["GET"])
 async def resource_status_http(request: Request) -> Response:
     return JSONResponse(resources.status(request.query_params.get("resource") or None))
+
+
+@mcp.custom_route("/actions/rules", methods=["GET"])
+async def action_rules_route(request: Request) -> Response:
+    """hooks/action_rules.py (cached a minute): every active memory delivered at an action, pre-rendered."""
+    with events.span("http.action_rules"):
+        rows = await asyncio.to_thread(all_lessons, None, "active", None)
+        out = [{"id": l["id"], "kind": l["kind"], "scope": l["scope"], "on": l.get("on") or [], "on_mode": l.get("on_mode") or "after",
+                "trigger": (l.get("trigger") or "")[:150], "text": fmt(l, brief=True)}
+               for l in rows if l.get("on") and (l["confidence"] >= INJECT_MIN_CONF or l.get("pinned"))]
+        events.note(n=len(out))
+        return JSONResponse(out)
 
 
 @mcp.custom_route("/lessons/brief", methods=["GET"])
