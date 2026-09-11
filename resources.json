@@ -1,0 +1,14 @@
+{
+  "_comment": "Shared machine resources sessions acquire before saturating them (see resources.py). capacity = units available at once; 1 = exclusive. Undeclared names work as exclusive. Add entries here; no restart needed.",
+  "default_capacity": 1,
+  "resources": {
+    "gpu": {
+      "capacity": 1,
+      "about": "This Mac's GPU. Video generation or rendering, local model inference, anything that saturates it. Two jobs at once both crawl."
+    },
+    "lan-llm": {
+      "capacity": 1,
+      "about": "LM Studio box 192.168.31.151. The live memory selector shares it, and load changes what it picks, so batch jobs (judge, eval, benchmarks) hold this. Live selector calls do not."
+    }
+  }
+}

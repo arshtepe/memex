@@ -33,6 +33,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("lessons")
 
 USER = os.environ.get("LESSONS_USER", "me")
+COLLECTION = os.environ.get("LESSONS_COLLECTION", "lessons")   # the test server uses its own
 PORT = int(os.environ.get("PORT", "8765"))
 EMBED_DIMS = int(os.environ.get("EMBED_DIMS", "768"))
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://ollama:11434")
@@ -44,7 +45,7 @@ CONFIG = {
         "config": {
             "host": os.environ.get("QDRANT_HOST", "qdrant"),
             "port": int(os.environ.get("QDRANT_PORT", "6333")),
-            "collection_name": "lessons",
+            "collection_name": COLLECTION,
             "embedding_model_dims": EMBED_DIMS,
         },
     },
@@ -177,6 +178,7 @@ import events  # noqa: E402
 import locks  # noqa: E402
 import pathkey  # noqa: E402
 import presence  # noqa: E402
+import resources  # noqa: E402
 import selector  # noqa: E402  (fails soft; every path falls back to cosine)
 
 events.set_redactor(redact)
@@ -319,6 +321,7 @@ def get_lesson(mid: str) -> dict:
 
 def patch(mid: str, **fields) -> dict:
     memory.update(mid, metadata={**fields, "updated_at": now()})
+    selector.mark_stale()                  # status, confidence, text: anything here can change what may be selected
     return get_lesson(mid)
 
 
@@ -380,6 +383,7 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
         raise RuntimeError(f"mem0 stored nothing: {res}")
     events.note(written=True, id=results[0]["id"][:8], kind=kind, scope=scope, provenance=provenance,
                 has_verify=bool(verify), has_wrong_prior=bool(wrong_prior), forced=force)
+    selector.mark_stale()
     return get_lesson(results[0]["id"])
 
 
@@ -1171,6 +1175,54 @@ def path_unlock(session: str, path: str | None = None) -> str:
     return f"Released {len(r['claims'])} claim(s): " + (", ".join(r["claims"]) or "none held")
 
 
+def resource_text(r: dict) -> str:
+    head = (f"{r['resource']}: {r['used']}/{r['capacity']} in use" + (f" ({r['about']})" if r.get("about") else ""))
+    rows = [f"  held by {who(h['session'])} x{h['units']} for {h['held_min']} min"
+            + (f": {h['purpose']}" if h.get("purpose") else "") + f" (expires in {h['expires_in_min']} min unless renewed)"
+            for h in r["holders"]]
+    rows += [f"  waiting #{i + 1}: {who(q['session'])} x{q['units']}, {q['waiting_min']} min" + (f": {q['purpose']}" if q.get("purpose") else "")
+             for i, q in enumerate(r["queue"])]
+    return "\n".join([head] + rows)
+
+
+@mcp.tool()
+@safe
+def resource_acquire(session: str, resource: str, purpose: str, units: int = 1, ttl_minutes: int = 60) -> str:
+    """Take a shared machine resource before a job that saturates it: `gpu` (video generation, local model
+    inference), `lan-llm` (batch jobs on the LAN LM Studio box), or any name (undeclared names are exclusive).
+    Capacity comes from resources.json; `units` is how much of it this job takes. Never blocks: it returns
+    GRANTED, or WAIT with who holds it, what for, and your place in the queue. On WAIT do not run the job anyway:
+    tell Artem who holds it, then ask again later (asking again keeps your place; a place lapses after 15 min
+    without asking). A hold expires after ttl_minutes unless renewed by calling this again, so renew during long
+    jobs. resource_release when the job ends; session end releases everything."""
+    r = resources.acquire(session, resource, units, purpose, ttl_minutes * 60)
+    events.note(resource=r["resource"], granted=r["granted"], units=units, position=r.get("position"))
+    if r.get("error"):
+        return f"ERROR: {r['error']}"
+    if r["granted"]:
+        return (f"GRANTED{' (renewed)' if r.get('renewed') else ''}: {r['resource']} x{units} for {ttl_minutes} min. "
+                f"Renew by calling again during long jobs; resource_release when done.\n\n{resource_text(r)}")
+    return (f"WAIT: {r['resource']} has {r['free']} of {r['capacity']} free and you need {units}. You are #{r['position']} "
+            f"in the queue. Do not start the job; tell Artem who holds it, and ask again later to keep your place.\n\n"
+            f"{resource_text(r)}")
+
+
+@mcp.tool()
+@safe
+def resource_release(session: str, resource: str = "") -> str:
+    """Give back a resource (or, with no name, every resource and queue place this session has)."""
+    r = resources.release(session, resource or None)
+    events.note(released=r["released"] or None, left_queue=r["left_queue"] or None)
+    return f"released {', '.join(r['released']) or 'nothing'}" + (f"; left the queue for {', '.join(r['left_queue'])}" if r["left_queue"] else "")
+
+
+@mcp.tool()
+@safe
+def resources_status(resource: str = "") -> str:
+    """Who holds each shared resource (gpu, lan-llm, ...), for what, and who is waiting."""
+    return "\n\n".join(resource_text(r) for r in resources.status(resource or None)) or "No resources declared or in use."
+
+
 @mcp.tool()
 @safe
 def path_locks() -> str:
@@ -1349,12 +1401,17 @@ async def presence_board(request: Request) -> Response:
     held = locks.listing()
     lines = []
     if excl:
-        lines.append(f"**Your session id: `{excl}`**. Pass it as `session` to path_lock, path_unlock and status_set.")
+        lines.append(f"**Your session id: `{excl}`**. Pass it as `session` to path_lock, path_unlock, status_set and "
+                     f"resource_acquire.")
     if rows:
         lines.append("Other Claude sessions active in the last 30 minutes (do not switch branches or edit where they work):")
         for r in rows:
             mine = [h["path"] for h in held if h["session"] == r["session"]]
             lines.append(f"  - {r['line']}" + (f" | holds {', '.join(mine[:3])}" if mine else ""))
+    busy = [r for r in resources.status() if r["holders"] or r["queue"]]
+    if busy:
+        lines.append("Shared resources in use (resource_acquire before a job that needs one; do not run it while held):")
+        lines += ["  - " + resource_text(r).replace("\n", "\n    ") for r in busy]
     return PlainTextResponse("\n".join(lines) + ("\n" if lines else ""))
 
 
@@ -1364,6 +1421,8 @@ async def session_end(request: Request) -> Response:
     sess = (body.get("session_id") or "")[:12]
     with events.span("http.session_end", session=sess or None):
         gone = locks.release(sess)["claims"] if sess else []
+        freed = resources.release(sess)["released"] if sess else []
+        events.note(resources_released=freed or None)
         presence.end(sess)
         events.note(released=len(gone))
         return JSONResponse({"released": len(gone)})
@@ -1380,6 +1439,32 @@ async def feedback_expect(request: Request) -> Response:
         return JSONResponse({"ok": True})
 
 
+@mcp.custom_route("/resource/acquire", methods=["POST"])
+async def resource_acquire_http(request: Request) -> Response:
+    """tools/resource.py and scripts: same rules as the resource_acquire tool."""
+    b = await json_body(request)
+    with events.span("http.resource_acquire", session=(b.get("session_id") or "")[:12] or None, resource=b.get("resource")):
+        try:
+            r = resources.acquire(b.get("session_id") or "", b.get("resource") or "", int(b.get("units") or 1),
+                                  b.get("purpose") or "", float(b.get("ttl_s") or 0) or None, bool(b.get("queue", True)))
+        except ValueError as e:
+            return JSONResponse({"granted": False, "error": str(e)}, status_code=400)
+        events.note(granted=r["granted"], position=r.get("position"))
+        return JSONResponse(r)
+
+
+@mcp.custom_route("/resource/release", methods=["POST"])
+async def resource_release_http(request: Request) -> Response:
+    b = await json_body(request)
+    with events.span("http.resource_release", session=(b.get("session_id") or "")[:12] or None, resource=b.get("resource")):
+        return JSONResponse(resources.release(b.get("session_id") or "", b.get("resource") or None))
+
+
+@mcp.custom_route("/resource/status", methods=["GET"])
+async def resource_status_http(request: Request) -> Response:
+    return JSONResponse(resources.status(request.query_params.get("resource") or None))
+
+
 @mcp.custom_route("/lessons/brief", methods=["GET"])
 async def lessons_brief(request: Request) -> Response:
     """hooks/stop_feedback.py: id, kind and trigger for a few ids, so the question can name what it asks about."""
@@ -1394,7 +1479,7 @@ async def lessons_brief(request: Request) -> Response:
 @mcp.custom_route("/health", methods=["GET"])
 async def health(request: Request) -> Response:
     try:
-        info = memory.vector_store.client.get_collection("lessons")
+        info = memory.vector_store.client.get_collection(COLLECTION)
         return JSONResponse({"ok": True, "points": info.points_count, "user": USER,
                              "selector": selector.index_status()})
     except Exception as e:  # noqa: BLE001

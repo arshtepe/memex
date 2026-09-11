@@ -42,6 +42,7 @@ BREAKER_FAILS = int(os.environ.get("LESSONS_SELECTOR_BREAKER_FAILS", "2"))
 BREAKER_OPEN_S = float(os.environ.get("LESSONS_SELECTOR_BREAKER_OPEN_S", "300"))
 WARM_EVERY = float(os.environ.get("LESSONS_SELECTOR_WARM_EVERY", "240"))
 MIN_CONF = float(os.environ.get("LESSONS_SELECTOR_MIN_CONF", "0.30"))
+REBUILD_DELAY = float(os.environ.get("LESSONS_SELECTOR_REBUILD_DELAY", "3"))   # batch a burst of writes
 INDEX_TTL = float(os.environ.get("LESSONS_SELECTOR_INDEX_TTL", "900"))   # 15 min
 TRIGGER_CHARS = int(os.environ.get("LESSONS_SELECTOR_TRIGGER_CHARS", "150"))
 RULE_CHARS = int(os.environ.get("LESSONS_SELECTOR_RULE_CHARS", "300"))
@@ -80,7 +81,8 @@ _breaker = {"fails": 0, "open_until": 0.0}
 
 def _key() -> str:
     try:
-        return open(KEY_FILE).read().strip()
+        with open(KEY_FILE) as fh:          # called on every selection: an unclosed handle per prompt adds up
+            return fh.read().strip()
     except OSError:
         return ""
 
@@ -146,6 +148,55 @@ def _system(loader) -> str | None:
 def invalidate() -> None:
     with _lock:
         _cache.update({"text": None, "built": 0.0, "n": 0})
+
+
+# A write marks the index stale; the keeper rebuilds it, warms the new text on the box, and only then swaps it in.
+# Before 2026-09-11 the index was rebuilt only on the INDEX_TTL timer, so a memory recorded or corrected mid-session
+# could not be selected for up to 15 minutes, and a contradicted one kept being offered for as long. Swapping only
+# after the warm-up keeps the cost off live prompts. An integration test found it (tests/integration/test_api.py).
+_stale = threading.Event()
+
+
+def mark_stale() -> None:
+    _stale.set()
+
+
+def _rebuild_now(loader) -> None:
+    rows = loader()
+    index = build_index(rows)
+    if not index:
+        return
+    text = PROMPT.replace("{index}", index).replace("{max_picks}", str(MAX_PICKS))
+    with _lock:
+        if text == _cache["text"]:
+            _cache["built"] = time.time()
+            return
+    import hashlib
+    t0 = time.perf_counter()
+    warmed = _post(text, "warmup: reply NONE", 60) is not None
+    with _lock:
+        _cache.update({"text": text, "built": time.time(), "n": index.count("\n[") + 1,
+                       "sha1": hashlib.sha1(text.encode()).hexdigest()[:12]})
+    if events:
+        events.emit("selector.index_build", ok=True, records=_cache["n"], chars=len(text), tok_est=len(text) // 4,
+                    reason="write", warmed=warmed, ms=round((time.perf_counter() - t0) * 1000), changed=True)
+
+
+def _post(system: str, umsg: str, timeout: float) -> str | None:
+    """One chat call with an explicit system text; None on any failure. Used to warm a new index before it is live."""
+    body = {"model": MODEL, "max_tokens": 8, "temperature": 0.0,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": umsg}],
+            "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}
+    headers = {"Content-Type": "application/json"}
+    key = _key()
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    try:
+        req = urllib.request.Request(URL.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(), headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode())["choices"][0]["message"].get("content") or ""
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # How CONTEXT is sent. "always" (the original): TASK then CONTEXT. On 2026-09-11 "follow feature implementation flow"
@@ -292,6 +343,16 @@ def start_keeper(loader) -> None:
             except Exception as e:  # noqa: BLE001
                 if events:
                     events.emit("selector.warm", ok=False, error=f"{type(e).__name__}: {e}"[:300])
-            time.sleep(WARM_EVERY)
+            # sleep until the next timed warm-up, or until a write makes the index stale
+            deadline = time.time() + WARM_EVERY
+            while time.time() < deadline:
+                if _stale.wait(timeout=max(0.0, deadline - time.time())):
+                    time.sleep(REBUILD_DELAY)
+                    _stale.clear()
+                    try:
+                        _rebuild_now(loader)
+                    except Exception as e:  # noqa: BLE001
+                        if events:
+                            events.emit("selector.index_build", ok=False, reason="write", error=f"{type(e).__name__}: {e}"[:300])
 
     threading.Thread(target=loop, name="selector-keeper", daemon=True).start()

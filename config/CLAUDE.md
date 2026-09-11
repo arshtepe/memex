@@ -67,6 +67,11 @@ id and who else is active, where, and on what.
 - Before a branch switch, rebase or pull, `checkout_status(path)` says whether anyone would be disrupted.
   `path_lock` is a shared claim ("I'm on services/llm for PLA-11912"); `exclusive=true` only when truly needed.
   Keep your line current with `status_set(session, "...")`.
+- Machine resources that are not folders (the GPU for video generation or local inference, the LAN LLM box for
+  batch jobs, a device) are shared too: `resource_acquire(session, "gpu", purpose)` before a job that saturates
+  one, `resource_release` after. For a shell job, `python3 ~/.claude/lessons-mem0/tools/resource.py run gpu
+  --session <id> --purpose "..." -- <command>` waits its turn, holds, renews and releases. Names and capacities
+  are in ~/.claude/lessons-mem0/resources.json; an unlisted name works as exclusive.
 - If a tool call comes back WAIT, BLOCKED or STOP, do not work around it and do not force it. Tell Artem who
   is there and what they are doing, and follow the options in the message.
 
