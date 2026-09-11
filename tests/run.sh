@@ -11,6 +11,9 @@
 # current code every time it is needed, so a stale image cannot pass a test the code would fail.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# A review worktree (~/.claude/lessons-mem0-review-*) must reuse the live stack's Qdrant and Ollama, never start a
+# second stack or recreate them: same compose project, and only the test container is (re)built (--no-deps).
+export COMPOSE_PROJECT_NAME=lessons-mem0
 STAGES=("${@:-static unit server integration}")
 [ "${STAGES[*]}" = "fast" ] && STAGES=(static unit)
 STAGES=(${STAGES[*]})
@@ -21,7 +24,7 @@ stage() { echo; echo "=== $1"; }
 fail() { FAILED+=("$1"); echo "--- FAILED: $1"; }
 
 test_server_up() {
-  docker compose --profile test up -d --build lessons-test >/dev/null 2>&1 || { echo "cannot start the test server"; return 1; }
+  docker compose --profile test up -d --build --no-deps lessons-test >/dev/null 2>&1 || { echo "cannot start the test server"; return 1; }
   for _ in $(seq 1 90); do curl -sf -m 2 localhost:18765/health >/dev/null && return 0; sleep 1; done
   echo "test server not healthy"; docker logs --tail 20 $TEST_CONTAINER 2>&1 | grep -v httpx; return 1
 }
