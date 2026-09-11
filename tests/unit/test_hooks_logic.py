@@ -168,6 +168,38 @@ class StopCheck(unittest.TestCase):
         self.assertIsNone(self.run_hook("All done, the fix is complete.", payload_text="Here is how it works: it reads the index."))
         self.assertEqual(self.run_hook("Explaining the design.", payload_text="All done, the fix is complete."), "block")
 
+    def run_turns(self, rows, payload_text):
+        tr = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(tr, "w") as fh:
+            fh.write("\n".join(json.dumps(r) for r in rows))
+        p = subprocess.run([sys.executable, os.path.join(HOOKS, "stop_check.py")], capture_output=True, text=True, timeout=10,
+                           input=json.dumps({"session_id": "TSTUNIT-SC02", "transcript_path": tr, "cwd": "/tmp",
+                                             "last_assistant_message": payload_text}))
+        return json.loads(p.stdout).get("decision") if p.stdout.strip() else None
+
+    @staticmethod
+    def tool(name, **inp):
+        return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}
+
+    HUMAN = {"type": "user", "message": {"content": "next task please"}}
+
+    def test_read_only_commands_are_not_changes(self):
+        # 2026-09-11: an investigation of prod logs was blocked three times for "claiming done"
+        rows = [self.HUMAN, self.tool("Bash", command="gcloud logging read 'x' --limit 50"), self.tool("Bash", command="grep -rn foo src")]
+        self.assertIsNone(self.run_turns(rows, "It's done: the assistant was right."))
+
+    def test_a_ticket_status_is_not_a_claim(self):
+        rows = [self.HUMAN, self.tool("Edit", file_path="/tmp/x/a.ts")]
+        self.assertIsNone(self.run_turns(rows, "| PLA-11900 | display labels | (Done) |\nNothing else changed."))
+
+    def test_an_edit_in_an_earlier_turn_does_not_count(self):
+        rows = [self.tool("Edit", file_path="/tmp/x/a.ts"), self.HUMAN, self.tool("Bash", command="git status")]
+        self.assertIsNone(self.run_turns(rows, "All done."))
+
+    def test_a_bash_write_this_turn_with_a_bare_claim_is_blocked(self):
+        rows = [self.HUMAN, self.tool("Bash", command="echo fix > /Users/x/proj/a.txt")]
+        self.assertEqual(self.run_turns(rows, "I fixed it."), "block")
+
     def test_no_change_no_check(self):
         self.assertIsNone(self.run_hook("All done.", mutated=False))
 
