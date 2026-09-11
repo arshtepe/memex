@@ -1,0 +1,606 @@
+{
+ "model": "qwen/qwen3.8-27b",
+ "base_url": "http://192.168.31.151:1234/v1",
+ "records": 99,
+ "passed": 37,
+ "of": 48,
+ "recall": [
+  28,
+  40
+ ],
+ "false_positives": 1,
+ "extras": 4,
+ "results": [
+  {
+   "id": "onedrive",
+   "ok": true,
+   "sec": 0.5,
+   "picked": [
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[07ee8a62]"
+  },
+  {
+   "id": "dropbox-reconnect",
+   "ok": true,
+   "sec": 0.63,
+   "picked": [
+    "5462634e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[5462634e]"
+  },
+  {
+   "id": "drive-write-403",
+   "ok": true,
+   "sec": 0.52,
+   "picked": [
+    "50711c35"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[50711c35]"
+  },
+  {
+   "id": "google-stuck",
+   "ok": true,
+   "sec": 0.42,
+   "picked": [
+    "f74e2271"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[f74e2271]"
+  },
+  {
+   "id": "local-401",
+   "ok": true,
+   "sec": 0.52,
+   "picked": [
+    "4532fa63"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[4532fa63]"
+  },
+  {
+   "id": "prepare-db",
+   "ok": true,
+   "sec": 0.51,
+   "picked": [
+    "3da615f0"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[3da615f0]"
+  },
+  {
+   "id": "typecheck",
+   "ok": true,
+   "sec": 0.43,
+   "picked": [
+    "c8bf11e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c8bf11e6]"
+  },
+  {
+   "id": "llm-project-id",
+   "ok": false,
+   "sec": 0.35,
+   "picked": [],
+   "missed": [
+    "c03f0908"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "growthbook",
+   "ok": true,
+   "sec": 0.48,
+   "picked": [
+    "05048751"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[05048751]"
+  },
+  {
+   "id": "env-boot-crash",
+   "ok": false,
+   "sec": 0.49,
+   "picked": [
+    "05048751"
+   ],
+   "missed": [
+    "b8f380c8"
+   ],
+   "violations": [],
+   "extras": [
+    "05048751"
+   ],
+   "raw": "[05048751]"
+  },
+  {
+   "id": "migration-notnull",
+   "ok": false,
+   "sec": 0.35,
+   "picked": [],
+   "missed": [
+    "b3c6d803"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "migration-immutable",
+   "ok": true,
+   "sec": 0.42,
+   "picked": [
+    "f4613f1c"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[f4613f1c]"
+  },
+  {
+   "id": "migration-collision",
+   "ok": true,
+   "sec": 0.46,
+   "picked": [
+    "19172054"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[19172054]"
+  },
+  {
+   "id": "evals",
+   "ok": true,
+   "sec": 0.45,
+   "picked": [
+    "0e86a609"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[0e86a609]"
+  },
+  {
+   "id": "eval-not-proof",
+   "ok": true,
+   "sec": 0.47,
+   "picked": [
+    "7328393e"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[7328393e]"
+  },
+  {
+   "id": "push-branch",
+   "ok": true,
+   "sec": 0.44,
+   "picked": [
+    "68662f01"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "68662f01"
+  },
+  {
+   "id": "cache-ratio",
+   "ok": true,
+   "sec": 0.51,
+   "picked": [
+    "4bee6856"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[4bee6856]"
+  },
+  {
+   "id": "bulk-delete",
+   "ok": false,
+   "sec": 0.33,
+   "picked": [],
+   "missed": [
+    "49be42eb"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "db-race",
+   "ok": true,
+   "sec": 0.41,
+   "picked": [
+    "add242f2"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[add242f2]"
+  },
+  {
+   "id": "wynwallet-camera",
+   "ok": true,
+   "sec": 0.42,
+   "picked": [
+    "1b6b9fa6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[1b6b9fa6]"
+  },
+  {
+   "id": "persona-black",
+   "ok": true,
+   "sec": 0.46,
+   "picked": [
+    "c797c1b4"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c797c1b4]"
+  },
+  {
+   "id": "ios-build-number",
+   "ok": true,
+   "sec": 0.51,
+   "picked": [
+    "843340e6"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[843340e6]"
+  },
+  {
+   "id": "ios-extension-archive",
+   "ok": true,
+   "sec": 0.51,
+   "picked": [
+    "5e884718"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[5e884718]"
+  },
+  {
+   "id": "alias-table",
+   "ok": true,
+   "sec": 0.76,
+   "picked": [
+    "317cf025",
+    "a10cd568",
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [
+    "07ee8a62"
+   ],
+   "raw": "[317cf025]\n[a10cd568]\n[07ee8a62]"
+  },
+  {
+   "id": "no-alert",
+   "ok": true,
+   "sec": 0.41,
+   "picked": [
+    "f4ac40e7"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[f4ac40e7]"
+  },
+  {
+   "id": "long-job",
+   "ok": true,
+   "sec": 0.46,
+   "picked": [
+    "91c75513"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[91c75513]"
+  },
+  {
+   "id": "docker-crypto",
+   "ok": true,
+   "sec": 0.46,
+   "picked": [
+    "24ff8a10"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[24ff8a10]"
+  },
+  {
+   "id": "gmail-cursor",
+   "ok": true,
+   "sec": 0.52,
+   "picked": [
+    "239323f2"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[239323f2]"
+  },
+  {
+   "id": "TRAP-ci-monitor",
+   "ok": true,
+   "sec": 0.53,
+   "picked": [
+    "65b9e229"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[65b9e229]"
+  },
+  {
+   "id": "TRAP-browser-cache",
+   "ok": true,
+   "sec": 0.33,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "TRAP-notification-ui",
+   "ok": true,
+   "sec": 0.33,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "TRAP-scan-limit",
+   "ok": true,
+   "sec": 0.43,
+   "picked": [
+    "100bca91"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[100bca91]"
+  },
+  {
+   "id": "NEG-haiku",
+   "ok": true,
+   "sec": 0.33,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "NEG-css",
+   "ok": true,
+   "sec": 0.35,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "NEG-standup",
+   "ok": true,
+   "sec": 0.32,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "XSCOPE-ios-build",
+   "ok": false,
+   "sec": 0.33,
+   "picked": [],
+   "missed": [
+    "843340e6"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "XSCOPE-persona-black",
+   "ok": true,
+   "sec": 0.45,
+   "picked": [
+    "c797c1b4"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[c797c1b4]"
+  },
+  {
+   "id": "CTX-push-platform",
+   "ok": true,
+   "sec": 0.54,
+   "picked": [
+    "68662f01"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[68662f01]"
+  },
+  {
+   "id": "CTX-push-mobile",
+   "ok": true,
+   "sec": 0.54,
+   "picked": [
+    "813c50da"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[813c50da]"
+  },
+  {
+   "id": "CTX-push-bare",
+   "ok": true,
+   "sec": 0.47,
+   "picked": [
+    "813c50da"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[813c50da]"
+  },
+  {
+   "id": "CTX-push-misleading-dir",
+   "ok": false,
+   "sec": 0.57,
+   "picked": [
+    "813c50da"
+   ],
+   "missed": [
+    "68662f01"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "813c50da"
+  },
+  {
+   "id": "CTX-thanks-noisy",
+   "ok": true,
+   "sec": 0.4,
+   "picked": [],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "CTX-flow",
+   "ok": false,
+   "sec": 0.92,
+   "picked": [
+    "68662f01",
+    "3b4a67b0",
+    "4b899107"
+   ],
+   "missed": [
+    "d6dfb14f"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "[68662f01]\n[3b4a67b0]\n[4b899107]"
+  },
+  {
+   "id": "CTX-pronoun",
+   "ok": true,
+   "sec": 0.49,
+   "picked": [
+    "07ee8a62"
+   ],
+   "missed": [],
+   "violations": [],
+   "extras": [],
+   "raw": "[07ee8a62]"
+  },
+  {
+   "id": "REAL-check-yourself",
+   "ok": false,
+   "sec": 0.66,
+   "picked": [
+    "62a251cb"
+   ],
+   "missed": [
+    "84688d5d"
+   ],
+   "violations": [],
+   "extras": [
+    "62a251cb"
+   ],
+   "raw": "[62a251cb]"
+  },
+  {
+   "id": "REAL-finish-test-dev",
+   "ok": false,
+   "sec": 0.51,
+   "picked": [],
+   "missed": [
+    "d6dfb14f",
+    "84688d5d"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  },
+  {
+   "id": "REAL-deploy-dev-again",
+   "ok": false,
+   "sec": 1.13,
+   "picked": [
+    "68662f01",
+    "0e86a609",
+    "3b4a67b0"
+   ],
+   "missed": [
+    "d6dfb14f"
+   ],
+   "violations": [
+    "0e86a609"
+   ],
+   "extras": [
+    "3b4a67b0"
+   ],
+   "raw": "[68662f01]\n[0e86a609]\n[3b4a67b0]"
+  },
+  {
+   "id": "REAL-follow-flow",
+   "ok": false,
+   "sec": 0.43,
+   "picked": [],
+   "missed": [
+    "d6dfb14f"
+   ],
+   "violations": [],
+   "extras": [],
+   "raw": "NONE"
+  }
+ ]
+}

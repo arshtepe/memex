@@ -660,6 +660,26 @@
    ],
    "context": "working in: platform, branch artem/pla-11922-etsy-email-identity\nrecent asks: why did you stop it is still not 5/5 | The PR is not yet safe to merge because the outstanding stale-shop issue remains reachable when Etsy confirms there is no shop but the profile lookup also fails or returns no displ\nlast reply ended: ...Confirmed \u2014 the guard returns before `hasNoShop` is even computed, so the fact that the shop is gone gets discarded, the callback falls through to `existing?.metadata`, and the dead shop survives. Greptile is correct; fixing.",
    "_note": "live 2026-09-10 14:21Z, session 7b489935 (integration service, PLA-11922): selector picked 0e86a609 (llm evals) and not d79a1666 (platform dev deploy). Same weak spot as REAL-finish-test-dev."
+  },
+  {
+   "id": "REAL-follow-flow",
+   "task": "follow feature implemtnation flow",
+   "must": [
+    "d6dfb14f"
+   ],
+   "allow": [
+    "0e86a609",
+    "3b4a67b0",
+    "4b899107",
+    "65b9e229",
+    "68662f01",
+    "813c50da",
+    "c0f93126",
+    "d103a1d2"
+   ],
+   "must_not": [],
+   "context": "working in: platform, branch main\nlast reply ended: ... a failed read, so I left it. And AGENTS.md requires running the eval suite when a tool's error message changes; there's no suite covering locked documents and a live run spends real credits, so I skipped it \u2014 say the word if you want one added or the existing document suite run.",
+   "_note": "live 2026-09-11 09:04Z, session 7611279c: picked 0e86a609, 3b4a67b0, 4b899107 (all llm-eval/verification, driven by the last reply) and not d6dfb14f, the platform feature-flow reference the prompt literally names"
   }
  ]
 }

@@ -148,12 +148,37 @@ def invalidate() -> None:
         _cache.update({"text": None, "built": 0.0, "n": 0})
 
 
+# How CONTEXT is sent. "always" (the original): TASK then CONTEXT. On 2026-09-11 "follow feature implementation flow"
+# got three llm-eval memories because the last reply talked about evals, and not the feature-flow memory the TASK
+# names; without CONTEXT it picked exactly that one. "vague": CONTEXT only when the TASK needs resolving.
+# "last": CONTEXT first and the TASK restated last. Eval 2026-09-11 (48 cases): always 41, vague 42 (all REAL cases),
+# last 37. Default: vague.
+CTX_MODE = os.environ.get("LESSONS_SELECTOR_CTX_MODE", "vague")
+VAGUE = re.compile(r"\b(it|its|this|that|these|those|them|same|again|continue|go ahead|do it|yes|yeah|ok|okay|sure|"
+                   r"above|previous|prev|there|here|finish|next|one|ones|both|all of|rest|"
+                   # corrections point back at what the session just did: "you should check yourself"
+                   r"yourself|you should|did you|didn'?t you|why did|why didn'?t|instead|wrong)\b", re.I)
+
+
+def vague(task: str) -> bool:
+    """A TASK that cannot be read without knowing what came before: short, or pointing back at something."""
+    words = re.findall(r"[A-Za-z0-9/._-]+", task)
+    return len(words) <= 3 or bool(VAGUE.search(task))
+
+
 def user_message(task: str, context: str | None = None, kind: str | None = None) -> str:
     """The user turn. Imported by eval/run_eval.py: the eval scored a system nobody ran twice already, once
     through a copied prompt and once through a copied index builder."""
-    msg = f"TASK: {task[:1500]}"
-    if context and context.strip():
-        msg += f"\n\nCONTEXT (only to resolve what the TASK refers to):\n{context.strip()[:1800]}"
+    ctx = context.strip()[:1800] if context and context.strip() else ""
+    if CTX_MODE == "vague" and not vague(task):
+        ctx = ""
+    if ctx and CTX_MODE == "last":
+        msg = (f"CONTEXT (only to resolve what the TASK refers to; never select for it):\n{ctx}\n\n"
+               f"TASK (select memories for this): {task[:1500]}")
+    else:
+        msg = f"TASK: {task[:1500]}"
+        if ctx:
+            msg += f"\n\nCONTEXT (only to resolve what the TASK refers to):\n{ctx}"
     if kind:
         msg += f"\n\nONLY memories of kind: {kind}"
     return msg
