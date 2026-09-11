@@ -87,6 +87,9 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         return 0
     run = Run("stop_feedback", payload)
+    # which fields Claude Code passes: the daily review of 2026-09-11 found Stop hooks can read the transcript before
+    # the final reply lands in it, so the reply may need to come from the payload instead
+    run.set(payload_keys=sorted(payload.keys()))
     sess = payload.get("session_id") or ""
     if payload.get("stop_hook_active"):
         run.done(decision="skipped_already_blocked_once")

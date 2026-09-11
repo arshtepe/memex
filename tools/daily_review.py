@@ -391,6 +391,8 @@ def main() -> int:
     ap.add_argument("--date", default=(dt.date.today() - dt.timedelta(days=1)).isoformat())
     ap.add_argument("--no-llm", action="store_true")
     ap.add_argument("--stdout", action="store_true")
+    ap.add_argument("--dry", action="store_true", help="print only; write no report file")
+    ap.add_argument("--force", action="store_true", help="replace a report that already has a review verdict")
     a = ap.parse_args()
 
     points = load_points()
@@ -407,10 +409,20 @@ def main() -> int:
 
     os.makedirs(REPORTS, exist_ok=True)
     path = os.path.join(REPORTS, f"{a.date}.md")
-    with open(path, "w") as fh:
-        fh.write(text)
-    with open(os.path.join(REPORTS, "latest.md"), "w") as fh:
-        fh.write(text)
+    # Never overwrite a report the scheduled Claude review has already written its verdict into, and only a report
+    # for yesterday becomes latest.md (what session start points at). On 2026-09-11 manual runs for a partial day
+    # replaced latest.md and dropped that morning's verdict.
+    old = open(path).read() if os.path.exists(path) else ""
+    reviewed = "## What to improve" in old and "_Skipped (--no-llm)._" not in old.split("## What to improve", 1)[1]
+    if a.dry or (reviewed and not a.force):
+        if reviewed and not a.dry:
+            print(f"(not written: {path} already carries a review verdict; --force to replace it)", file=sys.stderr)
+    else:
+        with open(path, "w") as fh:
+            fh.write(text)
+        if a.date == (dt.date.today() - dt.timedelta(days=1)).isoformat():
+            with open(os.path.join(REPORTS, "latest.md"), "w") as fh:
+                fh.write(text)
     if a.stdout:
         print(text)
     else:
