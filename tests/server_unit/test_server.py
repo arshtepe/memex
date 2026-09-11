@@ -121,6 +121,18 @@ class StoreRoundTrip(unittest.TestCase):
         self.assertEqual(new["times_helped"], 1)
         self.assertEqual(server.get_lesson(l["id"])["status"], "superseded")
 
+    def test_feedback_on_a_superseded_memory_goes_to_its_replacement(self):
+        l = server.do_record("finding", f"unit test forward {time.time()}", "old", "ev", "repo:test", [], force=True)
+        new = server.do_supersede(l["id"], "new", None, "test", None)
+        server.do_feedback(l["id"], "helped", "used the old id")
+        self.assertAlmostEqual(server.get_lesson(new["id"])["confidence"], 0.65)
+        self.assertIn("reported against superseded", server.get_lesson(new["id"])["evidence"])
+        self.assertAlmostEqual(server.get_lesson(l["id"])["confidence"], 0.5, msg="the dead record is not credited")
+
+    def test_a_padded_short_id_resolves(self):
+        l = server.do_record("finding", f"unit test padded {time.time()}", "rule", "ev", "repo:test", [], force=True)
+        self.assertEqual(server.resolve_id(l["id"][:8] + "-0000-0000-0000-000000000000"), l["id"])
+
     def test_short_ids_resolve(self):
         l = server.do_record("finding", f"unit test short id {time.time()}", "rule", "ev", "repo:test", [], force=True)
         self.assertEqual(server.resolve_id(l["id"][:8]), l["id"])

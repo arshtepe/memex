@@ -300,9 +300,15 @@ def resolve_id(mid: str) -> str:
     """Full id for a unique prefix. Hooks, reports and the Stop-hook check-in all show 8-character ids, and on
     2026-09-10 lesson_feedback and lesson_supersede both failed with "no memory with id" when handed one."""
     mid = (mid or "").strip()
-    if len(mid) >= 36 or not re.fullmatch(r"[0-9a-f-]{6,36}", mid):
+    if not re.fullmatch(r"[0-9a-f-]{6,36}", mid):
         return mid
-    hits = [l["id"] for l in all_lessons(None, None, None) if l["id"].startswith(mid)]
+    ids = [l["id"] for l in all_lessons(None, None, None)]
+    if len(mid) >= 36:
+        if mid in ids:
+            return mid
+        # 2026-09-11: a session padded the check-in's 8-char id into "0d7c7795-0000-0000-0000-000000000000"
+        mid = mid[:8]
+    hits = [i for i in ids if i.startswith(mid)]
     if len(hits) > 1:
         raise ValueError(f"id prefix {mid} matches {len(hits)} memories; pass more of it")
     return hits[0] if hits else mid
@@ -505,10 +511,26 @@ def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
     return hits
 
 
+def current_version(mid: str) -> str:
+    """Follow superseded_by to the memory that replaced this one. A session holding an old id (from its start block
+    or an earlier delivery) otherwise credits a dead record: on 2026-09-11 a "helped" landed on 8d1c4e3e, replaced
+    the day before by 3b4a67b0."""
+    for _ in range(10):
+        l = get_lesson(mid)
+        if l.get("status") != "superseded" or not l.get("superseded_by"):
+            return l["id"]
+        mid = l["superseded_by"]
+    return mid
+
+
 def do_feedback(mid: str, outcome: str, note: str, source: str = "", account: str = "") -> dict:
     if outcome not in DELTA:
         raise ValueError(f"outcome must be one of: {', '.join(DELTA)}")
-    mid = resolve_id(mid)
+    asked = resolve_id(mid)
+    mid = current_version(asked)
+    if mid != asked:
+        events.note(forwarded_from=asked[:8])
+        note = f"(reported against superseded {asked[:8]}) {note}".strip()
     l = get_lesson(mid)
     if outcome == "not_used":
         events.note(id=mid[:8], outcome=outcome, kind=l["kind"], scope=l["scope"], account=account or None)
