@@ -21,6 +21,8 @@ import sys
 import threading
 import time
 import urllib.request
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+import server_auth  # noqa: E402,F401  adds this device's token to memory-server requests
 
 SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")
 EX_TEMPFAIL = 75

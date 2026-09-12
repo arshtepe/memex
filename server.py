@@ -33,6 +33,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("lessons")
 
 USER = os.environ.get("LESSONS_USER", "me")
+LAN_PORT = int(os.environ.get("LESSONS_LAN_PORT", "8766"))     # token required here (auth.py); 8765 stays loopback-only
+LOCAL_DEVICE = os.environ.get("LESSONS_DEVICE_NAME", "this-mac")
 COLLECTION = os.environ.get("LESSONS_COLLECTION", "lessons")   # the test server uses its own
 PORT = int(os.environ.get("PORT", "8765"))
 EMBED_DIMS = int(os.environ.get("EMBED_DIMS", "768"))
@@ -1220,7 +1222,7 @@ async def _prompt(request: Request) -> Response:
     sess = (body.get("session_id") or "")[:12]
     if sess:
         presence.update(sess, ask=text, root=pr.get("root"), branch=pr.get("branch"), cwd=pr.get("cwd"),
-                        account=pr.get("account"))
+                        account=pr.get("account"), device=req_device(request))
     if extra:
         # Only the recording guidance. This used to append the top six memories of the named scope with no relevance
         # check at all: on 2026-09-10 a question about lock policy that said "platform" got 6,970 characters of GCP
@@ -1266,6 +1268,32 @@ async def _gc(request: Request) -> Response:
 # Sessions share checkouts freely (FE and BE, or two files in one folder). Only what interrupts another session
 # is stopped: same-file edits, branch changes while others work there, `git add -A` over someone else's work.
 # See locks.py. hooks/path_guard.py enforces it; these tools let a session say what it is doing.
+
+_DEV_PREFIX = re.compile(r"/@[A-Za-z0-9._-]+(?=/)")
+
+
+def req_device(request: Request) -> str:
+    """The device a request comes from: its token's name (auth.py), or this Mac on the trusted port."""
+    return (request.scope.get("state") or {}).get("device") or LOCAL_DEVICE
+
+
+def session_device(session: str | None) -> str:
+    """For MCP tools, which do not see the request: the device the session's prompts come from."""
+    return ((presence.get(session) or {}).get("device") if session else None) or LOCAL_DEVICE
+
+
+def dev_path(p: str | None, device: str) -> str | None:
+    """Paths are per device: /Users/artem/Projects/x on two Macs are two checkouts. This Mac's paths stay as they are
+    (so existing lock state keeps working); another device's get a /@<device> root."""
+    if not p or device == LOCAL_DEVICE:
+        return p
+    base = pathkey.key(p) if pathkey.is_windows_path(p) else pathkey.canon(p)
+    return f"/@{device}" + (base if base.startswith("/") else "/" + base)
+
+
+def undev(text: str) -> str:
+    return _DEV_PREFIX.sub("", text) if isinstance(text, str) else text
+
 
 def who(session: str) -> str:
     p = presence.get(session)
@@ -1347,24 +1375,24 @@ def path_lock(session: str, path: str, purpose: str, exclusive: bool = False, tt
     branch under you. exclusive=true also stops others editing inside the path; use it rarely. session: the id
     printed at session start (8+ characters is enough). Paths are per folder, never per project. force: only
     with Artem's explicit say-so."""
-    r = locks.claim(session, path, purpose, ttl_minutes * 60, exclusive, force)
+    r = locks.claim(session, dev_path(path, session_device(session)), purpose, ttl_minutes * 60, exclusive, force)
     events.note(granted=r["granted"], path=r["path"], exclusive=exclusive, forced=force)
     if not r["granted"]:
-        return ("Not claimed: " + r["path"] + " overlaps an exclusive claim or recent edits by another session:\n"
-                + "\n".join(f"  - {who(b['session'])} | {b['path']}: {b.get('purpose') or ''}" for b in r["blocking"])
-                + "\nA shared claim (exclusive=false) would still be granted.")
+        return undev("Not claimed: " + r["path"] + " overlaps an exclusive claim or recent edits by another session:\n"
+                     + "\n".join(f"  - {who(b['session'])} | {b['path']}: {b.get('purpose') or ''}" for b in r["blocking"])
+                     + "\nA shared claim (exclusive=false) would still be granted.")
     presence.update(session[:12], status=purpose or None)
-    return f"Claimed {r['path']} ({'exclusive' if exclusive else 'shared'}) for {ttl_minutes} min: {purpose}."
+    return undev(f"Claimed {r['path']} ({'exclusive' if exclusive else 'shared'}) for {ttl_minutes} min: {purpose}.")
 
 
 @mcp.tool()
 @safe
 def path_unlock(session: str, path: str | None = None) -> str:
     """Drop your claims under `path`, or all of them. Do it when you finish working somewhere."""
-    r = locks.release(session, path)
+    r = locks.release(session, dev_path(path, session_device(session)))
     presence.clear_root(session[:12], path)
     events.note(released=len(r["claims"]))
-    return f"Released {len(r['claims'])} claim(s): " + (", ".join(r["claims"]) or "none held")
+    return undev(f"Released {len(r['claims'])} claim(s): " + (", ".join(r["claims"]) or "none held"))
 
 
 def resource_text(r: dict) -> str:
@@ -1431,14 +1459,14 @@ def path_locks() -> str:
 def checkout_status(path: str, session: str | None = None) -> str:
     """Before a branch switch, rebase, pull or stash: who else is working in this checkout, on what, and whether
     switching now would be allowed."""
-    rows = locks.status(path, session)
+    rows = locks.status(dev_path(path, session_device(session)), session)
     if not rows:
         return f"No session has been seen working in a checkout containing {path}; a branch switch would be allowed."
     out = []
     for st in rows:
         out.append(f"{st['root']} on `{st.get('branch')}`: branch switch {'ALLOWED now' if st['switch_allowed_now'] else 'would WAIT'}")
         out += [f"  - {l}" for l in holder_lines(st["working"])]
-    return "\n".join(out)
+    return undev("\n".join(out))
 
 
 @mcp.tool()
@@ -1464,7 +1492,8 @@ def hook_fields(request: Request, body: dict | None = None) -> dict:
     q, b = request.query_params, body or {}
     sess = q.get("session") or b.get("session_id") or ""
     return {"session": sess[:12] or None, "hook": q.get("hook") or b.get("hook") or None,
-            "account": q.get("account") or b.get("account") or None}
+            "account": q.get("account") or b.get("account") or None,
+            "device": (request.scope.get("state") or {}).get("device")}
 
 
 async def json_body(request: Request) -> dict:
@@ -1522,11 +1551,13 @@ async def lock_check(request: Request) -> Response:
     targets = body.get("targets") or []
     with events.span("http.lock_check", session=sess or None, tool=body.get("tool"), n_targets=len(targets),
                      ops=sorted({t.get("op") for t in targets})):
+        dev = req_device(request)
+        targets = [{**t, "path": dev_path(t.get("path"), dev), "root": dev_path(t.get("root"), dev)} for t in targets]
         r = locks.check(sess, targets)
         if r["denials"]:
             events.note(denied=[{"type": d["type"], "path": d.get("path")} for d in r["denials"]])
-        events.note(allowed=r["allowed"])
-        return JSONResponse({"allowed": r["allowed"], "message": "\n\n".join(denial_text(d) for d in r["denials"])})
+        events.note(allowed=r["allowed"], device=dev if dev != LOCAL_DEVICE else None)
+        return JSONResponse({"allowed": r["allowed"], "message": undev("\n\n".join(denial_text(d) for d in r["denials"]))})
 
 
 @mcp.custom_route("/feedback/judge", methods=["POST"])
@@ -1582,7 +1613,7 @@ async def lock_status(request: Request) -> Response:
         rows = [{"root": locks.norm(q["path"]), "branch": None, "working": [], "switch_allowed_now": True, "switching": None}]
     for r in rows:
         r["present"] = [{"session": e["session"], "line": e["line"]} for e in presence.active(exclude=me)
-                        if e.get("root") and pathkey.key(e["root"]) == pathkey.key(r["root"])]
+                        if e.get("root") and pathkey.key(dev_path(e["root"], e.get("device") or LOCAL_DEVICE)) == pathkey.key(r["root"])]
     return JSONResponse(rows)
 
 
@@ -1684,13 +1715,28 @@ async def lessons_brief(request: Request) -> Response:
 async def health(request: Request) -> Response:
     try:
         info = memory.vector_store.client.get_collection(COLLECTION)
+        import auth
         return JSONResponse({"ok": True, "points": info.points_count, "user": USER,
+                             "auth": {"mode": auth.MODE, "devices": len(auth._tokens) if auth._tokens else None},
                              "selector": selector.index_status()})
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(e)}, status_code=503)
 
 
 if __name__ == "__main__":
-    log.info("serving MCP on http://0.0.0.0:%d/mcp", PORT)
+    import uvicorn
+    import auth
+    log.info("serving MCP on http://0.0.0.0:%d/mcp (auth %s)", PORT, auth.MODE)
     selector.start_keeper(lambda: all_lessons(None, "active", None))
-    mcp.run(transport="streamable-http", host="0.0.0.0", port=PORT)
+    # The MCP app with every hook route on it, behind device-token auth (auth.py): the same server can then be
+    # opened to other machines on the network without being open to them.
+    import socket
+    app = auth.TokenAuth(mcp.streamable_http_app(host="0.0.0.0"), emit=events.emit)
+    socks = []
+    for p in sorted({PORT, LAN_PORT}):
+        sk = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sk.bind(("0.0.0.0", p))
+        socks.append(sk)
+    # one server, two sockets: one app and one MCP session manager, the port a request came in on decides trust
+    asyncio.run(uvicorn.Server(uvicorn.Config(app, log_level="info")).serve(sockets=socks))

@@ -19,3 +19,5 @@ state/account-cache.json
 tools/import-*.json
 logs-test/
 .venv/
+secrets/
+.server_token

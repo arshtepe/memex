@@ -23,6 +23,7 @@ STALE_S = float(os.environ.get("LESSONS_PRESENCE_STALE", str(30 * 60)))
 EXPLICIT_WINS_S = float(os.environ.get("LESSONS_PRESENCE_EXPLICIT_WINS", str(20 * 60)))
 
 _mu = threading.Lock()
+LOCAL_DEVICE = os.environ.get("LESSONS_DEVICE_NAME", "this-mac")
 _s: dict[str, dict] = {}
 _loaded = False
 
@@ -48,7 +49,8 @@ def _save() -> None:
 
 
 def update(session: str, *, status: str | None = None, ask: str | None = None, root: str | None = None,
-           branch: str | None = None, cwd: str | None = None, account: str | None = None) -> dict:
+           branch: str | None = None, cwd: str | None = None, account: str | None = None,
+           device: str | None = None) -> dict:
     now = time.time()
     with _mu:
         _load()
@@ -58,7 +60,7 @@ def update(session: str, *, status: str | None = None, ask: str | None = None, r
             e["status"], e["status_at"] = " ".join(status.split())[:200], now
         if ask:
             e["ask"], e["ask_at"] = " ".join(ask.split())[:160], now
-        for k, v in (("root", root), ("branch", branch), ("cwd", cwd), ("account", account)):
+        for k, v in (("root", root), ("branch", branch), ("cwd", cwd), ("account", account), ("device", device)):
             if v:
                 e[k] = v
         _save()
@@ -75,6 +77,8 @@ def describe(e: dict, now: float | None = None) -> str:
     explicit = e.get("status") and now - e.get("status_at", 0) < EXPLICIT_WINS_S
     what = e["status"] if explicit else (f"asked: {e['ask']}" if e.get("ask") else "no activity reported")
     acct = f" [{e['account']}]" if e.get("account") else ""
+    if e.get("device") and e["device"] != LOCAL_DEVICE:
+        acct += f" on {e['device']}"
     return f"{e['session'][:8]}{acct} in {where}{br}, {round((now - e['updated']) / 60)}m ago: {what}"
 
 

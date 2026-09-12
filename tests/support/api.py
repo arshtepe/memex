@@ -11,6 +11,8 @@ import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BASE = os.environ.get("LESSONS_TEST_SERVER", "http://127.0.0.1:18765")
+LAN = "http://127.0.0.1:18766"                     # the test server's token-required port
+TOKENS = {"dev-a": "test-token-dev-a-not-a-secret-0000000000000000", "dev-b": "test-token-dev-b-not-a-secret-1111111111111111"}
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
 COLLECTION = "lessons_test"
 CONTAINER = "lessons-mem0_lessons-test_1"

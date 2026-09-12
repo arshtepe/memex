@@ -22,6 +22,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hooklog import Run  # noqa: E402
+import server_auth  # noqa: E402,F401  adds this device's token to memory-server requests
 
 SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
 

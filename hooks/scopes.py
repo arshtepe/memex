@@ -1,51 +1,77 @@
 """Path -> memory scopes. Shared by every hook so the mapping lives in one place."""
 from __future__ import annotations  # hooks may run under macOS system python 3.9
 
+import json
 import os
 import re
 import subprocess
 
-ORGS = [
-    (re.compile(r"/Projects/speechify(/|$)"), "org:speechify"),
-    (re.compile(r"/Projects/wywallet-full(/|$)"), "org:wywallet"),
-]
+CONFIG = os.environ.get("LESSONS_SCOPES_CONFIG") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scopes.json")
+_REMOTE = re.compile(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$")
+_memo: dict[str, tuple[str, str]] = {}
 
 
-HOME = os.path.expanduser("~")
-# Encoded project-dir prefixes (~/.claude/projects/<path with / replaced by ->) per org.
-ORG_ROOTS = {
-    "org:speechify": os.path.join(HOME, "Projects", "speechify"),
-    "org:wywallet": os.path.join(HOME, "Projects", "wywallet-full"),
-}
+def _config() -> dict:
+    try:
+        with open(CONFIG) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {"paths": [{"match": "/Projects/speechify(/|$)", "org": "org:speechify"},
+                          {"match": "/Projects/wywallet-full(/|$)", "org": "org:wywallet"}]}
 
 
-def encoded_prefix(org: str) -> str | None:
-    root = ORG_ROOTS.get(org)
-    return root.replace("/", "-") if root else None
+# kept for callers that build org roots on this Mac (recent_sessions): the path rules as compiled regexes
+ORGS = [(re.compile(r["match"]), r["org"]) for r in _config().get("paths", [])]
+
+
+def _git(path: str, *args: str) -> str:
+    try:
+        r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=3)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _existing_dir(path: str) -> str:
+    d = os.path.abspath(path or os.getcwd())
+    while d and not os.path.isdir(d) and os.path.dirname(d) != d:
+        d = os.path.dirname(d)
+    return d
+
+
+def owner_name(remote: str) -> str:
+    """'git@github.com:SpeechifyInc/platform.git' or 'https://github.com/SpeechifyInc/platform' -> 'SpeechifyInc/platform'."""
+    m = _REMOTE.search(remote.strip())
+    return f"{m.group(1)}/{m.group(2)}" if m else ""
+
+
+def detect(path: str) -> tuple[str, str]:
+    """(repo scope, org scope) for a path, from its git remote when it has one. Memoized per process."""
+    d = _existing_dir(path)
+    if d in _memo:
+        return _memo[d]
+    cfg = _config()
+    top = _git(d, "rev-parse", "--show-toplevel")
+    remote = owner_name(_git(top, "remote", "get-url", "origin")) if top else ""
+    if remote:
+        repo = cfg.get("repo_aliases", {}).get(remote) or "repo:" + remote.split("/", 1)[1]
+        org = next((r["org"] for r in cfg.get("remotes", []) if remote.lower().startswith(r["match"].lower())), None)
+    else:
+        repo = "repo:" + os.path.basename(top) if top else "dir:" + os.path.basename(d)
+        org = None
+    if not org:
+        p = d.replace("\\", "/")
+        org = next((r["org"] for r in cfg.get("paths", []) if re.search(r["match"], p, re.I)), "org:personal")
+    _memo[d] = (repo, org)
+    return repo, org
 
 
 def org_for(path: str) -> str:
-    for rx, org in ORGS:
-        if rx.search(path or ""):
-            return org
-    return "org:personal"
+    return detect(path)[1]
 
 
 def repo_for(path: str) -> str:
-    path = os.path.abspath(path or os.getcwd())
-    try:
-        top = subprocess.run(["git", "-C", path, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=3)
-        if top.returncode == 0 and top.stdout.strip():
-            return "repo:" + os.path.basename(top.stdout.strip())
-    except Exception:
-        pass
-    d = path
-    while d != "/":
-        if os.path.isdir(os.path.join(d, ".git")):
-            return "repo:" + os.path.basename(d)
-        d = os.path.dirname(d)
-    return "dir:" + os.path.basename(path)
+    return detect(path)[0]
 
 
 def scopes_for(path: str) -> str:
