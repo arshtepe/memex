@@ -126,15 +126,8 @@ services:
       - EMBED_DIMS=768
       - LLM_MODEL=qwen2.5:0.5b
       - MEM0_TELEMETRY=false
-      - LESSONS_SELECTOR=1
-      - LESSONS_SELECTOR_URL=http://host.docker.internal:18799/v1
-      - LESSONS_SELECTOR_MODEL=fake-selector
-      - LESSONS_SELECTOR_KEY_FILE=/run/secrets/llm_key
-      - LESSONS_SELECTOR_WARM_EVERY=100000
-      - LESSONS_SELECTOR_REBUILD_DELAY=0.3
-      - LESSONS_SELECTOR_BREAKER_OPEN_S=2
-      - LESSONS_SELECTOR_PROBE_UP=1
-      - LESSONS_SELECTOR_PROBE_DOWN=1
+      # no selector: B's probes would hit A's fake LLM and disturb the outage tests; sync tests do not need one
+      - LESSONS_SELECTOR=0
       - LESSONS_TOKENS_FILE=/app/tests/fixtures/test_tokens.json
       - LESSONS_AUTH_MAX_FAILS=5
       - LESSONS_AUTH_BLOCK_S=3
