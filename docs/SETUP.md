@@ -16,14 +16,15 @@ Ground rules while you do this:
 
 - A Docker stack: Qdrant (vector store, `127.0.0.1:6333`), Ollama (embeddings only, `nomic-embed-text`), and the
   `lessons` server: MCP at `/mcp` plus the HTTP routes the hooks call. Port 8765 is loopback-only and needs no token;
-  port 8766 is for other devices and needs a per-device token (bound to loopback until opened on purpose).
+  port 8766 is for other devices and needs a per-device token; port 8767 is for syncing with a second server
+  (`docs/two-servers.md`). Both stay bound to loopback until opened on purpose.
 - Claude Code hooks (`hooks/`): session start block, per-prompt memory selection, the path guard (coordination
   between sessions and memories delivered at their action), Stop checks, handoff notes on session end.
 - An optional local LLM (LM Studio) that picks which memories fit each prompt. Without it everything still works:
   sessions get an index to pick from and a strict similarity-search safety net.
 
 Two roles: a HOST runs the Docker stack; a CLIENT device only has the repo (hooks and tools) and talks to a host over
-the LAN. Sections marked *(host)* or *(client)* apply to one role only.
+the LAN. Two hosts can also sync with each other, each keeping a full copy (`docs/two-servers.md`). Sections marked *(host)* or *(client)* apply to one role only.
 
 ## 1. Ask the user first
 
@@ -53,17 +54,20 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
    `~/automation-space`? Which repos (remote URL, default branch, existing checkouts to reuse, clone limit)?
 10. **Other devices** *(host)*. Will other machines use this server over the LAN? Their names (one token each). Is
     the network trusted, or should they connect over a VPN such as Tailscale (the LAN port is plain HTTP)?
-11. **Daily review** (optional). Schedule the daily memory review in the Claude desktop app? It runs a Claude
+11. **A second server** *(host)*. Should this machine keep its own full copy and sync with another host (e.g. a Mac
+    and a PC, each working when the other is off)? If yes, follow `docs/two-servers.md` after section 6 instead of
+    making one machine a client of the other. The names for both machines and their LAN addresses.
+12. **Daily review** (optional). Schedule the daily memory review in the Claude desktop app? It runs a Claude
     session, so it uses that account's usage. Which account and what time [12:07]?
-12. **Development tooling.** Install the test suite's linter (`pyflakes` in a repo-local `.venv`) and the git
+13. **Development tooling.** Install the test suite's linter (`pyflakes` in a repo-local `.venv`) and the git
     pre-commit hook [yes]?
 
 ## 2. Prerequisites
 
 Check what is there; install nothing without saying what and why.
 
-- *(host)* Docker with Compose: `docker compose version`. Ports 8765, 8766 and 6333 free on loopback:
-  `lsof -nP -iTCP -sTCP:LISTEN | grep -E ':(8765|8766|6333) '` prints nothing.
+- *(host)* Docker with Compose: `docker compose version`. Ports 8765, 8766, 8767 and 6333 free on loopback:
+  `lsof -nP -iTCP -sTCP:LISTEN | grep -E ':(8765|8766|8767|6333) '` prints nothing.
 - Python 3 on PATH as `python3` (hooks must run on Python 3.9+; macOS `/usr/bin/python3` is fine): `python3 --version`.
 - git: `git --version`. Claude Code: `claude --version`.
 
@@ -168,7 +172,7 @@ session as `on <device>`. Details and the threat model: `docs/other-devices.md`.
 
 ## 8. Development tooling and tests *(host)*
 
-Only with answer 12:
+Only with answer 13:
 
     python3 -m venv .venv && .venv/bin/pip install pyflakes
     sh tools/install-git-hooks.sh          # pre-commit runs the fast test stages
@@ -181,7 +185,7 @@ Check: the last line is `ALL STAGES PASSED`.
 
 ## 9. Optional: daily review
 
-With answer 11, create a scheduled task in the Claude desktop app (the scheduled-tasks tool) named
+With answer 12, create a scheduled task in the Claude desktop app (the scheduled-tasks tool) named
 `memory-daily-review`, with the prompt from `config/memory-daily-review.SKILL.md` and the chosen time. It reports on
 yesterday, applies safe memory edits and prepares code fixes on a `review/<date>` branch without merging.
 

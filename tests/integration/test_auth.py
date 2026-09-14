@@ -59,6 +59,8 @@ class LanPort(unittest.TestCase):
                 code, body = call(api.LAN, m, p, body={} if m in ("POST", "PUT", "PATCH", "DELETE") else None)
                 if p == "/health":
                     self.assertEqual((code, json.loads(body)), (200, {"ok": True}), "health says nothing more without a token")
+                elif p.startswith("/sync/") and code == 404:
+                    pass                                                    # server-to-server sync lives on its own port
                 elif code not in (401, 429):
                     open_.append((m, p, code))
                 if code == 429:

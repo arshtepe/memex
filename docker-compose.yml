@@ -30,6 +30,8 @@ services:
       - "127.0.0.1:8765:8765"   # trusted: this Mac only, no token (MCP at /mcp, hooks, /health)
       # other devices: token required for everything (auth.py). Loopback until LESSONS_LAN_BIND=0.0.0.0 opens it.
       - "${LESSONS_LAN_BIND:-127.0.0.1}:8766:8766"
+      # sync with another memory server (HTTPS, signed requests, pairing by code: tools/pair.py)
+      - "${LESSONS_LAN_BIND:-127.0.0.1}:8767:8767"
     environment:
       - LESSONS_USER=artem
       - QDRANT_HOST=qdrant
@@ -69,6 +71,7 @@ services:
     ports:
       - "127.0.0.1:18765:8765"
       - "127.0.0.1:18766:8766"
+      - "127.0.0.1:18767:8767"
     environment:
       - LESSONS_USER=test
       - LESSONS_COLLECTION=lessons_test
@@ -90,6 +93,9 @@ services:
       - LESSONS_TOKENS_FILE=/app/tests/fixtures/test_tokens.json
       - LESSONS_AUTH_MAX_FAILS=5
       - LESSONS_AUTH_BLOCK_S=3
+      - LESSONS_NODE_ID=test-a
+      - LESSONS_SYNC_EVERY=1
+      - LESSONS_PAIR_PBKDF2_ROUNDS=1000
       - LESSONS_LOG_DIR=/logs
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -104,8 +110,53 @@ services:
       ollama:
         condition: service_healthy
 
+  lessons-test-b:
+    build: .
+    profiles: ["test"]
+    ports:
+      - "127.0.0.1:18865:8765"
+      - "127.0.0.1:18866:8766"
+      - "127.0.0.1:18867:8767"
+    environment:
+      - LESSONS_USER=test
+      - LESSONS_COLLECTION=lessons_test_b
+      - QDRANT_HOST=qdrant
+      - OLLAMA_URL=http://ollama:11434
+      - EMBED_MODEL=nomic-embed-text
+      - EMBED_DIMS=768
+      - LLM_MODEL=qwen2.5:0.5b
+      - MEM0_TELEMETRY=false
+      - LESSONS_SELECTOR=1
+      - LESSONS_SELECTOR_URL=http://host.docker.internal:18799/v1
+      - LESSONS_SELECTOR_MODEL=fake-selector
+      - LESSONS_SELECTOR_KEY_FILE=/run/secrets/llm_key
+      - LESSONS_SELECTOR_WARM_EVERY=100000
+      - LESSONS_SELECTOR_REBUILD_DELAY=0.3
+      - LESSONS_SELECTOR_BREAKER_OPEN_S=2
+      - LESSONS_SELECTOR_PROBE_UP=1
+      - LESSONS_SELECTOR_PROBE_DOWN=1
+      - LESSONS_TOKENS_FILE=/app/tests/fixtures/test_tokens.json
+      - LESSONS_AUTH_MAX_FAILS=5
+      - LESSONS_AUTH_BLOCK_S=3
+      - LESSONS_NODE_ID=test-b
+      - LESSONS_SYNC_EVERY=1
+      - LESSONS_PAIR_PBKDF2_ROUNDS=1000
+      - LESSONS_LOG_DIR=/logs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - lessons_test_b_data:/data
+      - ./tests/fixtures/fake_llm_key:/run/secrets/llm_key:ro
+      - ./logs-test-b:/logs
+      - ./tests:/app/tests:ro
+    depends_on:
+      qdrant:
+        condition: service_started
+      ollama:
+        condition: service_healthy
 volumes:
   qdrant_data:
   ollama_models:
   lessons_data:
   lessons_test_data:
+  lessons_test_b_data:

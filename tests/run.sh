@@ -38,12 +38,12 @@ for s in "${STAGES[@]}"; do
     static)
       stage "static: compile + pyflakes"
       ok=1
-      for f in server.py selector.py events.py locks.py presence.py pathkey.py resources.py tools/*.py tests/*/*.py; do
+      for f in server.py selector.py events.py locks.py presence.py pathkey.py resources.py auth.py sync.py tools/*.py tests/*/*.py; do
         python3 -m py_compile "$f" || ok=0
       done
       for f in hooks/*.py; do /usr/bin/python3 -m py_compile "$f" || ok=0; done
       if [ -x .venv/bin/python ]; then
-        .venv/bin/python -m pyflakes server.py selector.py events.py locks.py presence.py pathkey.py resources.py hooks/*.py tools/*.py tests/*.py tests/*/*.py || ok=0
+        .venv/bin/python -m pyflakes server.py selector.py events.py locks.py presence.py pathkey.py resources.py auth.py sync.py hooks/*.py tools/*.py tests/*.py tests/*/*.py || ok=0
       else
         echo "(pyflakes skipped: python3 -m venv .venv && .venv/bin/pip install pyflakes)"
       fi

@@ -2,7 +2,8 @@
 
 The server runs on one Mac (the host). Sessions on the host use the loopback port 8765 with no token. Other
 devices use the LAN port 8766, where every request needs that device's own token (auth.py). One store: what a
-session records on any device is there for every other device on the next prompt.
+session records on any device is there for every other device on the next prompt. For a machine that should keep
+working when the host is off, run a second server that syncs instead: docs/two-servers.md.
 
 ## On the host, once
 
