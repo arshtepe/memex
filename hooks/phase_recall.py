@@ -2,7 +2,8 @@
 """Look memory up again when a session's work changes phase (PreToolUse) or a command fails (PostToolUse).
 
     pre    Edit/Write/Bash: a phase start (phases.detect): first edit in a repo, commit, push, PR, deploy, gcloud...
-    post   Bash: a failure line in the output (phases.failure), once per distinct error
+    fail   Bash, on PostToolUseFailure: the failure line (phases.failure), once per distinct error
+    post   the same from PostToolUse, for payloads that carry an exit code (Bash's do not)
 
 The selector reads the user's latest ask plus the moment, and returns up to 3 memories this session has not been
 shown (start block, prompt hook, action rules, earlier phases).
@@ -125,8 +126,11 @@ def decide(event: str, payload: dict) -> dict | None:
             return None
         return {"kind": "phase", "phase": hit[0], "what": hit[1], "detail": inp.get("command") or inp.get("file_path") or "",
                 "scope": scope}
-    if event == "post" and tool == "Bash":
-        line = phases.failure(payload.get("tool_response"), bool(payload.get("is_error")), inp.get("command") or "")
+    if event in ("post", "fail") and tool == "Bash":
+        # PostToolUseFailure ("fail") fires only for failed calls; its payload is undocumented, so read whatever
+        # carries the output (tool_response or error). PostToolUse sends no exit code for Bash (2026-09-14).
+        resp = payload.get("tool_response") or payload.get("error") or payload.get("tool_error") or ""
+        line = phases.failure(resp, event == "fail" or bool(payload.get("is_error")), inp.get("command") or "")
         if not line:
             return None
         return {"kind": "failure", "phase": "failure:" + phases.signature(line), "line": line,
@@ -202,7 +206,7 @@ def main() -> int:
         payload = json.loads(raw)
     except ValueError:
         return 0
-    if event == "post" and MODE != "on":
+    if event in ("post", "fail") and MODE != "on":
         # learn the real PostToolUse shape once per session: failure detection reads an exit code if one is sent
         st0 = load_state(payload.get("session_id") or "")
         if not st0.get("keys_logged"):
@@ -226,7 +230,7 @@ def main() -> int:
         return 0
     text = work(event, payload)
     if text:
-        name = "PreToolUse" if event == "pre" else "PostToolUse"
+        name = {"pre": "PreToolUse", "post": "PostToolUse", "fail": "PostToolUseFailure"}[event]
         print(json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}))
     return 0
 

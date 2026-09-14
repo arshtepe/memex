@@ -132,6 +132,15 @@ class PhaseHook(unittest.TestCase):
         _, again = run_hook("phase_recall.py", ["pre"], self.payload(s, "git push", transcript("ship the fix")))
         self.assertEqual(again, "")
 
+    def test_the_failure_event_needs_no_exit_code(self):
+        mid = record(f"Phase fail event {time.time()}")
+        self.assertTrue(selectable([mid]))
+        s = api.sid("U")
+        env = dict(ENV, LESSONS_PHASE_MODE="on")
+        _, out = run_hook("phase_recall.py", ["fail"], {**self.payload(s, "psql -h localhost", transcript("query the db")),
+                                                        "error": "Exit code 127\n(eval):1: command not found: psql"}, env=env)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure")
+
     def test_on_mode_shows_the_memory_once_and_marks_it_seen(self):
         mid = record(f"Phase on {time.time()}")
         self.assertTrue(selectable([mid]))
