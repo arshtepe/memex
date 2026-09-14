@@ -28,8 +28,9 @@ stage() { echo; echo "=== $1"; }
 fail() { FAILED+=("$1"); echo "--- FAILED: $1"; }
 
 test_server_up() {
-  docker compose --profile test up -d --build --no-deps lessons-test >/dev/null 2>&1 || { echo "cannot start the test server"; return 1; }
-  for _ in $(seq 1 90); do curl -sf -m 2 localhost:18765/health >/dev/null && return 0; sleep 1; done
+  # B is the second server for the replication tests (tests/integration/test_sync.py)
+  docker compose --profile test up -d --build --no-deps lessons-test lessons-test-b >/dev/null 2>&1 || { echo "cannot start the test servers"; return 1; }
+  for _ in $(seq 1 90); do curl -sf -m 2 localhost:18765/health >/dev/null && curl -sf -m 2 localhost:18865/health >/dev/null && return 0; sleep 1; done
   echo "test server not healthy"; docker logs --tail 20 $TEST_CONTAINER 2>&1 | grep -v httpx; return 1
 }
 
