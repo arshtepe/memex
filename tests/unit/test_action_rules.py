@@ -60,27 +60,28 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.run_guard("Bash", command="git push")[0], 0)
 
     def test_first_edit_in_a_repo(self):
-        repo = os.path.join(tempfile.mkdtemp(dir=os.path.expanduser("~")), "platform")
+        # one base dir for both repos, removed as a whole: the second repo used to get its own mkdtemp that nothing
+        # removed, and 48 empty tmp*/mobile folders piled up in the home directory (2026-09-14)
+        import shutil
+        base = tempfile.mkdtemp(prefix="lessons-guard-test-", dir=os.path.expanduser("~"))   # not /tmp: the guard skips it
+        self.addCleanup(shutil.rmtree, base, True)
+        repo = os.path.join(base, "platform")
         os.makedirs(repo)
         subprocess.run(["git", "init", "-q", repo], check=True)
-        try:
-            code, err, _ = self.run_guard("Write", file_path=os.path.join(repo, "services", "a.ts"))
-            self.assertEqual(code, 2)
-            self.assertIn("ship-platform-feature", err)
-            other = os.path.join(tempfile.mkdtemp(dir=os.path.expanduser("~")), "mobile")
-            os.makedirs(other)
-            subprocess.run(["git", "init", "-q", other], check=True)
-            self.assertEqual(self.run_guard("Write", file_path=os.path.join(other, "a.ts"))[0], 0, "other repos untouched")
-        finally:
-            import shutil
-            shutil.rmtree(os.path.dirname(repo), ignore_errors=True)
+        code, err, _ = self.run_guard("Write", file_path=os.path.join(repo, "services", "a.ts"))
+        self.assertEqual(code, 2)
+        self.assertIn("ship-platform-feature", err)
+        other = os.path.join(base, "mobile")
+        os.makedirs(other)
+        subprocess.run(["git", "init", "-q", other], check=True)
+        self.assertEqual(self.run_guard("Write", file_path=os.path.join(other, "a.ts"))[0], 0, "other repos untouched")
 
     def test_a_repo_scoped_rule_fires_only_in_its_repo(self):
         scoped = {"id": "dddd4444-pp", "kind": "lesson", "scope": "repo:platform", "on": [r"bash:\bgit push\b"],
                   "on_mode": "before", "text": "- [dddd4444-pp] platform pre-push checklist"}
         with open(os.path.join(self.state, "action-rules.json"), "w") as fh:
             json.dump([scoped], fh)
-        base = tempfile.mkdtemp(dir=os.path.expanduser("~"))
+        base = tempfile.mkdtemp(prefix="lessons-guard-test-", dir=os.path.expanduser("~"))
         try:
             for name in ("platform", "mobile-app"):
                 os.makedirs(os.path.join(base, name))

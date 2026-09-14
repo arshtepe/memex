@@ -110,7 +110,7 @@ RECALL_MAX_GAP = 0.10      # also drop hits more than this far below the best hi
 GUARDRAIL_MIN_SCORE = 0.60 # prompt-time injection is stricter: only clear matches
 # Safety net while the selector's box is down. Measured on the 49 eval cases (2026-09-11): 0.68 finds 16 of 41
 # required memories with 0 wrong picks and 5 unlabelled extras; 0.60 finds 20 but with 18 extras. The selector finds
-# 34 of 40, so this is not the fallback: the session choosing from the index is (see prompt_outage_block).
+# 34 of 40, so this is not the fallback: the session choosing from a ranked shortlist is (see prompt_outage_block).
 STRICT_MIN_SCORE = 0.68
 
 # ---- garbage collection ------------------------------------------------------
@@ -1074,10 +1074,15 @@ def startup_selection(scopes: list[str]) -> dict:
         if not inject:
             continue
         rows = [l for l in all_lessons(scopes, "active", kind) if l["confidence"] >= INJECT_MIN_CONF and l["id"] not in pinned_ids]
-        # a rule with `on` arrives at its action instead (hooks/action_rules.py); load=index shows as one line
+        # a rule with `on` arrives at its action instead (hooks/action_rules.py); load=index shows as one line.
+        # Except facts about the project the session is in: on 2026-09-14 all 12 facts had become one-line entries
+        # and session start carried none, while index lines were opened about 5 times per 100 prompts. A fact is
+        # short and is exactly what a session in that repo needs up front.
+        def one_line(l):
+            return l.get("load") == "index" and not (kind == "fact" and l["scope"] in specific)
         actions += sum(1 for l in rows if l.get("on"))
-        index += [l for l in rows if not l.get("on") and l.get("load") == "index"]
-        rows = [l for l in rows if not l.get("on") and l.get("load") != "index"]
+        index += [l for l in rows if not l.get("on") and one_line(l)]
+        rows = [l for l in rows if not l.get("on") and not one_line(l)]
         if kind == "note":
             rows.sort(key=lambda l: l["created_at"] or "", reverse=True)
         else:
@@ -1142,56 +1147,56 @@ def _context(request: Request) -> Response:
     return PlainTextResponse(head + "\n" + "\n\n".join(sections) + "\n")
 
 
-# session -> the outage it was last sent the index for
-_INDEX_SENT: dict[str, str] = {}
+# session -> (the outage key, ids already listed to it during that outage)
+_OUTAGE_LISTED: dict[str, tuple[str, set]] = {}
+# How many candidates the session is shown per prompt while the selector is down. Measured 2026-09-14 on the 40 eval
+# cases with required memories: ranked by embeddings, the top 10 hold 33 of 41 required memories, the top 15 hold 35
+# (85%, the selector itself finds 34 of 40), top 20 hold 37; a strict 0.68 cut holds 24. The session is a far better
+# judge than any threshold, so it gets a short ranked list instead of the whole index (which was capped and cut).
+OUTAGE_SHORTLIST = 15
 
 
-OUTAGE_INDEX_MAX_CHARS = 9000   # hook output much past ~10k is saved to a file and the session sees a 2 KB preview
-
-
-def outage_index(scopes: list[str]) -> tuple[str, int]:
-    """The memories of this session's scopes it was NOT already given at session start, one WHEN line each (findings,
-    references, procedures, lessons past the cap). Returns (text, how many did not fit)."""
+def outage_shortlist(text: str, scopes: list[str], exclude: set) -> list[dict]:
+    """The memories most similar to this prompt that session start did not already give in full, best first."""
     sel = startup_selection(scopes)
-    loaded = ({l["id"] for l in sel["pinned"]} | {l["id"] for rows, _ in sel["kinds"].values() for l in rows}
-              | {l["id"] for l in sel["index"]})
-    rows = [l for l in all_lessons(scopes, "active", None) if l["kind"] != "note" and l["id"] not in loaded
+    loaded = {l["id"] for l in sel["pinned"]} | {l["id"] for rows, _ in sel["kinds"].values() for l in rows}
+    res = memory.search(text[:2000], filters=base_filters(None, "active", None), top_k=OUTAGE_SHORTLIST * 3, threshold=0.0)
+    rows = [to_lesson(r) for r in res.get("results", [])]
+    rows = [l for l in rows if l["kind"] != "note" and l["id"] not in loaded and l["id"][:8] not in exclude
             and (l["confidence"] >= INJECT_MIN_CONF or l.get("pinned"))]
-    order = {s: i for i, s in enumerate([s for s in scopes if s != "global"] + ["global"])}
-    rows.sort(key=lambda l: (order.get(l["scope"], 99), l["kind"]))
-    lines, size, cut = [], 0, 0
-    for l in rows:
-        line = f"* `{l['id'][:8]}` {l['kind']}: {' '.join((l.get('trigger') or '').split())[:120]}"
-        if size + len(line) + 1 > OUTAGE_INDEX_MAX_CHARS:
-            cut += 1
-            continue
-        lines.append(line)
-        size += len(line) + 1
-    return "\n".join(lines), cut
+    return rows[:OUTAGE_SHORTLIST]
 
 
-def prompt_outage_block(sess: str, scopes: list[str]) -> str:
+def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: list[str] | None = None) -> str:
     """When the selector's box is down, the session picks for itself (Artem, 2026-09-11: memory must keep working
-    without LM Studio). The full index once per session per outage, a one-line reminder after that. Lines are not
+    without LM Studio): the memories closest to this prompt by embedding, one WHEN line each. Each prompt gets the
+    candidates not listed to it yet in this outage; when nothing new is left, a one-line reminder. Lines are not
     `- [id]` items, so the prompt hook's per-session dedupe never mistakes them for delivered memories."""
     st = selector.box_state()
     key = f"box-{int(st['outage'])}" if not st["up"] else f"breaker-{int(selector._breaker['open_until'])}"
-    if sess and _INDEX_SENT.get(sess) == key:
-        events.note(outage_block="reminder")
-        return ("## Memory selector is still down\n\nThe memory index sent earlier in this session still applies: before "
-                "you act, fetch any memory whose WHEN line matches this task with `lessons_get(ids)`.")
+    prev, listed = _OUTAGE_LISTED.get(sess, ("", set())) if sess else ("", set())
+    first = prev != key
+    if first:
+        listed = set()
+    rows = outage_shortlist(text or "", scopes, listed | {i[:8] for i in injected or []})
+    if not rows:
+        events.note(outage_block="reminder" if not first else "empty")
+        return ("## Memory selector is still down\n\nThe candidates listed earlier in this session still apply: before "
+                "you act, fetch any memory whose WHEN line matches this task with `lessons_get(ids)`.") if not first else ""
     if sess:
-        _INDEX_SENT[sess] = key
-    index, cut = outage_index(scopes)
-    events.note(outage_block="index", outage_index_lines=index.count("\n") + 1 if index else 0, outage_index_cut=cut or None)
-    more = (f"\n\n{cut} more did not fit; `lessons_recall(situation)` searches them all." if cut else "")
-    return ("## Memory selector is down: pick from this index yourself\n\n"
+        _OUTAGE_LISTED[sess] = (key, listed | {l["id"][:8] for l in rows})
+    lines = "\n".join(f"* `{l['id'][:8]}` {l['kind']} ({l['scope']}): {' '.join((l.get('trigger') or '').split())[:120]}"
+                      for l in rows)
+    events.note(outage_block="shortlist", outage_shortlist=[l["id"][:8] for l in rows])
+    if not first:
+        return ("## Memory selector is still down: more candidates for this prompt\n\nFetch any whose WHEN line applies "
+                "with `lessons_get(ids=[...])`.\n\n" + lines)
+    return ("## Memory selector is down: pick from this shortlist yourself\n\n"
             f"The local model that picks memories for each prompt is unavailable ({st['reason'] or 'not answering'}). "
-            "Before you act on this prompt, read the WHEN lines below against what you are about to do and fetch every "
-            "memory that applies with `lessons_get(ids=[...])` (8-character ids). These are the memories for this "
-            "project that session start did not already give you. If none applies, carry on. This list comes once per "
-            "session while the model is down; later prompts get a one-line reminder. Other projects: "
-            "`lessons_recall(situation, scope=\"all\")`.\n\n" + index + more)
+            "Below are the memories closest to this prompt that session start did not give you, best match first. Before "
+            "you act, read their WHEN lines against what you are about to do and fetch every one that applies with "
+            "`lessons_get(ids=[...])` (8-character ids). If none applies, carry on. Later prompts list only new "
+            "candidates. Anything else: `lessons_recall(situation, scope=\"all\")`.\n\n" + lines)
 
 
 async def _prompt(request: Request) -> Response:
@@ -1219,8 +1224,10 @@ async def _prompt(request: Request) -> Response:
         if hits:
             out.append("## From memory, before you act\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits))
         if outage.get("down"):
-            block = await asyncio.to_thread(prompt_outage_block, (body.get("session_id") or "")[:12], scopes)
-            out.append(block)
+            block = await asyncio.to_thread(prompt_outage_block, (body.get("session_id") or "")[:12], scopes, text,
+                                            [h["id"] for h in hits])
+            if block:
+                out.append(block)
     events.note(extra_scopes=extra or None, **events.text_fields("prompt", text))
     pr = body.get("presence") or {}
     sess = (body.get("session_id") or "")[:12]
@@ -1528,6 +1535,27 @@ async def prompt(request: Request) -> Response:
         events.note(result_chars=resp_chars(resp), result_tok_est=resp_chars(resp) // 4,
                     injected=resp_chars(resp) > 0)
         return resp
+
+
+@mcp.custom_route("/phase", methods=["POST"])
+async def phase(request: Request) -> Response:
+    """Memory for the moment a session's work changes phase or a command fails (hooks/phase_recall.py):
+    {session_id, scope, situation, kind: "phase"|"failure", phase, exclude: [id8...], shadow: bool}.
+    The selector only, no cosine fallback: when the box is down this answers nothing rather than noise."""
+    body = await json_body(request)
+    situation = (body.get("situation") or "")[:2000]
+    scopes = parse_scopes(body.get("scope"))
+    exclude = {str(x)[:8] for x in body.get("exclude") or []}
+    with events.span("http.phase", kind=body.get("kind"), phase=body.get("phase"), shadow=bool(body.get("shadow")),
+                     **hook_fields(request, body), **events.text_fields("situation", situation)):
+        if not situation.strip():
+            return JSONResponse({"ids": [], "text": ""})
+        hits = await asyncio.to_thread(do_recall, situation, scopes, 3, None, min_score=STRICT_MIN_SCORE, count=False,
+                                       timeout=selector.PROMPT_TIMEOUT, cosine_fallback=False, purpose="phase")
+        hits = [h for h in hits if h["kind"] != "note" and h["id"][:8] not in exclude]
+        events.note(injected_ids=[h["id"][:8] for h in hits])
+        text = ("## From memory, for this step\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits)) if hits else ""
+        return JSONResponse({"ids": [h["id"] for h in hits], "text": text})
 
 
 @mcp.custom_route("/note", methods=["POST"])

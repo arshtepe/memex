@@ -29,6 +29,11 @@ import urllib.request
 STATE = os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state")
 CACHE_TTL = 60.0
 FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+_GIT_C = re.compile(r"\bgit\s+-C\s+(\"[^\"]*\"|'[^']*'|\S+)\s+")
+
+
+def normalize(cmd: str) -> str:
+    return _GIT_C.sub("git ", cmd)
 
 
 def _cache_path() -> str:
@@ -94,7 +99,8 @@ def matches(rule: dict, tool: str, inp: dict) -> bool:
     for p in rule.get("on") or []:
         kind, _, pat = p.partition(":")
         try:
-            if kind == "bash" and tool == "Bash" and re.search(pat, inp.get("command") or "", re.I):
+            # `git -C path push` is read as `git push` (a `\bgit\s+push\b` rule missed that form on 2026-09-14)
+            if kind == "bash" and tool == "Bash" and re.search(pat, normalize(inp.get("command") or ""), re.I):
                 return True
             if kind == "edit" and tool in FILE_TOOLS:
                 f = inp.get("file_path") or inp.get("notebook_path") or ""
