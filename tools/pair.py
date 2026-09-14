@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pair this memory server with another one so they sync (see sync.py). Run on the machine, talks to its own server.
+"""Pair this memory server with another one so they sync (see docs/two-servers.md). Run on the machine, talks to its own server.
 
 On the machine that already has memories (e.g. the Mac):
     python3 tools/pair.py code                                  # shows a 6-character code, valid 60 seconds, one use

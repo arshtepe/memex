@@ -27,7 +27,8 @@ Claude Code (desktop + CLI)                    docker compose (lessons-mem0)
 | path | what |
 |---|---|
 | `server.py` | MCP server, taxonomy, scopes, provenance, evolution, HTTP routes for hooks |
-| `sync.py` | replication between two servers: operation log, merge rules, pairing code, signed pinned HTTPS (`tools/pair.py`) |
+| `sync/` | replication between servers, store-agnostic: operation log and merge (`engine`), pairing and signed pinned HTTPS (`transport`), `worker`, `routes` |
+| `memory_sync.py` | the memory store's side of sync: field merge rules, the recording wrapper, writing peers' changes into Qdrant (`tools/pair.py` pairs) |
 | `hooks/` | `session_start` · `user_prompt` · `write_handoff` (PreCompact + SessionEnd) · `stop_check` · shared `scopes.py`, `patterns.py` |
 | `tools/` | `recent_sessions.py` · `mine_episodes.py` · `mine.sh` · `import_memories.py` |
 | `docker-compose.yml` | qdrant v1.19.1 · ollama 0.33.3 (nomic-embed-text) · lessons (python 3.12) |

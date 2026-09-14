@@ -1,4 +1,4 @@
-"""Two servers replicating each other (sync.py) against the two real test servers: A (lessons-test, node test-a) and
+"""Two servers replicating each other (sync/ + memory_sync.py) against the two real test servers: A (lessons-test, node test-a) and
 B (lessons-test-b, node test-b). They pair the way a person would, with B's code typed into A, and then every write on
 either side must reach the other, including while one of them was down.
 
