@@ -1,0 +1,70 @@
+# Two servers that sync (e.g. the Mac and a PC)
+
+Each machine runs its own full server (docs/SETUP.md sections 2 to 6 as a host). Sessions on each machine talk to their
+own server on loopback, so memory keeps working when the other machine is off or the network is down. The servers
+replicate every memory write to each other in the background (sync.py) over port 8767.
+
+This is different from docs/other-devices.md, where a device runs no server and every call goes to one host.
+
+## How it behaves
+
+- Every write lands in the local store first, then is sent to the peer within seconds (every 10s, or at once on
+  `pair.py now`). A machine that was off catches up when it comes back; nothing is lost while one side is away.
+- Both sides can edit the same memory. Edited fields: the later write wins per field. Feedback counters and
+  confidence: both sides' feedback adds up. Evidence notes: both are kept. Delete: wins over older edits.
+- If both machines supersede the same memory before syncing, both successors are kept and the old memory gets
+  `needs_review` listing them; the daily review resolves it.
+- The owner id (`LESSONS_USER`) and coordination state (sessions, locks, resources) are per machine and never sync.
+
+## Security
+
+- Pairing uses a 6-character code shown on one machine and typed on the other: letters, digits and one special
+  character. It lives 60 seconds and works once; a wrong code burns it, and 5 wrong codes lock pairing for 10
+  minutes. The code never crosses the network: each side proves it knows it (PBKDF2 + HMAC over both keys and both
+  certificates), so someone in between can neither learn it nor insert their own key.
+- Pairing swaps public keys. Nothing secret is copied between the machines and no token is stored in a file you edit.
+- Afterwards every request is signed with the machine's Ed25519 key (timestamp, nonce, body hash; replays refused)
+  and sent over TLS pinned to the certificate seen at pairing. Port 8767 serves only the three sync routes; pairing
+  codes, status and peer management are available only on the machine itself (port 8765).
+- Keys live in the server's data volume (`/data/tls`). `pair.py remove <peer>` revokes a peer at once.
+
+## Setup (instructions for an LLM agent)
+
+Ask the user: the name for each machine (e.g. `mac`, `pc`), each machine's LAN address, and whether the network is
+trusted. On an untrusted network use a VPN such as Tailscale and its addresses; the protocol is safe on an open
+network, but a VPN keeps the ports off it.
+
+On EACH machine, after it runs as a host:
+
+1. In `.env` next to docker-compose.yml, set a unique name and open the ports to the LAN:
+
+       LESSONS_DEVICE_NAME=<this machine's name>
+       LESSONS_LAN_BIND=0.0.0.0
+
+   Pick the name once: it is written into every operation this machine creates. Then `docker compose up -d lessons`.
+   Check: `python3 tools/pair.py status` prints `this server: '<name>'`.
+2. Allow inbound TCP 8767 from the LAN. macOS: allow Docker when the firewall asks. Windows (Docker Desktop, WSL2),
+   in an admin PowerShell: `New-NetFirewallRule -DisplayName "lessons sync" -Direction Inbound -Protocol TCP
+   -LocalPort 8767 -Action Allow -Profile Private`.
+   Check from the OTHER machine: `curl -sk -o /dev/null -w '%{http_code}' https://<this machine>:8767/sync/ops`
+   prints `401` (reachable, and refuses an unsigned request).
+
+Pair, once. Start the second machine with an EMPTY store; it receives everything from the first. If both already hold
+memories they are merged, which is fine but can leave near-duplicates for the daily review.
+
+3. On the machine that has the memories: `python3 tools/pair.py code`. Ask the user to read you the code (or run the
+   next step yourself if you have a session on both machines). The code expires in 60 seconds; get a fresh one if needed.
+4. On the other machine: `python3 tools/pair.py connect https://<first machine's address>:8767 --code '<code>'`
+   (quote it: it contains a special character). If the first machine cannot reach this one at the address it
+   guesses, add `--my-url https://<this machine's address>:8767`.
+
+Check on both machines: `python3 tools/pair.py status` lists the other one with a recent `last good sync`, and
+`curl -s localhost:8765/health` shows the same `points` on both after a few seconds.
+
+## Operating
+
+- `pair.py status`: peers, last good sync, counts, last error. An error while the other machine is off is normal.
+- `pair.py now`: sync immediately. `pair.py remove <peer>`: stop syncing and forget its key (run it on both).
+- If an address changes, pair again with the new address (it replaces the old link).
+- "pairing is locked": 5 wrong codes; wait 10 minutes or restart the server on that machine.
+- Deploy code changes to both machines (`tools/deploy.sh` on each). Both must run the same sync protocol version.

@@ -26,6 +26,8 @@ MAX_FAILS = int(os.environ.get("LESSONS_AUTH_MAX_FAILS", "10"))
 WINDOW_S = float(os.environ.get("LESSONS_AUTH_WINDOW_S", "600"))
 BLOCK_S = float(os.environ.get("LESSONS_AUTH_BLOCK_S", "900"))
 OPEN_PATHS = ("/health",)
+SYNC_PORT = int(os.environ.get("LESSONS_SYNC_PORT", "8767"))
+SYNC_PATHS = ("/sync/pair/hello", "/sync/pair", "/sync/ops")
 
 _mu = threading.Lock()
 _tokens: dict[str, str] = {}            # sha256 hex -> device name
@@ -114,8 +116,19 @@ class TokenAuth:
         ip = (scope.get("client") or ("?", 0))[0]
         path = scope.get("path") or ""
         port = (scope.get("server") or ("", 0))[1]
-        device = device_for(token_from(scope.get("headers") or []))
         state = scope.setdefault("state", {})
+        if port == SYNC_PORT:
+            # server-to-server: only the sync routes exist here; they check signatures and pairing proofs themselves
+            state["device"], state["trusted"] = None, False
+            if scope["type"] != "http" or path not in SYNC_PATHS:
+                return await self._refuse(send, 404, "not found", {})
+            wait = blocked(ip)
+            if wait:
+                return await self._refuse(send, 429, f"too many failed attempts; retry in {int(wait)}s", {"retry-after": str(int(wait))})
+            return await self.app(scope, receive, send)
+        if path.startswith("/sync/") and port not in TRUSTED_PORTS:
+            return await self._refuse(send, 404, "not found", {})       # sync is never reachable on the device port
+        device = device_for(token_from(scope.get("headers") or []))
         state["device"], state["trusted"] = device, port in TRUSTED_PORTS
         if port in TRUSTED_PORTS or device:
             return await self.app(scope, receive, send)

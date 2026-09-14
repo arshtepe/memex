@@ -1,7 +1,8 @@
 # lessons-mem0
 
 Setting it up on a new machine (written for an LLM agent to follow, with the questions to ask first):
-[docs/SETUP.md](docs/SETUP.md). Other devices on the network: [docs/other-devices.md](docs/other-devices.md).
+[docs/SETUP.md](docs/SETUP.md). Other devices on the network: [docs/other-devices.md](docs/other-devices.md). A second server
+that keeps its own copy and syncs (e.g. a PC): [docs/two-servers.md](docs/two-servers.md).
 
 Local, personal memory for Claude Code: what Artem wants, what broke before, what is true about this
 machine and these projects, and what a session was in the middle of. Everything runs in Docker on this
@@ -26,6 +27,7 @@ Claude Code (desktop + CLI)                    docker compose (lessons-mem0)
 | path | what |
 |---|---|
 | `server.py` | MCP server, taxonomy, scopes, provenance, evolution, HTTP routes for hooks |
+| `sync.py` | replication between two servers: operation log, merge rules, pairing code, signed pinned HTTPS (`tools/pair.py`) |
 | `hooks/` | `session_start` · `user_prompt` · `write_handoff` (PreCompact + SessionEnd) · `stop_check` · shared `scopes.py`, `patterns.py` |
 | `tools/` | `recent_sessions.py` · `mine_episodes.py` · `mine.sh` · `import_memories.py` |
 | `docker-compose.yml` | qdrant v1.19.1 · ollama 0.33.3 (nomic-embed-text) · lessons (python 3.12) |

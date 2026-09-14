@@ -33,7 +33,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("lessons")
 
 USER = os.environ.get("LESSONS_USER", "me")
-LAN_PORT = int(os.environ.get("LESSONS_LAN_PORT", "8766"))     # token required here (auth.py); 8765 stays loopback-only
+LAN_PORT = int(os.environ.get("LESSONS_LAN_PORT", "8766"))
+SYNC_PORT = int(os.environ.get("LESSONS_SYNC_PORT", "8767"))  # server-to-server sync, HTTPS, signed requests only     # token required here (auth.py); 8765 stays loopback-only
 LOCAL_DEVICE = os.environ.get("LESSONS_DEVICE_NAME", "this-mac")
 COLLECTION = os.environ.get("LESSONS_COLLECTION", "lessons")   # the test server uses its own
 PORT = int(os.environ.get("PORT", "8765"))
@@ -67,8 +68,51 @@ CONFIG = {
     "history_db_path": os.environ.get("HISTORY_DB", "/data/history.db"),
 }
 
-memory = Memory.from_config(CONFIG)
+_real_memory = Memory.from_config(CONFIG)
 log.info("mem0 ready (user=%s, dims=%d)", USER, EMBED_DIMS)
+import sync  # noqa: E402
+
+
+class SyncedMemory:
+    """The store, with every write also recorded as a sync operation (sync.py). Reads and everything else pass through.
+    A failure to record never fails the write itself; it is logged, and that change stays on this server until the
+    memory is written again."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    @staticmethod
+    def _record(fn, *args):
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001
+            log.warning("sync record failed: %s", e)
+
+    def add(self, *a, **kw):
+        res = self._real.add(*a, **kw)
+        for r in (res or {}).get("results", []) or []:
+            if r.get("id"):
+                p = self._real.vector_store.get(vector_id=r["id"])
+                if p:
+                    self._record(sync.record_put, r["id"], dict(p.payload or {}))
+        return res
+
+    def update(self, memory_id, *a, **kw):
+        res = self._real.update(memory_id, *a, **kw)
+        if kw.get("metadata"):
+            self._record(sync.record_update, memory_id, dict(kw["metadata"]))
+        return res
+
+    def delete(self, memory_id, *a, **kw):
+        res = self._real.delete(memory_id, *a, **kw)
+        self._record(sync.record_delete, memory_id)
+        return res
+
+
+memory = SyncedMemory(_real_memory)
 
 # ---- taxonomy ---------------------------------------------------------------
 # kind -> (label for the stored text, injected at session start?, cap per session start)
@@ -1711,6 +1755,190 @@ async def lessons_brief(request: Request) -> Response:
         return JSONResponse(out)
 
 
+# ---- sync between servers (sync.py) ----------------------------------------------------
+def sync_materialize(mem: str, fields: dict | None) -> None:
+    """Write a peer's merged result into this store, bypassing SyncedMemory so it is not recorded again."""
+    real = _real_memory
+    existing = real.vector_store.get(vector_id=mem)
+    if fields is None:
+        if existing:
+            real.vector_store.delete(vector_id=mem)
+        selector.mark_stale()
+        return
+    fields = {**fields, "user_id": USER}
+    if existing is None:
+        data = fields.get("data")
+        if not data:
+            return                                   # the creating operation has not arrived yet
+        from mem0.memory.main import lemmatize_for_bm25
+        fields.setdefault("hash", hashlib.md5(data.encode()).hexdigest())
+        fields["text_lemmatized"] = lemmatize_for_bm25(data)
+        real.vector_store.insert(vectors=[real.embedding_model.embed(data, "add")], ids=[mem], payloads=[fields])
+    else:
+        payload = dict(existing.payload or {})
+        changed = {k: v for k, v in fields.items() if payload.get(k) != v}
+        if not changed:
+            return
+        payload.update(changed)
+        if "data" in changed:
+            from mem0.memory.main import lemmatize_for_bm25
+            payload["text_lemmatized"] = lemmatize_for_bm25(payload["data"])
+            real.vector_store.update(vector_id=mem, vector=real.embedding_model.embed(payload["data"], "update"), payload=payload)
+        else:
+            real.vector_store.client.set_payload(collection_name=COLLECTION, payload=changed, points=[mem])
+    selector.mark_stale()
+
+
+def sync_genesis() -> None:
+    """First start with sync: record every existing memory as an operation, so a new peer receives the whole store."""
+    if not sync.needs_genesis():
+        return
+    client, rows, off = _real_memory.vector_store.client, [], None
+    while True:
+        pts, off = client.scroll(COLLECTION, limit=256, offset=off, with_payload=True, with_vectors=False)
+        rows += pts
+        if off is None:
+            break
+    for p in rows:
+        sync.record_put(str(p.id), dict(p.payload or {}))
+    sync.mark_genesis(len(rows))
+    events.emit("sync.genesis", memories=len(rows))
+
+
+def _trusted(request: Request) -> bool:
+    return bool((request.scope.get("state") or {}).get("trusted"))
+
+
+def _local_only() -> Response:
+    return JSONResponse({"error": "only from this machine (the loopback port)"}, status_code=403)
+
+
+def _signed_path(request: Request) -> str:
+    qs = request.scope.get("query_string") or b""
+    return request.scope["path"] + ("?" + qs.decode() if qs else "")
+
+
+@mcp.custom_route("/sync/code", methods=["GET"])
+async def sync_code(request: Request) -> Response:
+    """The pairing code to type on the other machine (60 seconds, one use)."""
+    if not _trusted(request):
+        return _local_only()
+    try:
+        return JSONResponse(await asyncio.to_thread(sync.current_code))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=423)
+
+
+@mcp.custom_route("/sync/connect", methods=["POST"])
+async def sync_connect(request: Request) -> Response:
+    """Pair with another server using the code it shows: {url, my_url, code}."""
+    if not _trusted(request):
+        return _local_only()
+    b = await json_body(request)
+    with events.span("http.sync_connect", peer_url=b.get("url")):
+        def post(url, path, body):
+            return sync.https(url, None, "POST", path, body, sign=False)
+        try:
+            r = await asyncio.to_thread(sync.pair_with, b.get("url") or "", b.get("my_url") or "", b.get("code") or "", post)
+            events.note(peer=r["peer"])
+            return JSONResponse(r)
+        except Exception as e:  # noqa: BLE001
+            events.note(error=f"{type(e).__name__}: {e}"[:200])
+            return JSONResponse({"error": f"{type(e).__name__}: {e}"[:300]}, status_code=400)
+
+
+@mcp.custom_route("/sync/pair/hello", methods=["POST"])
+async def sync_pair_hello(request: Request) -> Response:
+    """Lets the other side see this server's certificate before it proves the code."""
+    return JSONResponse({"node": sync.NODE})
+
+
+@mcp.custom_route("/sync/pair", methods=["POST"])
+async def sync_pair(request: Request) -> Response:
+    import auth
+    b = await json_body(request)
+    ip = request.client.host if request.client else "?"
+    with events.span("http.sync_pair", ip=ip, name=str(b.get("name"))[:40]):
+        try:
+            r = await asyncio.to_thread(sync.accept_pairing, b)
+            events.note(paired=r["name"])
+            return JSONResponse(r)
+        except (sync.AuthError, ValueError) as e:
+            auth.failed(ip)
+            events.note(refused=str(e)[:120])
+            return JSONResponse({"error": str(e)}, status_code=401)
+
+
+@mcp.custom_route("/sync/ops", methods=["GET", "POST"])
+async def sync_ops(request: Request) -> Response:
+    """Operations for a paired peer (signed request), or for this machine on the loopback port."""
+    import auth
+    body = await request.body()
+    ip = request.client.host if request.client else "?"
+    sender = "local"
+    if not _trusted(request):
+        try:
+            headers = {k.decode().lower(): v.decode() for k, v in request.scope.get("headers") or []}
+            sender = await asyncio.to_thread(sync.verify_request, request.method, _signed_path(request), headers, body)
+        except sync.AuthError as e:
+            auth.failed(ip)
+            events.emit("sync.refused", ip=ip, reason=str(e))
+            return JSONResponse({"error": str(e)}, status_code=401)
+    if request.method == "GET":
+        q = request.query_params
+        ops = await asyncio.to_thread(sync.ops_after, int(q.get("after") or 0), min(int(q.get("limit") or 500), 500))
+        return JSONResponse({"node": sync.NODE, "ops": ops})
+    try:
+        incoming = json.loads(body or b"{}").get("ops") or []
+    except ValueError:
+        return JSONResponse({"error": "bad json"}, status_code=400)
+    good = [o for o in incoming[:1000] if sync.valid_op(o, sender) is None]
+    r = await asyncio.to_thread(sync.apply, good, sync_materialize)
+    r["refused"] = len(incoming) - len(good)
+    if r["applied"] or r["refused"]:
+        events.emit("sync.received", sender=sender, **r)
+    return JSONResponse(r)
+
+
+@mcp.custom_route("/sync/status", methods=["GET"])
+async def sync_status(request: Request) -> Response:
+    if not _trusted(request):
+        return _local_only()
+    def build():
+        me = sync.ensure_identity()
+        return {"node": sync.NODE, "fingerprint": me["fingerprint"], "ops": sync.count(), "paused": sync.paused,
+                "peers": [{"name": p["name"], "url": p["url"], "fingerprint": p["fingerprint"][:16],
+                           "cursors": dict(zip(("in", "out"), sync._cursors(p["name"]))), **sync.status["peers"].get(p["name"], {})}
+                          for p in sync.peers()]}
+    return JSONResponse(await asyncio.to_thread(build))
+
+
+@mcp.custom_route("/sync/peers/remove", methods=["POST"])
+async def sync_remove(request: Request) -> Response:
+    if not _trusted(request):
+        return _local_only()
+    b = await json_body(request)
+    return JSONResponse({"removed": await asyncio.to_thread(sync.remove_peer, b.get("name") or "")})
+
+
+@mcp.custom_route("/sync/pause", methods=["POST"])
+async def sync_pause(request: Request) -> Response:
+    if not _trusted(request):
+        return _local_only()
+    b = await json_body(request)
+    sync.paused = bool(b.get("paused"))
+    return JSONResponse({"paused": sync.paused})
+
+
+@mcp.custom_route("/sync/now", methods=["POST"])
+async def sync_now(request: Request) -> Response:
+    """Run one sync round with every peer now and return how it went."""
+    if not _trusted(request):
+        return _local_only()
+    await asyncio.to_thread(sync.run_once, sync_materialize, events.emit)
+    return JSONResponse({"peers": sync.status["peers"]})
+
+
 @mcp.custom_route("/health", methods=["GET"])
 async def health(request: Request) -> Response:
     try:
@@ -1738,5 +1966,21 @@ if __name__ == "__main__":
         sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sk.bind(("0.0.0.0", p))
         socks.append(sk)
-    # one server, two sockets: one app and one MCP session manager, the port a request came in on decides trust
-    asyncio.run(uvicorn.Server(uvicorn.Config(app, log_level="info")).serve(sockets=socks))
+    # sync between servers: identity and certificate, the worker, and the first-run baseline of existing memories
+    ident = sync.ensure_identity()
+    sync.start(sync_materialize, events.emit)
+    import threading
+    threading.Thread(target=sync_genesis, name="sync-genesis", daemon=True).start()
+    tls_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tls_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    tls_sock.bind(("0.0.0.0", SYNC_PORT))
+    log.info("sync as node %s on https port %d (certificate %s)", sync.NODE, SYNC_PORT, ident["fingerprint"][:16])
+
+    async def serve():
+        # one app on three sockets; the port a request came in on decides what it may do (auth.py)
+        plain = uvicorn.Server(uvicorn.Config(app, log_level="info"))
+        tls = uvicorn.Server(uvicorn.Config(app, log_level="info", lifespan="off",
+                                            ssl_certfile=ident["cert"], ssl_keyfile=ident["key"]))
+        await asyncio.gather(plain.serve(sockets=socks), tls.serve(sockets=[tls_sock]))
+
+    asyncio.run(serve())

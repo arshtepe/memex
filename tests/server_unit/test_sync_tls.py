@@ -1,0 +1,214 @@
+"""sync.py identity, pairing code and transport. Runs in the test container: keys and certificates need `cryptography`.
+
+Two servers are simulated in one process by loading sync.py twice as separate modules, each with its own node
+name, database and key directory. PBKDF2 rounds are lowered for speed; the protocol is the same.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import ssl
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+ROOT = "/app" if os.path.exists("/app/server.py") else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def node(name: str):
+    d = tempfile.mkdtemp(prefix=f"lessons-{name}-")
+    os.environ.update({"LESSONS_SYNC_DB": os.path.join(d, "sync.sqlite"), "LESSONS_TLS_DIR": os.path.join(d, "tls"),
+                       "LESSONS_NODE_ID": name, "LESSONS_PAIR_PBKDF2_ROUNDS": "1000"})
+    spec = importlib.util.spec_from_file_location(f"sync_{name}_{os.urandom(3).hex()}", os.path.join(ROOT, "sync.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def wire(responder, cert_seen=None):
+    """A transport to `responder` that calls its functions directly, reporting its certificate as seen (or another)."""
+    def post(url, path, body):
+        fp = cert_seen or responder.ensure_identity()["fingerprint"]
+        if path == "/sync/pair/hello":
+            return {}, fp
+        if path == "/sync/pair":
+            return responder.accept_pairing(body), fp
+        raise AssertionError(path)
+    return post
+
+
+MAC_URL, PC_URL = "https://10.0.0.1:8767", "https://10.0.0.2:8767"
+
+
+class Code(unittest.TestCase):
+    def setUp(self):
+        self.mac = node("mac")
+
+    def test_shape_one_special_rest_alnum(self):
+        for _ in range(200):
+            c = self.mac.new_code()
+            self.assertEqual(len(c), 6)
+            self.assertEqual(sum(ch in self.mac.CODE_SPECIAL for ch in c), 1, c)
+            self.assertTrue(all(ch in self.mac.CODE_ALNUM + self.mac.CODE_SPECIAL for ch in c))
+            self.assertFalse(set(c) & set("0Oo1Il"), c)
+
+    def test_code_is_stable_within_its_minute_then_rotates(self):
+        a = self.mac.current_code()
+        self.assertEqual(self.mac.current_code()["code"], a["code"])
+        self.assertLessEqual(a["expires_in_s"], 60)
+        self.mac._code["until"] = time.time() - 1
+        self.assertNotEqual(self.mac.current_code()["code"], a["code"])
+
+
+class Pairing(unittest.TestCase):
+    def setUp(self):
+        self.mac, self.pc = node("mac"), node("pc")
+
+    def pair(self, code=None, cert_seen=None):
+        return self.pc.pair_with(MAC_URL, PC_URL, code or self.mac.current_code()["code"], wire(self.mac, cert_seen))
+
+    def test_the_right_code_pairs_both_sides_in_one_exchange(self):
+        out = self.pair()
+        self.assertEqual(out["peer"], "mac")
+        mac_peer, pc_peer = self.mac.peers()[0], self.pc.peers()[0]
+        self.assertEqual((mac_peer["name"], mac_peer["pubkey"], mac_peer["url"]), ("pc", self.pc.ensure_identity()["pubkey"], PC_URL))
+        self.assertEqual((pc_peer["name"], pc_peer["fingerprint"]), ("mac", self.mac.ensure_identity()["fingerprint"]))
+
+    def test_the_code_works_once(self):
+        code = self.mac.current_code()["code"]
+        self.pair(code)
+        with self.assertRaises(self.mac.AuthError):
+            self.pc.pair_with(MAC_URL, PC_URL, code, wire(self.mac))
+
+    def test_a_wrong_code_pairs_nothing_and_burns_the_code(self):
+        good = self.mac.current_code()["code"]
+        with self.assertRaises(self.mac.AuthError):
+            self.pair(code="Zz9#Kq")
+        self.assertEqual((self.mac.peers(), self.pc.peers()), ([], []))
+        with self.assertRaises(self.mac.AuthError):
+            self.pair(code=good)                                  # the old right code is gone too
+
+    def test_an_expired_code_is_refused(self):
+        code = self.mac.current_code()["code"]
+        self.mac._code["until"] = time.time() - 1
+        with self.assertRaises(self.mac.AuthError):
+            self.pair(code=code)
+
+    def test_five_failures_lock_pairing_even_for_the_right_code(self):
+        for _ in range(5):
+            with self.assertRaises(Exception):
+                self.pair(code="Wr0ng#")
+        with self.assertRaises(ValueError):
+            self.mac.current_code()                              # no code is even shown while locked
+        self.mac._locked_until[0] = 0.0
+        self.pair()                                              # after the lock, pairing works again
+
+    def test_someone_in_between_with_another_certificate_is_refused(self):
+        mallory = node("mallory")
+        with self.assertRaises(self.mac.AuthError):
+            self.pair(cert_seen=mallory.ensure_identity()["fingerprint"])
+        self.assertEqual(self.mac.peers(), [])
+
+    def test_a_responder_that_does_not_know_the_code_is_detected(self):
+        fake = node("fake")
+        fake.current_code()                                      # a different code on the impostor
+
+        def post(url, path, body):
+            fp = fake.ensure_identity()["fingerprint"]
+            return ({}, fp) if path == "/sync/pair/hello" else (
+                {"name": "fake", "pubkey": fake.ensure_identity()["pubkey"], "fingerprint": fp, "proof": "0" * 64}, fp)
+
+        with self.assertRaises(self.pc.AuthError):
+            self.pc.pair_with(MAC_URL, PC_URL, self.mac.current_code()["code"], post)
+        self.assertEqual(self.pc.peers(), [])
+
+
+class Signatures(unittest.TestCase):
+    def setUp(self):
+        self.mac, self.pc = node("mac"), node("pc")
+        self.pc.pair_with(MAC_URL, PC_URL, self.mac.current_code()["code"], wire(self.mac))
+
+    @staticmethod
+    def lower(h):
+        return {k.lower(): v for k, v in h.items()}
+
+    def test_a_signed_request_verifies_once(self):
+        body = b'{"ops": []}'
+        h = self.lower(self.pc.sign_headers("POST", "/sync/ops", body))
+        self.assertEqual(self.mac.verify_request("POST", "/sync/ops", h, body), "pc")
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.verify_request("POST", "/sync/ops", h, body)
+
+    def test_identical_requests_in_the_same_second_both_verify(self):
+        # 2026-09-14: the worker and /sync/now sent the same GET in one second; a deterministic signature was
+        # taken for a replay, and the refusals counted toward blocking the peer's address
+        a, b = (self.lower(self.pc.sign_headers("GET", "/sync/ops?after=0", b"")) for _ in range(2))
+        self.assertEqual((self.mac.verify_request("GET", "/sync/ops?after=0", a, b""),
+                          self.mac.verify_request("GET", "/sync/ops?after=0", b, b"")), ("pc", "pc"))
+
+    def test_tampering_unpaired_stale_and_removed_are_refused(self):
+        body = b'{"ops": []}'
+        h = self.lower(self.pc.sign_headers("POST", "/sync/ops", body))
+        for method, path, b in (("POST", "/sync/ops", b'{"ops": [1]}'), ("GET", "/sync/ops", body)):
+            with self.assertRaises(self.mac.AuthError):
+                self.mac.verify_request(method, path, dict(h), b)
+        stranger = node("stranger")
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.verify_request("GET", "/sync/ops", self.lower(stranger.sign_headers("GET", "/sync/ops", b"")), b"")
+        stale = self.lower(self.pc.sign_headers("GET", "/sync/ops", b""))
+        stale["x-lessons-time"] = str(int(time.time()) - 3600)
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.verify_request("GET", "/sync/ops", stale, b"")
+        self.mac.remove_peer("pc")
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.verify_request("GET", "/sync/ops", self.lower(self.pc.sign_headers("GET", "/sync/ops", b"")), b"")
+
+
+class PinnedTransport(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = node("srv")
+        ident = cls.srv.ensure_identity()
+        cls.fp, cls.seen = ident["fingerprint"], []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                cls.seen.append(self.headers.get("X-Lessons-Signature"))
+                body = json.dumps({"ok": True}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        cls.httpd = HTTPServer(("127.0.0.1", 0), H)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(ident["cert"], ident["key"])
+        cls.httpd.socket = ctx.wrap_socket(cls.httpd.socket, server_side=True)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        cls.url = f"https://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.client = node("client")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def test_matching_fingerprint_goes_through_signed(self):
+        r, seen = self.client.https(self.url, self.fp, "GET", "/x")
+        self.assertEqual((r, seen), ({"ok": True}, self.fp))
+        self.assertTrue(self.seen[-1])
+
+    def test_wrong_fingerprint_sends_nothing(self):
+        before = len(self.seen)
+        with self.assertRaises(self.client.PinError):
+            self.client.https(self.url, "0" * 64, "GET", "/x")
+        self.assertEqual(len(self.seen), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

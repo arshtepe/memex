@@ -16,6 +16,10 @@ TOKENS = {"dev-a": "test-token-dev-a-not-a-secret-0000000000000000", "dev-b": "t
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
 COLLECTION = "lessons_test"
 CONTAINER = "lessons-mem0_lessons-test_1"
+# the second test server, for replication tests (tests/integration/test_sync.py)
+BASE_B = "http://127.0.0.1:18865"
+COLLECTION_B = "lessons_test_b"
+CONTAINER_B = "lessons-mem0_lessons-test-b_1"
 
 
 def sid(tag: str = "") -> str:
@@ -23,8 +27,8 @@ def sid(tag: str = "") -> str:
     return ("TSTAPI" + tag + uuid.uuid4().hex)[:12]
 
 
-def http(method: str, path: str, body: dict | None = None, timeout: float = 30) -> tuple[int, object]:
-    req = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body is not None else None,
+def http(method: str, path: str, body: dict | None = None, timeout: float = 30, base: str = BASE) -> tuple[int, object]:
+    req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json"}, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -46,13 +50,13 @@ def post(path: str, body: dict, **kw):
     return http("POST", path, body, **kw)
 
 
-def mcp(tool: str, args: dict, timeout: float = 60) -> str:
+def mcp(tool: str, args: dict, timeout: float = 60, base: str = BASE) -> str:
     """Call one MCP tool over streamable HTTP; returns the text of the result (or the error text)."""
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
 
     def rpc(b, s=None):
         h = dict(headers, **({"mcp-session-id": s} if s else {}))
-        with urllib.request.urlopen(urllib.request.Request(BASE + "/mcp", data=json.dumps(b).encode(), headers=h), timeout=timeout) as r:
+        with urllib.request.urlopen(urllib.request.Request(base + "/mcp", data=json.dumps(b).encode(), headers=h), timeout=timeout) as r:
             s = r.headers.get("mcp-session-id") or s
             raw = r.read().decode()
         d = [json.loads(l[5:]) for l in raw.splitlines() if l.startswith("data:")] or ([json.loads(raw)] if raw.strip().startswith("{") else [])
@@ -67,11 +71,11 @@ def mcp(tool: str, args: dict, timeout: float = 60) -> str:
     return " ".join(c.get("text", "") for c in r.get("result", {}).get("content", []))
 
 
-def healthy(timeout: float = 60) -> bool:
+def healthy(timeout: float = 60, base: str = BASE) -> bool:
     end = time.time() + timeout
     while time.time() < end:
         try:
-            code, body = get("/health", timeout=3)
+            code, body = get("/health", timeout=3, base=base)
             if code == 200 and isinstance(body, dict) and body.get("ok"):
                 return True
         except Exception:  # noqa: BLE001
@@ -80,26 +84,34 @@ def healthy(timeout: float = 60) -> bool:
     return False
 
 
-def reset_store() -> None:
-    """Empty the test collection (never the real one) and the test server's state files, then restart it so no
-    in-memory state survives."""
-    assert COLLECTION != "lessons"
+def reset_store(collection: str = COLLECTION, container: str = CONTAINER, base: str = BASE) -> None:
+    """Empty the test collection (never the real one) and the test server's state files, including its sync log and
+    peers (its key stays), then restart it so no in-memory state survives."""
+    assert collection != "lessons"
     body = json.dumps({"filter": {"must": [{"is_empty": {"key": "__never_set__"}}]}}).encode()
     try:
-        urllib.request.urlopen(urllib.request.Request(f"{QDRANT}/collections/{COLLECTION}/points/delete?wait=true",
+        urllib.request.urlopen(urllib.request.Request(f"{QDRANT}/collections/{collection}/points/delete?wait=true",
                                                       data=body, headers={"Content-Type": "application/json"}), timeout=20).read()
     except urllib.error.HTTPError as e:
         if e.code != 404:                         # no collection yet is fine: the server creates it
             raise
-    subprocess.run(["docker", "exec", CONTAINER, "sh", "-c", "rm -f /data/*.json /data/*.tmp"], check=False,
+    subprocess.run(["docker", "exec", container, "sh", "-c", "rm -f /data/*.json /data/*.tmp /data/sync.sqlite*"], check=False,
                    capture_output=True)
-    subprocess.run(["docker", "restart", CONTAINER], check=True, capture_output=True)
-    if not healthy(90):
+    subprocess.run(["docker", "restart", container], check=True, capture_output=True)
+    if not healthy(90, base=base):
         raise RuntimeError("test server did not come back after reset")
 
 
-def count_points() -> int:
+def count_points(collection: str = COLLECTION) -> int:
     body = json.dumps({"exact": True}).encode()
-    r = json.loads(urllib.request.urlopen(urllib.request.Request(f"{QDRANT}/collections/{COLLECTION}/points/count", data=body,
+    r = json.loads(urllib.request.urlopen(urllib.request.Request(f"{QDRANT}/collections/{collection}/points/count", data=body,
                                                                 headers={"Content-Type": "application/json"}), timeout=10).read())
     return r["result"]["count"]
+
+
+def point(mem: str, collection: str = COLLECTION) -> dict | None:
+    """One memory's stored payload, straight from Qdrant, or None."""
+    body = json.dumps({"ids": [mem], "with_payload": True}).encode()
+    r = json.loads(urllib.request.urlopen(urllib.request.Request(f"{QDRANT}/collections/{collection}/points", data=body,
+                                                                headers={"Content-Type": "application/json"}), timeout=10).read())
+    return r["result"][0]["payload"] if r["result"] else None

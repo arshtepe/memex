@@ -21,3 +21,4 @@ logs-test/
 .venv/
 secrets/
 .server_token
+logs-test-b/
