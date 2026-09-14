@@ -1550,8 +1550,14 @@ async def phase(request: Request) -> Response:
                      **hook_fields(request, body), **events.text_fields("situation", situation)):
         if not situation.strip():
             return JSONResponse({"ids": [], "text": ""})
+        # the LAN box serves live prompts first: skip while a batch job holds it (its load makes the selector slow and
+        # changes what it picks), and never wait long; a phase lookup is worth less than the prompt a session waits on
+        busy = [h["session"] for r in resources.status("lan-llm") for h in r["holders"]]
+        if busy:
+            events.note(skipped="lan_llm_busy")
+            return JSONResponse({"ids": [], "text": "", "skipped": "lan_llm_busy"})
         hits = await asyncio.to_thread(do_recall, situation, scopes, 3, None, min_score=STRICT_MIN_SCORE, count=False,
-                                       timeout=selector.PROMPT_TIMEOUT, cosine_fallback=False, purpose="phase")
+                                       timeout=8.0, cosine_fallback=False, purpose="phase")
         hits = [h for h in hits if h["kind"] != "note" and h["id"][:8] not in exclude]
         events.note(injected_ids=[h["id"][:8] for h in hits])
         text = ("## From memory, for this step\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits)) if hits else ""

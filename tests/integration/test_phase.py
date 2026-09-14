@@ -85,6 +85,25 @@ class PhaseRoute(unittest.TestCase):
         self.assertEqual([i[:8] for i in res["ids"]], [b[:8]])
         self.assertIn("## From memory, for this step", res["text"])
 
+    def test_a_slow_box_does_not_open_the_breaker_for_live_prompts(self):
+        fake_llm.control(mode="sleep", seconds=10)
+        try:
+            for _ in range(3):
+                api.post("/phase", {"session_id": api.sid("Z"), "scope": "repo:test", "situation": f"about to push {time.time()}"}, timeout=30)
+            sel = api.get("/health")[1]["selector"]
+            self.assertEqual((sel["breaker_open_for_s"], sel["consecutive_failures"]), (0, 0), sel)
+        finally:
+            fake_llm.control(reset=True)
+
+    def test_skipped_while_a_batch_job_holds_the_lan_box(self):
+        s = api.sid("Y")
+        api.post("/resource/acquire", {"session_id": s, "resource": "lan-llm", "purpose": "eval"})
+        try:
+            _, res = api.post("/phase", {"session_id": api.sid("X"), "scope": "repo:test", "situation": "about to push"})
+            self.assertEqual(res.get("skipped"), "lan_llm_busy")
+        finally:
+            api.post("/resource/release", {"session_id": s})
+
     def test_nothing_when_the_selector_is_down(self):
         record(f"Phase outage {time.time()}")
         fake_llm.control(mode="unloaded")
