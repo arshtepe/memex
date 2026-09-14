@@ -204,5 +204,13 @@ class StopCheck(unittest.TestCase):
         self.assertIsNone(self.run_hook("All done.", mutated=False))
 
 
+class ActionRuleMatching(unittest.TestCase):
+    def test_git_dash_c_push_matches_a_push_rule(self):
+        import action_rules
+        rule = {"on": [r"bash:\bgit\s+push\b"]}
+        self.assertTrue(action_rules.matches(rule, "Bash", {"command": "git -C /Users/a/platform push origin HEAD"}))
+        self.assertFalse(action_rules.matches(rule, "Bash", {"command": "git -C /Users/a/platform status"}))
+
+
 if __name__ == "__main__":
     unittest.main()

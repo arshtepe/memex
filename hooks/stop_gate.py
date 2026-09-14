@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Stop hook: one decision for the end of a turn, instead of two hooks that each may block.
+
+Priority, at most one block per stop:
+  1. a required step the turn skipped (completion.check: pushed without a local run, PR not watched, ...)
+  2. a done-claim that says nothing about what actually ran (stop_check.decide)
+  3. memories delivered this session with no feedback yet, minus what (1) already settles (completion.infer_feedback)
+
+Why (2026-09-14): stop_check blocked 61 stops that day on wording alone, and the feedback check-in added whole
+turns of memory bookkeeping. Rules that were in the start block were broken anyway, and nothing at the stop said so.
+
+LESSONS_STOP_GATE_MODE:
+    shadow (default)  log the decision; print nothing. stop_check.py and stop_feedback.py keep running as they are.
+    on                print the block; replaces those two hooks in settings.json
+    off               nothing
+Fails open.
+"""
+from __future__ import annotations  # hooks may run under macOS system python 3.9
+
+import hashlib
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import completion  # noqa: E402
+
+MODE = os.environ.get("LESSONS_STOP_GATE_MODE", "shadow")
+STATE = os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.join(os.path.dirname(HERE), "state")
+
+
+def key(session: str) -> str:
+    return hashlib.sha1((session or "nosession").encode()).hexdigest()[:16]
+
+
+def parse(path: str) -> dict:
+    """This turn's and the session's compact actions, the latest ask, feedback already given, the last text."""
+    from stop_check import is_human
+    turn, session, ask, last, reported, uses = [], [], "", "", set(), []
+    for line in open(path, errors="ignore"):
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if m.get("isSidechain"):
+            continue
+        if is_human(m):
+            c = m["message"]["content"]
+            ask = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+            turn, uses = [], []
+            continue
+        c = (m.get("message") or {}).get("content")
+        if m.get("type") == "assistant" and isinstance(c, list):
+            for b in c:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "tool_use":
+                    a = completion.compact(b)
+                    turn.append(a)
+                    session.append(a)
+                    uses.append(b)
+                    if str(b.get("name", "")).endswith("lesson_feedback"):
+                        reported.add(str((b.get("input") or {}).get("id") or "")[:8])
+                elif b.get("type") == "text" and b.get("text", "").strip():
+                    last = b["text"]
+    return {"turn": turn, "session": session, "ask": ask, "last": last, "reported": reported, "uses": uses}
+
+
+def active_filter(server: str, session: str):
+    if os.environ.get("LESSONS_COMPLETION_ACTIVE") == "all":     # tests: the test store has none of the real memories
+        return lambda ids: list(ids)
+    cache: dict[str, bool] = {}
+
+    def active(ids: list[str]) -> list[str]:
+        want = [i for i in ids if i not in cache]
+        if want:
+            try:
+                url = server + "/lessons/brief?" + urllib.parse.urlencode({"ids": ",".join(want), "session": session, "hook": "stop_gate"})
+                with urllib.request.urlopen(url, timeout=2) as r:
+                    got = {b["id"]: b.get("status") == "active" for b in json.loads(r.read().decode())}
+            except Exception:  # noqa: BLE001
+                got = {}
+            for i in want:
+                cache[i] = got.get(i, False)
+        return [i for i in ids if cache.get(i)]
+    return active
+
+
+def main() -> int:
+    if MODE == "off":
+        return 0
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    from hooklog import Run
+    import server_auth
+    from stop_check import decide as claim_decide
+    run = Run("stop_gate", payload)
+    if payload.get("stop_hook_active"):
+        run.done(decision="skipped_already_blocked_once", mode=MODE)
+        return 0
+    path = payload.get("transcript_path") or ""
+    if not path or not os.path.exists(path):
+        run.done(decision="skipped_no_transcript", mode=MODE)
+        return 0
+    sess = payload.get("session_id") or ""
+    t = parse(path)
+    report = payload.get("last_assistant_message") or t["last"]
+    cwd = payload.get("cwd") or os.getcwd()
+    hits = completion.check(t["turn"], t["session"], report, t["ask"], cwd, active_filter(server_auth.SERVER, sess))
+    claim = claim_decide(report, t["uses"], cwd)
+    try:
+        delivered = list(dict.fromkeys(x[:8] for x in open(os.path.join(STATE, "seen", key(sess))).read().split() if x))
+    except OSError:
+        delivered = []
+    pending = [i for i in delivered if i not in t["reported"]]
+    fb = completion.infer_feedback(pending, hits, t["turn"])
+    if hits:
+        kind = "missing_step"
+        reason = ("Before finishing, a required step is missing:\n" +
+                  "\n".join(f"- [{', '.join(h['memories'])}] {h['message']}" for h in hits) +
+                  "\nDo it now, or state in one line why it does not apply, then finish.")
+    elif claim["block"]:
+        kind = "claim_without_evidence"
+        reason = ("Before finishing: your report says the change is done but not what actually ran. State which parts "
+                  "you exercised for real and which are only unit-tested or unverified, in one or two lines, then finish.")
+    else:
+        kind, reason = "pass", ""
+    run.done(decision=("would_block" if MODE != "on" else "blocked") if reason else "pass", mode=MODE, kind=kind,
+             rules=[h["rule"] for h in hits] or None, rule_memories=sorted({m for h in hits for m in h["memories"]}) or None,
+             claim_block=claim["block"] or None, feedback_missed=fb["missed"] or None, feedback_followed=fb["followed"] or None,
+             feedback_unknown=len(fb["unknown"]) or None, turn_actions=len(t["turn"]),
+             report_tail=" ".join(report.split())[-200:] if reason else None)
+    if MODE == "on" and reason:
+        print(json.dumps({"decision": "block", "reason": reason}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:  # noqa: BLE001  a broken gate must never trap a session
+        sys.exit(0)

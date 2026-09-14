@@ -1,0 +1,127 @@
+"""Required steps a finished turn skipped, judged from the tool calls alone (no model).
+
+Each rule comes from stored memories and fires only while one of them is active (live) or existed at the time
+(replay), so retiring the memory retires the rule. Rules read compact action lines ("Bash: <command>",
+"Edit: <path>", "<tool>: <json>"), the same form the offline replay uses, so both judge identically.
+
+Measured 2026-09-14 on the 10 sessions with the most corrections: these were the only leak-free catches of later
+user corrections (asking before read-only GCP, a PR opened and not watched, service edits left uncommitted).
+"""
+from __future__ import annotations  # hooks may run under macOS system python 3.9
+
+import json
+import re
+
+PUSH = re.compile(r"^Bash: .*\bgit(?:\s+-C\s+\S+)?\s+push\b")
+PR_CREATE = re.compile(r"^Bash: .*\bgh pr create\b")
+SERVICE_EDIT = re.compile(r"^(Edit|Write|MultiEdit): .*/platform/services/")
+LIVE_CALL = re.compile(r"(curl .*(localhost|127\.0\.0\.1)|/v4/chats|stream_test|drive.*stream)", re.I)
+GREPTILE_TRIGGER = re.compile(r"@greptileai", re.I)
+PR_WATCH = re.compile(r"^(Monitor: |Bash: .*(gh pr checks|check-runs|gh pr view .*(reviews|comments|body)|greptile))", re.I)
+READY_CLAIM = re.compile(r"(ready (?:for|to) (?:review|merge)|greptile(?:'s)? (?:is )?(?:clean|5/5)|confidence score (?:is )?5/5|"
+                         r"all checks (?:pass|green))", re.I)
+ASK_RO_GCP = re.compile(r"(ok to run|should i run|want me to run|shall i run|run it\?|may i run|okay to run)", re.I)
+RO_GCP = re.compile(r"(gcloud logging read|bq query|gcloud storage (ls|cat|describe)|cloudtrace)", re.I)
+LINEAR_URL = re.compile(r"linear\.app/")
+LINEAR_READ = re.compile(r"(linear-composio\.py|mcp__[^:]*linear)", re.I)
+COMMIT = re.compile(r"^Bash: .*\bgit(?:\s+-C\s+\S+)?\s+commit\b")
+IMPLEMENT = re.compile(r"\b(fix|implement|ticket|feature|add|change|refactor|pr)\b", re.I)
+PENDING_GREPTILE = re.compile(r"(still running|re-?triggered|re-?review (?:is )?(?:requested|running|pending)|waiting (?:for|on) greptile|"
+                              r"\b[1-4]/5\b|not (?:yet )?5/5|will (?:wait|watch|report)|once greptile)", re.I)
+
+# rule code -> (source memories, what the block tells the session)
+RULES = {
+    "H1": (["4b899107", "e6fa0a68", "8d1c4e3e", "84135e5f"],
+           "You pushed or opened a PR after editing a service, with no local API run after the last edit. Boot the "
+           "service and drive the real API for this round of changes, or say plainly why it cannot run locally."),
+    "H2": (["65b9e229", "3a9565e7", "6a38f0d5", "32c77ba3", "d6dfb14f"],
+           "You pushed to a platform branch and did not re-trigger Greptile. Comment @greptileai on the PR and confirm "
+           "the new check-run started after the comment."),
+    "H3": (["32c77ba3", "d6dfb14f"],
+           "You opened a PR and ended the turn without watching its checks or Greptile score. Start a watch on the PR's "
+           "checks and score before finishing."),
+    "H4": (["32c77ba3", "65b9e229", "97fe2101"],
+           "Your report says the PR is ready or clean, but nothing this turn read its checks or Greptile score. Read "
+           "them before claiming it."),
+    "H5": (["62a251cb", "2dd6616d", "493c1601", "33ec816a"],
+           "You are asking permission for a read-only GCP query. Read-only gcloud/bq queries run without asking: run it."),
+    "H6": (["717e1054"],
+           "The task links a Linear ticket that was never read. Read it (Linear MCP or ~/.claude/bin/linear-composio.py) "
+           "before concluding."),
+    "H7": (["d6dfb14f", "c0f93126"],
+           "You changed platform services in an implementation task and ended with nothing committed and no reason "
+           "given. Follow the feature flow (ship-platform-feature) or say why it stops here."),
+    "H8": (["32c77ba3", "fd957b7d"],
+           "The turn ends while Greptile is still re-reviewing or below 5/5. Keep going until it is 5/5 and CI has "
+           "settled, or say what blocks it."),
+}
+
+
+def compact(block: dict) -> str:
+    name, inp = block.get("name", "?"), block.get("input") or {}
+    if name == "Bash":
+        return "Bash: " + " ".join((inp.get("command") or "").split())[:220]
+    if name in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Read"):
+        return f"{name}: {inp.get('file_path') or inp.get('notebook_path') or ''}"
+    return f"{name}: " + json.dumps(inp, ensure_ascii=False)[:180]
+
+
+def check(turn_actions: list[str], session_actions: list[str], report: str, ask: str, cwd: str,
+          active) -> list[dict]:
+    """[{rule, memories, message}] for the required steps this finished turn skipped. `active(ids) -> list` returns
+    which of the source memories count (active now, or existed at the time in a replay)."""
+    acts = turn_actions
+    platform = "/platform" in (cwd or "") or any("/platform/" in a for a in acts)
+    hits = []
+
+    def hit(code: str, why: str) -> None:
+        src = active(RULES[code][0])
+        if src:
+            hits.append({"rule": code, "memories": src, "why": why, "message": RULES[code][1]})
+
+    start = len(session_actions) - len(acts)
+    for k, a in enumerate(acts):
+        if PUSH.search(a) or PR_CREATE.search(a):
+            before = session_actions[:start + k]
+            last_edit = max((j for j, b in enumerate(before) if SERVICE_EDIT.search(b)), default=None)
+            if last_edit is not None and not any(LIVE_CALL.search(b) for b in before[last_edit:]):
+                hit("H1", "push or PR after a service edit with no local API call since")
+            break
+    pushes = [k for k, a in enumerate(acts) if PUSH.search(a)]
+    if platform and pushes and not any(GREPTILE_TRIGGER.search(a) for a in acts[pushes[-1]:]) \
+            and not any(PR_CREATE.search(a) for a in acts):
+        hit("H2", "push with no @greptileai after it")
+    prs = [k for k, a in enumerate(acts) if PR_CREATE.search(a)]
+    if platform and prs and not any(PR_WATCH.search(a) for a in acts[prs[-1]:]):
+        hit("H3", "gh pr create with no watch of checks afterwards")
+    m = READY_CLAIM.search(report or "")
+    if m and not any(PR_WATCH.search(a) for a in acts):
+        hit("H4", f"report says '{m.group(0)}' with no checks read this turn")
+    if ASK_RO_GCP.search((report or "")[-600:]) and RO_GCP.search(report or ""):
+        hit("H5", "report asks before a read-only GCP query")
+    if LINEAR_URL.search(ask or "") and not any(LINEAR_READ.search(a) for a in session_actions):
+        hit("H6", "Linear ticket linked, never read")
+    if platform and IMPLEMENT.search(ask or "") and any(SERVICE_EDIT.search(a) for a in acts) \
+            and not any(COMMIT.search(a) for a in acts) \
+            and not re.search(r"\b(not committed|uncommitted|didn't commit|did not commit|left unstaged|no commit)\b", report or "", re.I):
+        hit("H7", "service edits this turn, no commit, no reason given")
+    if platform and any(GREPTILE_TRIGGER.search(a) or PR_WATCH.search(a) for a in acts) and PENDING_GREPTILE.search(report or ""):
+        hit("H8", "turn ends with Greptile pending or below 5/5")
+    return hits
+
+
+def infer_feedback(delivered: list[str], hits: list[dict], turn_actions: list[str]) -> dict:
+    """Feedback the stop gate can state without asking: a delivered memory behind a fired rule was missed; one behind
+    a rule whose moment happened this turn and did not fire was followed. The rest stay unknown."""
+    fired = {m for h in hits for m in h["memories"]}
+    moments = {
+        "H1": any(PUSH.search(a) or PR_CREATE.search(a) for a in turn_actions),
+        "H2": any(PUSH.search(a) for a in turn_actions),
+        "H3": any(PR_CREATE.search(a) for a in turn_actions),
+        "H7": any(SERVICE_EDIT.search(a) for a in turn_actions),
+    }
+    followed = {m for code, happened in moments.items() if happened for m in RULES[code][0]} - fired
+    out = {"missed": [], "followed": [], "unknown": []}
+    for i in delivered:
+        out["missed" if i in fired else "followed" if i in followed else "unknown"].append(i)
+    return out

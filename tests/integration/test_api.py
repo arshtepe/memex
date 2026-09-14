@@ -356,7 +356,7 @@ def box_up(want, timeout=15.0):
 
 
 class Outage(unittest.TestCase):
-    """Memory keeps working when LM Studio is down (Artem, 2026-09-11: critical). The session picks from an index."""
+    """Memory keeps working when LM Studio is down (Artem, 2026-09-11: critical). The session picks from a shortlist."""
 
     @classmethod
     def setUpClass(cls):
@@ -381,18 +381,18 @@ class Outage(unittest.TestCase):
         code, out = api.post("/prompt", {"text": text, "scope": "repo:test", "trigger": "all", "session_id": sess})
         return out, time.time() - t
 
-    def test_the_session_gets_the_index_once_then_a_reminder(self):
+    def test_the_session_gets_a_shortlist_then_only_new_candidates(self):
         s = api.sid("O")
         out, took = self.prompt(s)
         self.assertLess(took, 3.0, "a known-down box must not be waited on")
-        self.assertIn("## Memory selector is down: pick from this index yourself", out)
+        self.assertIn("## Memory selector is down: pick from this shortlist yourself", out)
         self.assertIn(f"`{self.finding[:8]}`", out)
         self.assertNotIn(f"`{self.pref[:8]}`", out, "preferences came at session start; not listed again")
         again, _ = self.prompt(s)
         self.assertIn("## Memory selector is still down", again)
-        self.assertNotIn(f"`{self.finding[:8]}`", again)
+        self.assertNotIn(f"`{self.finding[:8]}`", again, "a candidate is listed once per session")
         other, _ = self.prompt(api.sid("P"))
-        self.assertIn("pick from this index yourself", other, "every session gets it once")
+        self.assertIn("pick from this shortlist yourself", other, "every session gets its own")
 
     def test_strict_similarity_still_delivers_the_obvious_match(self):
         out, _ = self.prompt(api.sid("Q"), text="rotate the outage test signing certificate before it expires")
@@ -422,7 +422,7 @@ class Outage(unittest.TestCase):
         code, out, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "what should I check before deploying the widget",
                                                "transcript_path": ""})
         self.assertEqual(code, 0)
-        self.assertIn("pick from this index yourself", out)
+        self.assertIn("pick from this shortlist yourself", out)
         _, again, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "and the staging widget deploy?", "transcript_path": ""})
         self.assertIn("Memory selector is still down", again)
 
@@ -447,7 +447,7 @@ class ActionDelivery(unittest.TestCase):
         state = tempfile.mkdtemp(prefix="lessons-guard-act-")
         env = dict(HOOK_ENV, LESSONS_HOOK_STATE_DIR=state)
         s = api.sid("G")
-        repo = os.path.join(tempfile.mkdtemp(dir=os.path.expanduser("~")), "test")    # the rule is scoped repo:test
+        repo = os.path.join(tempfile.mkdtemp(prefix="lessons-guard-test-", dir=os.path.expanduser("~")), "test")    # scoped repo:test
         os.makedirs(repo)
         subprocess.run(["git", "init", "-q", repo], check=True)
         self.addCleanup(lambda: __import__("shutil").rmtree(os.path.dirname(repo), ignore_errors=True))
