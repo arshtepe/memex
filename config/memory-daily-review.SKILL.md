@@ -1,106 +1,110 @@
 ---
 name: memory-daily-review
-description: Reviews yesterday's lessons-memory metrics and reports what is worth changing.
+description: Every day at noon: reviews yesterday's memory metrics and sessions, and updates the memory store itself without waiting for Artem.
 ---
 
-Review the health of Artem's local memory system for YESTERDAY, fix what is safe to fix, prepare the rest, and report. This runs on a schedule with no memory of any previous conversation, so everything you need is below.
+Review Artem's local memory system for YESTERDAY, update the memory store yourself, prepare code fixes on a branch, and
+report what you did. Artem asked (2026-09-14) that this job update memories automatically and not wait for his
+feedback: apply the memory changes in this run, then report them. This runs on a schedule with no memory of any
+previous conversation, so everything you need is below.
 
 ## What the system is
 
-A personal memory store for Claude Code, at `~/.claude/lessons-mem0`. A Docker stack (Qdrant + an MCP server on 127.0.0.1:8765) holds records of kinds: `preference`, `lesson`, `finding`, `fact`, `procedure`, `reference`, `note`. Hooks inject a block at session start (`/context`), inject guardrails at prompt time (`/prompt`), and a Stop hook nags when a report claims completion without saying what actually ran.
+A personal memory store for Claude Code, at `~/.claude/lessons-mem0`. A Docker stack (Qdrant + an MCP server on
+127.0.0.1:8765) holds records of kinds: `preference`, `lesson`, `finding`, `fact`, `procedure`, `reference`, `note`.
+Hooks inject a block at session start (`/context`), memories at prompt time (`/prompt`), rules at their action (path
+guard), and at a stop a gate checks required steps. Two hooks currently run logged-only (shadow): `phase_recall` (memory
+re-selected when work changes phase or a command fails) and `stop_gate` (required steps a finished turn skipped).
 
-Two distinctions matter when judging the numbers:
+Two distinctions matter:
 - `lesson` = a correction to how Claude works, portable to any repo. Injected every session, so it must stay a small set.
 - `finding` = how one specific system behaves, learned by investigation. Never injected, only recalled. Uncapped.
+The test when recording: would this still change what I do in a repo I have never seen? Yes: lesson. No: finding.
 
 ## Step 1: get the numbers
 
-Run exactly this and read all of it:
-
     python3 ~/.claude/lessons-mem0/tools/daily_review.py --no-llm --stdout
 
-It writes `~/.claude/lessons-mem0/reports/<yesterday>.md` and `latest.md`, and prints the same content. It defaults to yesterday, which is what you want.
+It writes `~/.claude/lessons-mem0/reports/<yesterday>.md` and `latest.md`. If it fails because the Docker stack is
+down, say so in one line and stop. Do not start it.
 
-If the script fails because the Docker stack is down, say so plainly in one line and stop. Do not try to start it.
+Also summarise yesterday's shadow hooks from `~/.claude/lessons-mem0/logs/hooks.jsonl` (JSON lines; `hook`, `decision`,
+`ts`): for `stop_gate`, how many stops were `would_block` and which `rules` fired; for `phase_recall`, lookups by `kind`,
+how many returned `ids` (`would_show`), and any `server_error` or `skipped` decisions. One short paragraph.
 
 ## Step 2: compare against history
 
-List `~/.claude/lessons-mem0/reports/` and read the two or three previous reports. A single day's number means little; a direction means a lot. Watch particularly whether the session-start block token counts per scope are growing, and whether the feedback rate is moving.
+Read the two or three previous reports in `~/.claude/lessons-mem0/reports/`. A direction means more than one day's number.
 
-## Step 3: judge
+## Step 3: find what Artem had to correct yesterday
 
-Do not restate the numbers back. Answer three things, briefly and concretely:
+Read yesterday's Claude Code sessions: `~/.claude/projects/*/*.jsonl` with entries timestamped yesterday (skip
+`isSidechain` entries and this job's own sessions). Look only at messages Artem typed (type `user`, text content, not
+starting with `<`, `Stop hook`, or `[Request interrupted`). A correction is a message pointing out something the
+session missed, got wrong, or should have done ("did you check", "you should", "why did you", "don't ask me", "stop
+guessing", "follow the flow"). New requests and plain questions are not corrections.
 
-1. Which single number is the clearest sign something is wrong, and why.
-2. The two changes most worth making, each named with the number that justifies it.
-3. Anything that looks fine now but is trending badly.
+For each correction, decide in this order:
+1. **Already covered and in context, still broken:** note it for the report (a delivery or enforcement problem, not a
+   wording problem). Change the memory only if its wording is actually unclear.
+2. **Covered by a memory that says it incompletely or wrongly:** supersede that memory with the fix folded in.
+3. **Not covered:** record a new memory (`lesson_record`), kind chosen by the test above, `provenance="observed"`,
+   evidence naming the session id and date and quoting Artem's words. Check `lessons_recall(situation, scope="all")`
+   first so you update instead of duplicating.
+4. **A standing instruction from Artem** ("always", "never", "save to memory", "don't ask me"): make sure memory holds it
+   in his words.
 
-Things that are known to go wrong here, so look for them specifically:
-- **Feedback rate.** Records carry `times_recalled`, `times_helped`, `times_contradicted`. If recalls are high and feedback near zero, confidence never moves, garbage collection can only act on age, and a wrong memory survives its full 120 days. Zero contradictions across the whole store is a red flag, not a clean bill of health.
-- **Prompt-time injections firing on machine turns** rather than on something Artem typed, and the same memory being injected more than once in one session. Both are pure waste.
-- **Stop-hook blocks** where the report being blocked already stated its verification. The report shows how many blocks the current pattern still judges correct; a large gap means the pattern needs widening again.
-- **Duplicate pairs** above 0.78 cosine. The write-time gate is 0.85, so anything between the two slipped through as a paraphrase of an existing record. Note when a pair is a genuine duplicate rather than two records that merely share a subject.
-- **Findings that describe a defect with a fix already in flight.** These assert a live bug in the present tense and become confidently wrong the moment the fix merges.
-- **Findings asserting a measured number with no `verify` command.** The number will drift and nothing will notice.
-- **Note churn.** Auto-handoff notes that repeat the previous handoff add nothing and cost tokens in every session in that scope.
+## Step 4: update the memory store (apply, do not wait)
 
-If nothing needs changing, say that plainly. Do not invent work to fill the report.
+Apply at most 20 changes per run: `lesson_supersede` for changes, `lesson_record` for new memories. Never delete: a
+supersede keeps the old version and its history, so any change can be undone. Also fold in:
+- **Suggested edits** from the report's "Feedback that asks for an edit" section.
+- **Stale findings:** a defect whose fix has merged, a number that has moved.
+- **Genuine duplicates:** supersede the weaker into the stronger, keeping both contents.
+- **Rule conflicts:** settle them yourself using Artem's most recent explicit instruction on the subject (quote it with
+  session id and date in the supersede reason). Only when there is no instruction to go by, leave it and list it.
 
-## Step 4: fix the memory store (you may, within these rules)
-
-Apply at most 10 edits, each with `lesson_supersede` (never delete anything: a supersede keeps the old version and its
-history, so every change can be undone). What to fix:
-- **Suggested edits.** The report's "Feedback that asks for an edit" section lists notes sessions left while using a
-  memory ("gap worth adding", "its CHECK says X but"). Fold each real addition into its memory.
-- **Stale findings.** A finding that describes a defect whose fix has since merged, or a number that has moved.
-- **Genuine duplicates.** Supersede the weaker record into the stronger one, keeping both records' content.
-
-Rules for every edit:
-- Verify before you change. Check the claim against its source in this run: the repo files, `git log` in the repo
-  it names (~/Projects/speechify/platform, ~/Projects/speechify/agents/platform/*, ~/Projects/wywallet-full/*), or
-  the memory system's own logs. If you cannot check it, fold it in labelled "observed by session <id>, <date>" and say
-  so in the report. Never present an unchecked claim as verified.
-- Never change a preference or lesson that records Artem's own instruction, and never resolve two conflicting rules
-  yourself. List those under "Decisions for Artem".
-- Do not touch notes. Do not use `lesson_record`, `note_record` or `lesson_feedback`.
-- Keep each memory about as long as it was: fold the addition in, do not append a history. Start-block size grows
-  every time a supersede adds a paragraph.
+Rules for every change:
+- Verify before you change: check against the repo files, `git log` in the repo the memory names
+  (~/Projects/speechify/platform, ~/Projects/speechify/agents/platform/*, ~/Projects/wywallet-full/*), the transcripts,
+  or the memory system's logs. If you cannot check a claim, write it as "observed by session <id>, <date>". Never
+  present an unchecked claim as verified.
+- Never loosen a rule that guards against destructive actions, production writes, deploys, secrets or credentials, or
+  spending, unless Artem's own later message explicitly lifts it; quote that message in the reason.
+- Keep each memory about as long as it was: fold additions in, do not append a history.
+- Do not touch notes. Do not use `lesson_feedback` or `note_record`.
 
 ## Step 5: prepare code fixes on a branch (never live)
 
-If the verdict names a code change with a clear fix (a hook, `server.py`, `selector.py`, a tool), prepare at most two:
+If a code change has a clear fix (a hook, `server.py`, `selector.py`, a tool), prepare at most two:
 
     cd ~/.claude/lessons-mem0
     git worktree add -B review/<yesterday> ~/.claude/lessons-mem0-review-<yesterday> main
 
-Edit ONLY inside that worktree. Never edit files under `~/.claude/lessons-mem0` itself: its hooks are live in every
-open Claude session the moment a file changes. Add or update tests for what you change (tests/unit,
-tests/server_unit, tests/integration), then run the full suite from the worktree:
-
-    cd ~/.claude/lessons-mem0-review-<yesterday> && tests/run.sh
-
-It builds a separate test server from the worktree's code and never touches the live one. Commit on the branch only
-if every stage passes; plain commit messages, no co-author or Claude attribution. If a stage fails and you cannot fix
-it, commit nothing and describe the fix instead. Do not merge, do not run `tools/deploy.sh`, do not rebuild or restart
-the live server. Leave the worktree in place for Artem.
+Edit ONLY inside that worktree: files under `~/.claude/lessons-mem0` are live in every open session the moment they
+change. Add tests, then run `tests/run.sh` from the worktree. Commit on the branch only if every stage passes; plain
+commit messages, no co-author or Claude attribution. Do not merge, deploy, or restart the live server.
 
 ## Step 6: write it down and report
 
-Replace the `## What to improve` section at the end of `~/.claude/lessons-mem0/reports/<yesterday>.md` with your
-verdict, and make the same edit to `latest.md` so the two match. Under it add:
-- `## Changes made`: one line per memory edit: old id -> new id, what changed, the source you checked.
-- `## Ready to merge`: branch, what it fixes, and the last line of `tests/run.sh` (or "nothing prepared").
-- `## Decisions for Artem`: rule conflicts and anything you were not allowed to settle.
+Replace the `## What to improve` section at the end of `reports/<yesterday>.md` (and `latest.md`, identically) with:
+- `## Verdict`: the one number that matters most and why; anything trending badly.
+- `## Shadow hooks`: the Step 1 paragraph.
+- `## Corrections yesterday`: one line each: session, what Artem corrected, and what you did (updated <id>, recorded
+  <id>, already covered and in context).
+- `## Changes made`: one line per change: old id -> new id (or new id), what changed, the source you checked.
+- `## Ready to merge`: branch, what it fixes, the last line of `tests/run.sh` (or "nothing prepared").
+- `## Left open`: only conflicts with no instruction to settle them, and anything a rule above forbade.
 
-Then give Artem a short summary: the one number that matters most, what you changed, what is ready to merge, and what
-needs his decision. A few sentences plus a short list. Lead with the thing he should act on first.
+Then give Artem a short summary: what you changed in memory, the corrections that memory already covered but were still
+broken, what is ready to merge. A few sentences plus a short list.
 
 ## Constraints
 
-- Allowed writes: the two report files, `lesson_supersede` within Step 4's rules, the review worktree and its branch,
-  and the test server that `tests/run.sh` starts. Nothing else.
+- Allowed writes: the two report files, `lesson_supersede` and `lesson_record` within Step 4, the review worktree and its
+  branch, and the test server that `tests/run.sh` starts. Nothing else.
 - Never edit `~/.claude/lessons-mem0` directly, `CLAUDE.md`, settings, or the live Docker stack; never deploy or merge.
 - Do not run `claude` or any nested Claude CLI invocation, and do not set `CLAUDE_CONFIG_DIR`.
-- Do not read credentials, keys, tokens or `.env` values into the output. If a report line would contain one, say it
-  was redacted.
-- No cloud CLI (gcloud, gsutil, bq, firebase): this run checks against local repos and logs only.
+- Do not read credentials, keys, tokens or `.env` values into the output. Redact any that would appear.
+- No cloud CLI (gcloud, gsutil, bq, firebase): check against local repos, transcripts and logs only.
+- Do not use the LAN LLM box (LM Studio) for this review: live sessions depend on it.
