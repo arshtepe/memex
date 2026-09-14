@@ -209,8 +209,8 @@ def main() -> int:
     if event in ("post", "fail") and MODE != "on":
         # learn the real PostToolUse shape once per session: failure detection reads an exit code if one is sent
         st0 = load_state(payload.get("session_id") or "")
-        if not st0.get("keys_logged"):
-            st0["keys_logged"] = True
+        if not st0.get("keys_logged_" + event):
+            st0["keys_logged_" + event] = True
             save_state(payload.get("session_id") or "", st0)
             tr = payload.get("tool_response")
             from hooklog import Run
