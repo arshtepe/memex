@@ -98,6 +98,7 @@ _last_error: str = ""
 # BREAKER_FAILS consecutive failures, user-facing calls skip the selector for BREAKER_OPEN_S; the background
 # keeper keeps probing and closes it the moment the model answers again.
 _breaker = {"fails": 0, "open_until": 0.0}
+BACKGROUND = {"phase"}     # lookups no session waits on: their failures must not touch the box state or the breaker
 
 
 def _key() -> str:
@@ -367,7 +368,15 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
                 detail = e.read().decode()[:300]      # LM Studio says "No models loaded" in the body, not the status
             except Exception:  # noqa: BLE001
                 pass
-        _last_error = f"{type(e).__name__}: {e}" + (f" | {detail}" if detail else "")
+        err = f"{type(e).__name__}: {e}" + (f" | {detail}" if detail else "")
+        if purpose in BACKGROUND:
+            # a background lookup (phase recall) never marks the box down or opens the breaker: on 2026-09-14 two
+            # phase lookups timing out on a busy box opened the breaker and put every live session on the fallback
+            if events:
+                events.emit("selector.call", ok=False, model=MODEL, error=err, purpose=purpose, kind=kind,
+                            ms=round((time.perf_counter() - t0) * 1000), timeout_s=timeout or TIMEOUT, background=True)
+            return None
+        _last_error = err
         if "No models loaded" in detail or "Connection refused" in str(e) or not reachable():
             _set_box(False, "no model loaded" if "No models loaded" in detail else "unreachable")
         _breaker["fails"] += 1
@@ -381,10 +390,11 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
                         ms=round((time.perf_counter() - t0) * 1000), timeout_s=timeout or TIMEOUT,
                         index_age_s=index_age)
         return None
-    _last_error = ""
-    if _breaker["open_until"] and events:
-        events.emit("selector.breaker", state="closed", after_fails=_breaker["fails"], by=purpose)
-    _breaker.update({"fails": 0, "open_until": 0.0})
+    if purpose not in BACKGROUND:              # a background success says nothing about the prompt path either
+        _last_error = ""
+        if _breaker["open_until"] and events:
+            events.emit("selector.breaker", state="closed", after_fails=_breaker["fails"], by=purpose)
+        _breaker.update({"fails": 0, "open_until": 0.0})
     usage = d.get("usage") or {}
     ptd = usage.get("prompt_tokens_details") or {}
     if re.search(r"\bNONE\b", text, re.I) and not re.search(r"\b[0-9a-f]{8}\b", text):
