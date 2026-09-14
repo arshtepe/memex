@@ -286,11 +286,14 @@ class Hooks(unittest.TestCase):
 
     def test_user_prompt_delivers_and_skips_machine_turns(self):
         mid = record(f"Hook delivery test {time.time()}", "rule", kind="finding")
-        fake_llm.control(mode="ids", ids=[mid[:8]])
+        # a delivery, not an outage shortlist line: the shortlist is not deduped, so a box that comes back up between
+        # the two prompts made this flaky (2026-09-14)
+        self.assertTrue(box_up(True, timeout=20) and index_has(mid), "selector up with the new memory indexed")
+        fake_llm.control(mode="ids", ids=[mid[:8]])          # index_has leaves the fake answering NONE
         s = api.sid("H")
         code, out, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "the hook delivery test case", "transcript_path": ""})
         self.assertEqual(code, 0)
-        self.assertIn(mid[:8], out)
+        self.assertIn(f"- [{mid[:8]}", out)
         _, again, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "the hook delivery test case", "transcript_path": ""})
         self.assertNotIn(mid[:8], again, "never delivered twice to one session")
         _, machine, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "<task-notification>done</task-notification>"})
