@@ -1,2 +1,3 @@
 #!/bin/sh
-ln -sf ../../tools/pre-commit "$(git rev-parse --git-dir)/hooks/pre-commit" && echo installed
+d="$(git rev-parse --git-dir)/hooks"
+ln -sf ../../tools/pre-commit "$d/pre-commit" && ln -sf ../../tools/pre-push "$d/pre-push" && echo installed

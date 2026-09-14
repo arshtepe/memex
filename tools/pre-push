@@ -1,0 +1,35 @@
+#!/bin/sh
+# Refuse any push that is not made as Artem's personal GitHub account to his own repo.
+#
+# Why (2026-09-14): the first push to arshtepe/memex went through `git@github.com`, which on this Mac authenticates
+# with the Speechify work key (ArtSpeechify). This repo holds private memory tooling and must never be pushed with, or
+# to, the Speechify account. The personal key is behind the `github-private` host alias in ~/.ssh/config.
+#
+# Checks, from what GitHub itself answers, not from the URL alone:
+#   1. the remote is SSH and its owner is arshtepe
+#   2. `ssh -T git@<host>` greets arshtepe
+# Installed by tools/install-git-hooks.sh. Git passes: $1 = remote name, $2 = remote URL.
+
+WANT=arshtepe
+url="$2"
+
+case "$url" in
+  git@*:*) host="${url#git@}"; host="${host%%:*}"; path="${url#*:}" ;;
+  ssh://git@*/*) rest="${url#ssh://git@}"; host="${rest%%/*}"; path="${rest#*/}" ;;
+  *) echo "pre-push: refusing $url: push only over SSH as $WANT (git@github-private:$WANT/<repo>.git)" >&2; exit 1 ;;
+esac
+
+owner="${path%%/*}"
+if [ "$owner" != "$WANT" ]; then
+  echo "pre-push: refusing: the remote's owner is '$owner', not $WANT" >&2
+  exit 1
+fi
+
+greeting=$(ssh -T -o BatchMode=yes -o ConnectTimeout=10 "git@$host" 2>&1)
+user=$(printf '%s' "$greeting" | sed -n 's/^Hi \([^!]*\)!.*/\1/p' | head -1)
+if [ "$user" != "$WANT" ]; then
+  echo "pre-push: refusing: git@$host authenticates as '${user:-unknown}', not $WANT." >&2
+  echo "          Use the personal alias: git remote set-url $1 git@github-private:$WANT/${path#*/}" >&2
+  exit 1
+fi
+exit 0
