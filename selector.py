@@ -30,8 +30,22 @@ try:
 except Exception:  # noqa: BLE001  (lets eval/run_eval.py import this module outside the container)
     events = None
 
+def lm_studio_url(default: str = "http://127.0.0.1:1234/v1") -> str:
+    """The LM Studio address: $LM_STUDIO_URL, else the repo's .env (the one place it is set), else a local default."""
+    if os.environ.get("LM_STUDIO_URL"):
+        return os.environ["LM_STUDIO_URL"]
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")) as fh:
+            for line in fh:
+                if line.strip().startswith("LM_STUDIO_URL="):
+                    return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return default
+
+
 ENABLED = os.environ.get("LESSONS_SELECTOR", "1") not in ("0", "false", "")
-URL = os.environ.get("LESSONS_SELECTOR_URL", "http://192.168.31.151:1234/v1")
+URL = os.environ.get("LESSONS_SELECTOR_URL") or lm_studio_url()
 MODEL = os.environ.get("LESSONS_SELECTOR_MODEL", "qwen/qwen3.8-27b")
 KEY_FILE = os.environ.get("LESSONS_SELECTOR_KEY_FILE", "/run/secrets/llm_key")
 TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_TIMEOUT", "15"))          # model-initiated recall

@@ -48,7 +48,7 @@ CORRECTION = re.compile(r"\b(you should (already )?know|should know|are you sure
                         r"i told you|i asked)\b", re.I)
 SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
-LLM_URL = os.environ.get("LESSONS_JUDGE_URL", "http://192.168.31.151:1234/v1")
+LLM_URL = os.environ.get("LESSONS_JUDGE_URL") or __import__("selector").lm_studio_url()
 LLM_MODEL = os.environ.get("LESSONS_JUDGE_MODEL", "qwen/qwen3.8-27b")
 KEY_FILE = os.path.join(ROOT, ".llm_key")
 MIN_CONFIDENCE = 0.7

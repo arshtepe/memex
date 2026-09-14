@@ -39,7 +39,7 @@ services:
       - LLM_MODEL=qwen2.5:0.5b
       - MEM0_TELEMETRY=false
       - LESSONS_SELECTOR=1
-      - LESSONS_SELECTOR_URL=http://192.168.31.151:1234/v1
+      - LESSONS_SELECTOR_URL=${LM_STUDIO_URL}          # set in .env, the one place the LM Studio address lives
       - LESSONS_SELECTOR_MODEL=qwen/qwen3.8-27b
       - LESSONS_SELECTOR_KEY_FILE=/run/secrets/llm_key
       - LESSONS_LOG_DIR=/logs

@@ -8,7 +8,7 @@
     },
     "lan-llm": {
       "capacity": 1,
-      "about": "LM Studio box 192.168.31.151. The live memory selector shares it, and load changes what it picks, so batch jobs (judge, eval, benchmarks) hold this. Live selector calls do not."
+      "about": "LM Studio box (address in .env as LM_STUDIO_URL). The live memory selector shares it, and load changes what it picks, so batch jobs (judge, eval, benchmarks) hold this. Live selector calls do not."
     }
   }
 }

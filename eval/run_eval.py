@@ -100,7 +100,9 @@ def parse_ids(text: str) -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base-url", default=os.environ.get("LESSONS_EVAL_URL", "http://192.168.31.151:1234/v1"))
+    sys.path.insert(0, ROOT)
+    import selector
+    ap.add_argument("--base-url", default=os.environ.get("LESSONS_EVAL_URL") or selector.lm_studio_url())
     ap.add_argument("--model", default=os.environ.get("LESSONS_EVAL_MODEL", "qwen/qwen3.8-27b"))
     ap.add_argument("--key-file", default=os.path.join(ROOT, ".llm_key"))
     ap.add_argument("--cases", default=os.path.join(HERE, "cases.json"))
