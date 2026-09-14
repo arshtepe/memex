@@ -1,14 +1,16 @@
-"""sync.py identity, pairing code and transport. Runs in the test container: keys and certificates need `cryptography`.
+"""sync/transport.py: identity, pairing code and signed, pinned transport. Runs in the test container: keys and
+certificates need `cryptography`.
 
-Two servers are simulated in one process by loading sync.py twice as separate modules, each with its own node
-name, database and key directory. PBKDF2 rounds are lowered for speed; the protocol is the same.
+Two servers are simulated in one process by importing the sync package once per server, each with its own node name,
+database and key directory. PBKDF2 rounds are lowered for speed; the protocol is the same.
 """
 from __future__ import annotations
 
-import importlib.util
+import importlib
 import json
 import os
 import ssl
+import sys
 import tempfile
 import threading
 import time
@@ -16,16 +18,22 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ROOT = "/app" if os.path.exists("/app/server.py") else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
 
 
 def node(name: str):
+    """A separate copy of sync.transport (and the engine it is bound to) for one simulated server."""
     d = tempfile.mkdtemp(prefix=f"lessons-{name}-")
     os.environ.update({"LESSONS_SYNC_DB": os.path.join(d, "sync.sqlite"), "LESSONS_TLS_DIR": os.path.join(d, "tls"),
                        "LESSONS_NODE_ID": name, "LESSONS_PAIR_PBKDF2_ROUNDS": "1000"})
-    spec = importlib.util.spec_from_file_location(f"sync_{name}_{os.urandom(3).hex()}", os.path.join(ROOT, "sync.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    ours = lambda k: k == "sync" or k.startswith("sync.")  # noqa: E731
+    saved = {k: sys.modules.pop(k) for k in list(sys.modules) if ours(k)}
+    try:
+        return importlib.import_module("sync.transport")
+    finally:
+        for k in [k for k in sys.modules if ours(k)]:
+            del sys.modules[k]
+        sys.modules.update(saved)
 
 
 def wire(responder, cert_seen=None):

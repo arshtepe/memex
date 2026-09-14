@@ -2,7 +2,7 @@
 
 Each machine runs its own full server (docs/SETUP.md sections 2 to 6 as a host). Sessions on each machine talk to their
 own server on loopback, so memory keeps working when the other machine is off or the network is down. The servers
-replicate every memory write to each other in the background (sync.py) over port 8767.
+replicate every memory write to each other in the background over port 8767 (`sync/`, with the memory-specific rules in `memory_sync.py`).
 
 This is different from docs/other-devices.md, where a device runs no server and every call goes to one host.
 
