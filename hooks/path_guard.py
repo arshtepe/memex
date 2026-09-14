@@ -28,9 +28,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import pathkey  # noqa: E402  (shared with the server: one idea of what a path is)
 from hooklog import Run  # noqa: E402
-import server_auth  # noqa: E402,F401  adds this device's token to memory-server requests
+import server_auth  # noqa: E402  adds this device's token to memory-server requests
 
-SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
 
 _DEFAULT_SKIP = ["/dev/", "/tmp/", "/private/tmp/", "/private/var/", "/var/folders/", "C:/Windows/"]
 for _v in ("TEMP", "TMP", "TMPDIR"):                       # the OS temp dir, whatever it is called here

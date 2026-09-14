@@ -1,5 +1,8 @@
 # lessons-mem0
 
+Setting it up on a new machine (written for an LLM agent to follow, with the questions to ask first):
+[docs/SETUP.md](docs/SETUP.md). Other devices on the network: [docs/other-devices.md](docs/other-devices.md).
+
 Local, personal memory for Claude Code: what Artem wants, what broke before, what is true about this
 machine and these projects, and what a session was in the middle of. Everything runs in Docker on this
 Mac; nothing leaves it.

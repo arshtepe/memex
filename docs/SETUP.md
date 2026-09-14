@@ -1,0 +1,192 @@
+# Setting up lessons-mem0 from scratch (instructions for an LLM agent)
+
+You are a Claude Code session asked to install this memory system on a machine. Read this whole file first, ask the
+questions in section 1, then do sections 2 to 9 in order. Verify each step before the next one: every step ends with a
+check you must actually run. Stop and tell the user when a check fails; do not work around it.
+
+Ground rules while you do this:
+- Never read a secret into the conversation. The LM Studio key and device tokens go into files the user fills, or
+  files a tool writes; you only ever handle their paths. If the user pastes a secret, save it straight to the file it
+  belongs in (chmod 600) and stop repeating it.
+- Merge into the user's existing Claude Code config (`settings.json`, `CLAUDE.md`, `.claude.json`); never overwrite.
+  Back each file up first (`cp file file.bak.$(date +%s)`).
+- The repo must live at `~/.claude/lessons-mem0`. Hooks, CLAUDE.md and several defaults use that path.
+
+## What you are installing
+
+- A Docker stack: Qdrant (vector store, `127.0.0.1:6333`), Ollama (embeddings only, `nomic-embed-text`), and the
+  `lessons` server: MCP at `/mcp` plus the HTTP routes the hooks call. Port 8765 is loopback-only and needs no token;
+  port 8766 is for other devices and needs a per-device token (bound to loopback until opened on purpose).
+- Claude Code hooks (`hooks/`): session start block, per-prompt memory selection, the path guard (coordination
+  between sessions and memories delivered at their action), Stop checks, handoff notes on session end.
+- An optional local LLM (LM Studio) that picks which memories fit each prompt. Without it everything still works:
+  sessions get an index to pick from and a strict similarity-search safety net.
+
+Two roles: a HOST runs the Docker stack; a CLIENT device only has the repo (hooks and tools) and talks to a host over
+the LAN. Sections marked *(host)* or *(client)* apply to one role only.
+
+## 1. Ask the user first
+
+Ask these in one message, grouped, and wait for the answers. Offer the default in brackets so a short reply works.
+
+1. **Role.** Is this machine the host that runs the server, or a client that connects to an existing host? If a
+   client: the host's LAN address, and the device name to use (e.g. `macbook-air`).
+2. **Where the repo comes from.** It has no git remote by default: a path on this machine, a git URL, or a copy to
+   make from the host (e.g. `rsync`/AirDrop of `~/.claude/lessons-mem0` without `logs/ state/ secrets/ .venv/`).
+3. **Existing memories.** Start empty, or migrate the store from an old host? If migrating: can the user run a
+   command on the old host (to export the Qdrant volume), and should the memory owner id stay the same [`artem`]?
+4. **Local model for memory selection** *(host)*. Is LM Studio (or another OpenAI-compatible server) available?
+   Its address and port [`http://127.0.0.1:1234/v1`], the loaded model id [`qwen/qwen3.8-27b`], and whether it
+   requires an API key. If it does, ask the user to put the key into `~/.claude/lessons-mem0/.llm_key` themselves,
+   or to tell you where the key file already is. Or: no local model (fallbacks only).
+5. **Claude accounts on this machine.** Which Claude Code config dirs are in use: the default (`~/.claude`,
+   `~/.claude.json`) and any `CLAUDE_CONFIG_DIR=...` ones (e.g. a work account behind a shell alias)? Hooks and the
+   MCP server are registered per config dir. Is `settings.json` shared between them (symlink) or separate?
+6. **Existing Claude Code config.** Are there hooks in `settings.json` or rules in `~/.claude/CLAUDE.md` already?
+   Merge with them [yes]. What name should `CLAUDE.md` use for the user (the shipped copy says "Artem")?
+7. **Projects and scopes.** Which git remote owners or repos belong to which organisation, e.g.
+   `SpeechifyInc/ -> org:speechify`, `myname/ -> org:personal`? Any repo whose scope name should differ from its
+   remote name? Any folders without a git remote that still belong to an organisation?
+8. **Coordination policy.** Repos where work is strictly one branch per checkout [none], and shared machine
+   resources sessions must take turns on (a GPU, a device) [`gpu`, `lan-llm`].
+9. **Workspace pool** (optional). Should sessions be able to take or clone their own checkouts under
+   `~/automation-space`? Which repos (remote URL, default branch, existing checkouts to reuse, clone limit)?
+10. **Other devices** *(host)*. Will other machines use this server over the LAN? Their names (one token each). Is
+    the network trusted, or should they connect over a VPN such as Tailscale (the LAN port is plain HTTP)?
+11. **Daily review** (optional). Schedule the daily memory review in the Claude desktop app? It runs a Claude
+    session, so it uses that account's usage. Which account and what time [12:07]?
+12. **Development tooling.** Install the test suite's linter (`pyflakes` in a repo-local `.venv`) and the git
+    pre-commit hook [yes]?
+
+## 2. Prerequisites
+
+Check what is there; install nothing without saying what and why.
+
+- *(host)* Docker with Compose: `docker compose version`. Ports 8765, 8766 and 6333 free on loopback:
+  `lsof -nP -iTCP -sTCP:LISTEN | grep -E ':(8765|8766|6333) '` prints nothing.
+- Python 3 on PATH as `python3` (hooks must run on Python 3.9+; macOS `/usr/bin/python3` is fine): `python3 --version`.
+- git: `git --version`. Claude Code: `claude --version`.
+
+Check: all commands above succeed.
+
+## 3. Get the repo
+
+Put it at `~/.claude/lessons-mem0` from the source the user gave (question 2). Then:
+
+    cd ~/.claude/lessons-mem0
+    git init -q 2>/dev/null; git status --short | head     # it should already be a repo; this only confirms it
+    mkdir -p secrets logs state
+    touch .llm_key && chmod 600 .llm_key                   # must exist: compose mounts it, empty means "no key"
+    cp .env.example .env                                   # then edit LM_STUDIO_URL (section 4)
+
+Check: `ls ~/.claude/lessons-mem0/server.py ~/.claude/lessons-mem0/hooks/path_guard.py` both exist.
+
+## 4. Configure *(host)*
+
+Edit only what the answers require.
+
+- `.env`: `LM_STUDIO_URL=<answer 4>`. With no local model, leave the default; the server treats it as down and uses
+  the fallbacks. If LM Studio runs on this same Mac, use `http://host.docker.internal:1234/v1` (the server runs in
+  Docker, where 127.0.0.1 is the container itself).
+- `.llm_key`: filled by the user (answer 4), or left empty when the server needs no key. Do not open it.
+- `docker-compose.yml`: `LESSONS_USER` (answer 3; keep the old value when migrating, or memories will not be found),
+  `LESSONS_SELECTOR_MODEL` (answer 4).
+- `scopes.json`: `remotes` from answer 7 (first match wins, owner prefixes like `SpeechifyInc/`), `repo_aliases`
+  for renamed scopes, `paths` for folders without a remote.
+- `policy.json`: repos from answer 8 that are `per_branch`. `resources.json`: resources from answer 8.
+- `~/automation-space/config.json` (answer 9): copy `config/automation-space.config.json` and replace the repos.
+
+Check: `python3 -c "import json;[json.load(open(f)) for f in ('scopes.json','policy.json','resources.json')]"`
+prints nothing, and `docker compose config --quiet` succeeds.
+
+## 5. Start the server *(host)*
+
+    cd ~/.claude/lessons-mem0
+    docker compose up -d --build          # first run pulls images and the embedding model (a few hundred MB)
+    for i in $(seq 1 120); do curl -sf localhost:8765/health >/dev/null && break; sleep 2; done
+    curl -s localhost:8765/health
+
+Check: `/health` returns `"ok": true`, and `"selector": {... "box_up": true}` if a local model was configured (false
+with `box_reason` explaining why, when it is not reachable: fix the address or key before continuing).
+
+Migrating memories (answer 3): on the OLD host, stop the stack and archive the Qdrant volume; on this host, restore
+it into the same volume name before `docker compose up`, keeping `LESSONS_USER` identical:
+
+    # old host
+    docker compose stop && docker run --rm -v lessons-mem0_qdrant_data:/data -v "$PWD":/out alpine tar czf /out/qdrant.tgz -C /data .
+    # new host, before the first `up` (or after `docker compose down`)
+    docker volume create lessons-mem0_qdrant_data
+    docker run --rm -v lessons-mem0_qdrant_data:/data -v "$PWD":/in alpine sh -c "cd /data && tar xzf /in/qdrant.tgz"
+
+Check after migration: `/health` shows the old host's point count.
+
+## 6. Wire Claude Code
+
+Do this for EVERY config dir from answer 5.
+
+**Hooks.** Merge the `hooks` object from `config/settings.hooks.json` into that config dir's `settings.json`: add
+each entry, keep the user's own hooks, do not duplicate an entry that is already there. The commands use
+`$HOME/.claude/lessons-mem0/hooks/...` and `python3`. Hooks take effect in running sessions at once.
+
+**MCP server.** Register the server at user scope, in that config dir's `.claude.json`:
+
+    # host (and any session on the host)
+    CLAUDE_CONFIG_DIR=<dir or unset> claude mcp add --transport http --scope user lessons http://127.0.0.1:8765/mcp
+
+On a *client*, edit `.claude.json` directly so no token is written into it (the helper reads the token file):
+
+    "lessons": {"type": "http", "url": "http://<host>:8766/mcp",
+                "headersHelper": "python3 $HOME/.claude/lessons-mem0/tools/mcp_headers.py"}
+
+**CLAUDE.md.** Merge `config/CLAUDE.md` into `~/.claude/CLAUDE.md` (answer 6): it explains to every session how
+memory reaches it and how to record. Replace the user's name throughout. If the user keeps their own rules there,
+append this file's sections instead of replacing theirs.
+
+Check: in a NEW Claude Code session, the start shows `# Memories from past sessions` and `**Your session id:`; run
+`claude mcp list` (with the right `CLAUDE_CONFIG_DIR`) and see `lessons` connected.
+
+## 7. Client devices
+
+*(host)*, for each device from answer 10:
+
+    python3 tools/tokens.py create --name <device>     # prints the token ONCE on stderr/stdout; the user copies it
+    LESSONS_LAN_BIND=0.0.0.0 docker compose up -d lessons   # opens 8766 to the LAN; put LESSONS_LAN_BIND in .env
+
+Do not copy the token into the conversation or any file other than the device's token file. `tokens.py revoke --name`
+cuts a device off.
+
+*(client)*, after sections 2, 3 and 6:
+
+    # the user puts the token here (you do not open it)
+    touch ~/.claude/lessons-mem0/.server_token && chmod 600 ~/.claude/lessons-mem0/.server_token
+    # in the shell profile Claude Code starts from
+    export LESSONS_SERVER=http://<host LAN IP or VPN address>:8766
+
+Check from the client: `curl -s -o /dev/null -w '%{http_code}' $LESSONS_SERVER/presence` prints `401` (the port is
+reachable and locked), and a new Claude Code session shows the memory start block; on the host, `/presence` lists the
+session as `on <device>`. Details and the threat model: `docs/other-devices.md`.
+
+## 8. Development tooling and tests *(host)*
+
+Only with answer 12:
+
+    python3 -m venv .venv && .venv/bin/pip install pyflakes
+    sh tools/install-git-hooks.sh          # pre-commit runs the fast test stages
+    tests/run.sh                           # static, unit, server-unit, integration (~4 minutes)
+
+The suite starts its own test server (port 18765/18766, collection `lessons_test`, a fake LLM on 127.0.0.1:18799)
+and never touches the live store. Always deploy later changes through `tools/deploy.sh`, which runs the suite first.
+
+Check: the last line is `ALL STAGES PASSED`.
+
+## 9. Optional: daily review
+
+With answer 11, create a scheduled task in the Claude desktop app (the scheduled-tasks tool) named
+`memory-daily-review`, with the prompt from `config/memory-daily-review.SKILL.md` and the chosen time. It reports on
+yesterday, applies safe memory edits and prepares code fixes on a `review/<date>` branch without merging.
+
+## Final report to the user
+
+State what you ran and what each check printed, one line per section, plus anything skipped and why (for example
+"no local model: sessions use the fallback index"). List the files you changed outside the repo (`settings.json`,
+`.claude.json`, `CLAUDE.md`) with the backup paths.

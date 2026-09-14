@@ -25,9 +25,9 @@ except (AttributeError, ValueError):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from patterns import RISK, constraints_in  # noqa: E402
 from scopes import mentioned_scopes, org_for, repo_for  # noqa: E402
-import server_auth  # noqa: E402,F401  adds this device's token to memory-server requests
+import server_auth  # noqa: E402  adds this device's token to memory-server requests
 
-SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
 
 # Machine-generated turns: CI monitors, task notifications, hook and tool text. Measured 2026-09-09:
 # 25 of 37 prompt-time injections that day fired on these, and the top match was a stale handoff note

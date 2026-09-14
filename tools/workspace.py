@@ -26,9 +26,9 @@ import sys
 import urllib.parse
 import urllib.request
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
-import server_auth  # noqa: E402,F401  adds this device's token to memory-server requests
+import server_auth  # noqa: E402  adds this device's token to memory-server requests
 
-SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")
+SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
 DEFAULT_CONFIG = os.path.expanduser("~/automation-space/config.json")
 DEFAULT_SPEC = {
     "_comment": "Checkouts Claude sessions may use for work. pool: existing checkouts sessions may take when nobody is working in them and they have no uncommitted changes. New clones go to <base>/<repo>/<n>, at most max_clones per repo. clone_args like --filter=blob:none keep big monorepos light. setup: commands run once in a fresh clone.",

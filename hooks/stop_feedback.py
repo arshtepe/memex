@@ -22,9 +22,9 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hooklog import Run  # noqa: E402
-import server_auth  # noqa: E402,F401  adds this device's token to memory-server requests
+import server_auth  # noqa: E402  adds this device's token to memory-server requests
 
-SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
 
 STATE = os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state")
 EVERY = 2            # human prompts between two asks, so a busy session is not asked every turn

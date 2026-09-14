@@ -14,6 +14,10 @@ cd "$(dirname "$0")/.."
 # A review worktree (~/.claude/lessons-mem0-review-*) must reuse the live stack's Qdrant and Ollama, never start a
 # second stack or recreate them: same compose project, and only the test container is (re)built (--no-deps).
 export COMPOSE_PROJECT_NAME=lessons-mem0
+# Git exports these to hooks. Inherited by a test that runs `git init <tmp>`, GIT_DIR makes git re-initialise the
+# REAL repository instead, and set core.bare=true on it: on 2026-09-14 the daily review's worktree commit ran the
+# pre-commit tests and left the main checkout unable to run git status.
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 STAGES=("${@:-static unit server integration}")
 [ "${STAGES[*]}" = "fast" ] && STAGES=(static unit)
 STAGES=(${STAGES[*]})
