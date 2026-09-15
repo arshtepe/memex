@@ -1,5 +1,7 @@
 mem0ai==2.0.20
 mcp==2.1.1
 ollama==0.6.2
+# Only for LESSONS_SELECTOR_PROVIDER=anthropic (native Messages API, so the index prefix can be cached).
+anthropic==1.5.0
 # cryptography >= 47 SIGILLs (exit 132) inside Docker Desktop 20.10's arm64 VM; 46.x is the newest that runs.
 cryptography==46.0.3

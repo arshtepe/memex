@@ -60,17 +60,29 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     STATE.mode = body
             return self._send(200, {"ok": True})
-        if not self.path.endswith("/chat/completions"):
+        anthropic = self.path.endswith("/v1/messages")
+        if not (anthropic or self.path.endswith("/chat/completions")):
             return self._send(404, {"error": "no such path"})
         with STATE.lock:
-            STATE.requests.append(body)
+            # the headers ride along so a test can check the key was sent, never its value
+            STATE.requests.append(dict(body, _auth=bool(self.headers.get("x-api-key") or self.headers.get("Authorization"))))
             mode = dict(STATE.mode)
         m = mode.get("mode")
         if m == "error":
-            return self._send(int(mode.get("status") or 500), {"error": {"message": "fake failure"}})
+            err = {"type": "error", "error": {"type": "api_error", "message": "fake failure"}} if anthropic else \
+                {"error": {"message": "fake failure"}}
+            return self._send(int(mode.get("status") or 500), err)
         if m == "sleep":
             time.sleep(float(mode.get("seconds") or 1))
         text = ", ".join(mode.get("ids") or []) if m == "ids" else "NONE"
+        if anthropic:                      # the Messages API shape the anthropic SDK parses
+            refusal = m == "refusal"
+            return self._send(200, {
+                "id": "msg_fake", "type": "message", "role": "assistant", "model": body.get("model", "fake"),
+                "content": [] if refusal else [{"type": "text", "text": text}],
+                "stop_reason": "refusal" if refusal else "end_turn", "stop_sequence": None,
+                "usage": {"input_tokens": 12, "output_tokens": 3, "cache_read_input_tokens": 100,
+                          "cache_creation_input_tokens": 0}})
         self._send(200, {"choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
                          "usage": {"prompt_tokens": 10, "completion_tokens": 3}})
 

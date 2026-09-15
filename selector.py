@@ -48,6 +48,32 @@ ENABLED = os.environ.get("LESSONS_SELECTOR", "1") not in ("0", "false", "")
 URL = os.environ.get("LESSONS_SELECTOR_URL") or lm_studio_url()
 MODEL = os.environ.get("LESSONS_SELECTOR_MODEL", "qwen/qwen3.8-27b")
 KEY_FILE = os.environ.get("LESSONS_SELECTOR_KEY_FILE", "/run/secrets/llm_key")
+# Which API the selector speaks.
+#   openai     any server with the OpenAI-compatible Chat Completions API (POST <URL>/chat/completions): LM Studio,
+#              Ollama, vLLM, OpenAI, OpenRouter, CoreWeave. The default, and what the local box runs.
+#   anthropic  Anthropic's native Messages API through the official SDK. Not its OpenAI-compatibility endpoint: that
+#              one gives no control over prompt caching, and the whole index is one cached prefix.
+PROVIDER = (os.environ.get("LESSONS_SELECTOR_PROVIDER") or "openai").strip().lower()
+ANTHROPIC_URL = os.environ.get("LESSONS_SELECTOR_ANTHROPIC_URL") or "https://api.anthropic.com"
+# Extra fields merged into the Chat Completions body. Unset: the ones the local Qwen setup was tuned with (thinking
+# off, greedy). Hosted APIs reject fields they don't know, so for them set it to "{}" or to what that API takes, e.g.
+# {"max_completion_tokens": 48} for OpenAI reasoning models (it replaces max_tokens).
+LOCAL_EXTRA_BODY = {"temperature": 0.0, "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}
+
+
+def _parse_extra_body(raw: str | None) -> tuple[dict, str]:
+    if raw is None or not raw.strip():
+        return dict(LOCAL_EXTRA_BODY), ""
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError("not a JSON object")
+        return value, ""
+    except ValueError as e:
+        return {}, f"LESSONS_SELECTOR_EXTRA_BODY ignored: {e}"
+
+
+EXTRA_BODY, EXTRA_BODY_ERROR = _parse_extra_body(os.environ.get("LESSONS_SELECTOR_EXTRA_BODY"))
 TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_TIMEOUT", "15"))          # model-initiated recall
 PROMPT_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_PROMPT_TIMEOUT", "20"))  # every-prompt path.
 # Was 3s. On 2026-09-10 every real prompt through the new pipeline timed out at 3s against a cold prefix
@@ -253,7 +279,7 @@ def _set_box(up: bool, reason: str = "") -> None:
 
 def _host_port() -> tuple[str, int]:
     from urllib.parse import urlparse
-    u = urlparse(URL)
+    u = urlparse(ANTHROPIC_URL if PROVIDER == "anthropic" else URL)
     return u.hostname or "127.0.0.1", u.port or (443 if u.scheme == "https" else 80)
 
 
@@ -272,6 +298,11 @@ def probe() -> bool:
     if not reachable():
         _set_box(False, "unreachable")
         return False
+    if PROVIDER == "anthropic":
+        # a hosted API has no "model loaded" state; without a key every call fails, so that counts as down
+        have_key = bool(_key() or os.environ.get("ANTHROPIC_API_KEY"))
+        _set_box(have_key, "" if have_key else "no API key")
+        return have_key
     headers = {"Authorization": "Bearer " + _key()} if _key() else {}
     base = URL.rstrip("/").rsplit("/v1", 1)[0]
     try:
@@ -287,7 +318,8 @@ def probe() -> bool:
 
 def index_status() -> dict:
     age = time.time() - _cache["built"] if _cache["built"] else None
-    return {"enabled": ENABLED, "url": URL, "model": MODEL, "have_key": bool(_key()),
+    return {"enabled": ENABLED, "provider": PROVIDER, "url": ANTHROPIC_URL if PROVIDER == "anthropic" else URL,
+            "model": MODEL, "have_key": bool(_key()), "extra_body_error": EXTRA_BODY_ERROR,
             "records": _cache["n"], "age_s": round(age) if age is not None else None,
             "ttl_s": INDEX_TTL, "last_error": _last_error, "prompt_timeout_s": PROMPT_TIMEOUT,
             "breaker_open_for_s": max(0, round(_breaker["open_until"] - time.time())),
@@ -371,19 +403,92 @@ def _rebuild_now(loader) -> None:
 
 def _post(system: str, umsg: str, timeout: float) -> str | None:
     """One chat call with an explicit system text; None on any failure. Used to warm a new index before it is live."""
-    body = {"model": MODEL, "max_tokens": 8, "temperature": 0.0,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": umsg}],
-            "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}
+    try:
+        return _chat(system, umsg, 8, timeout)["text"]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class ChatError(Exception):
+    """A failed model call. `detail` carries the server's own words: LM Studio says "No models loaded" in the body."""
+
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
+
+
+def _chat(system: str, umsg: str, max_tokens: int, timeout: float) -> dict:
+    """One selection call on the configured provider: {text, model, prompt_tokens, completion_tokens, cached_tokens}.
+    The system text is the index and never changes between calls, so it is what every provider caches."""
+    return (_chat_anthropic if PROVIDER == "anthropic" else _chat_openai)(system, umsg, max_tokens, timeout)
+
+
+def _chat_openai(system: str, umsg: str, max_tokens: int, timeout: float) -> dict:
+    body = {"model": MODEL, "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system},
+                         # No SCOPE line. Measured 2026-09-10: sending one turns scope into a filter,
+                         # and a WynWallet iOS task asked from a platform terminal returned NONE instead
+                         # of the build-number lesson. Each record carries its scope in the index, and
+                         # dropping the line cost nothing on the in-scope cases.
+                         # Context and kind go in the user turn, never the system prompt, so the cached
+                         # prefix is shared by every call whatever it asks for.
+                         {"role": "user", "content": umsg}]}
+    body.update(EXTRA_BODY)
+    if "max_completion_tokens" in EXTRA_BODY:     # OpenAI reasoning models take this instead, and reject both
+        body.pop("max_tokens", None)
     headers = {"Content-Type": "application/json"}
     key = _key()
     if key:
         headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(URL.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(), headers=headers)
     try:
-        req = urllib.request.Request(URL.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(), headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode())["choices"][0]["message"].get("content") or ""
-    except Exception:  # noqa: BLE001
-        return None
+            d = json.loads(r.read().decode())
+    except Exception as e:
+        detail = ""
+        if hasattr(e, "read"):
+            try:
+                detail = e.read().decode()[:300]
+            except Exception:  # noqa: BLE001
+                pass
+        raise ChatError(f"{type(e).__name__}: {e}", detail) from e
+    usage = d.get("usage") or {}
+    return {"text": d["choices"][0]["message"].get("content") or "", "model": d.get("model") or MODEL,
+            "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
+            "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens")}
+
+
+_anthropic_client: dict = {"key": None, "client": None}
+
+
+def _chat_anthropic(system: str, umsg: str, max_tokens: int, timeout: float) -> dict:
+    import anthropic                               # only this provider needs the SDK; hosts running tests may lack it
+    key = _key() or None                           # None: the SDK falls back to ANTHROPIC_API_KEY
+    if _anthropic_client["client"] is None or _anthropic_client["key"] != key:
+        # no SDK retries: a slow or failing call must reach the breaker, not stall a prompt for minutes
+        _anthropic_client.update(key=key, client=anthropic.Anthropic(api_key=key, base_url=ANTHROPIC_URL, max_retries=0))
+    params = {"model": MODEL, "max_tokens": max_tokens,
+              "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+              "messages": [{"role": "user", "content": umsg}]}
+    if MODEL.startswith(("claude-fable", "claude-mythos")):
+        # thinking is always on for these and "disabled" is a 400: give it room, keep it short
+        params.update(max_tokens=max(max_tokens, 2048), output_config={"effort": "low"})
+    else:
+        # a list of ids needs no reasoning, and with thinking on (Opus 5's default) 48 tokens would be spent on it
+        params["thinking"] = {"type": "disabled"}
+    try:
+        msg = _anthropic_client["client"].with_options(timeout=timeout).messages.create(**params)
+    except anthropic.APIStatusError as e:
+        raise ChatError(f"{type(e).__name__}: HTTP {e.status_code}", str(e.message)[:300]) from e
+    except anthropic.APIConnectionError as e:       # includes timeouts
+        raise ChatError(f"{type(e).__name__}: {e}") from e
+    if msg.stop_reason == "refusal":                # not "nothing relevant": the model did not answer
+        raise ChatError("refusal", str(getattr(msg, "stop_details", "") or "")[:300])
+    u = msg.usage
+    cached = u.cache_read_input_tokens or 0
+    return {"text": "".join(b.text for b in msg.content if b.type == "text"), "model": msg.model or MODEL,
+            "prompt_tokens": (u.input_tokens or 0) + cached + (u.cache_creation_input_tokens or 0),
+            "completion_tokens": u.output_tokens, "cached_tokens": cached}
 
 
 # How CONTEXT is sent. "always" (the original): TASK then CONTEXT. On 2026-09-11 "follow feature implementation flow"
@@ -450,37 +555,16 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
     system = _system(loader)
     if not system:
         return None
-    key = _key()
     umsg = user_message(situation, context, kind)
-    body = {"model": MODEL, "max_tokens": 48, "temperature": 0.0,
-            "messages": [{"role": "system", "content": system},
-                         # No SCOPE line. Measured 2026-09-10: sending one turns scope into a filter,
-                         # and a WynWallet iOS task asked from a platform terminal returned NONE instead
-                         # of the build-number lesson. Each record carries its scope in the index, and
-                         # dropping the line cost nothing on the in-scope cases.
-                         # Context and kind go in the user turn, never the system prompt, so the cached
-                         # prefix is shared by every call whatever it asks for.
-                         {"role": "user", "content": umsg}],
-            "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = "Bearer " + key
-    req = urllib.request.Request(URL.rstrip("/") + "/chat/completions",
-                                 data=json.dumps(body).encode(), headers=headers)
     t0 = time.perf_counter()
     index_age = round(time.time() - _cache["built"]) if _cache["built"] else None
     try:
-        with urllib.request.urlopen(req, timeout=timeout or TIMEOUT) as r:
-            d = json.loads(r.read().decode())
-        text = d["choices"][0]["message"].get("content") or ""
+        d = _chat(system, umsg, 48, timeout or TIMEOUT)
+        text = d["text"]
     except Exception as e:
-        detail = ""
-        if hasattr(e, "read"):
-            try:
-                detail = e.read().decode()[:300]      # LM Studio says "No models loaded" in the body, not the status
-            except Exception:  # noqa: BLE001
-                pass
-        err = f"{type(e).__name__}: {e}" + (f" | {detail}" if detail else "")
+        detail = getattr(e, "detail", "")
+        err = f"{e}" if isinstance(e, ChatError) else f"{type(e).__name__}: {e}"
+        err += f" | {detail}" if detail else ""
         if purpose in BACKGROUND:
             # a background lookup (phase recall) never marks the box down or opens the breaker: on 2026-09-14 two
             # phase lookups timing out on a busy box opened the breaker and put every live session on the fallback
@@ -507,14 +591,12 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
         if _breaker["open_until"] and events:
             events.emit("selector.breaker", state="closed", after_fails=_breaker["fails"], by=purpose)
         _breaker.update({"fails": 0, "open_until": 0.0})
-    usage = d.get("usage") or {}
-    ptd = usage.get("prompt_tokens_details") or {}
     if re.search(r"\bNONE\b", text, re.I) and not re.search(r"\b[0-9a-f]{8}\b", text):
         out = []
     else:
         out = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{8}\b", text)))[:(limit or MAX_PICKS)]
     if events:
-        events.emit("selector.call", ok=True, model=d.get("model") or MODEL, purpose=purpose, kind=kind,
+        events.emit("selector.call", ok=True, model=d["model"], provider=PROVIDER, purpose=purpose, kind=kind,
                     context_chars=len(context or ""),
                     # The exact user turn, already redacted by the server. A preview is not enough: on
                     # 2026-09-10 a real wrong pick could not be replayed because the 240-char context preview
@@ -523,8 +605,8 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
                     user_msg=umsg if purpose != "warm" else None,
                     index_sha1=_cache.get("sha1"),
                     ms=round((time.perf_counter() - t0) * 1000), index_age_s=index_age,
-                    prompt_tokens=usage.get("prompt_tokens"), completion_tokens=usage.get("completion_tokens"),
-                    cached_tokens=ptd.get("cached_tokens"), raw=" ".join(text.split())[:120], ids=out)
+                    prompt_tokens=d["prompt_tokens"], completion_tokens=d["completion_tokens"],
+                    cached_tokens=d["cached_tokens"], raw=" ".join(text.split())[:120], ids=out)
     return out
 
 

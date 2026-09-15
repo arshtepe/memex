@@ -36,10 +36,20 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
    make from the host (e.g. `rsync`/AirDrop of `~/.claude/lessons-mem0` without `logs/ state/ secrets/ .venv/`).
 3. **Existing memories.** Start empty, or migrate the store from an old host? If migrating: can the user run a
    command on the old host (to export the Qdrant volume), and should the memory owner id stay the same [`artem`]?
-4. **Local model for memory selection** *(host)*. Is LM Studio (or another OpenAI-compatible server) available?
-   Its address and port [`http://127.0.0.1:1234/v1`], the loaded model id [`qwen/qwen3.8-27b`], and whether it
-   requires an API key. If it does, ask the user to put the key into `~/.claude/lessons-mem0/.llm_key` themselves,
-   or to tell you where the key file already is. Or: no local model (fallbacks only).
+4. **A model to pick memories** *(host)*. Recommend yes: without one every prompt gets embedding matches only, which
+   bring loosely related memories and miss ones worded differently. Then ask which kind:
+   - **Local** (no data leaves the machine, no per-call cost): LM Studio, Ollama or vLLM on this machine or the LAN.
+     Its address [`http://127.0.0.1:1234/v1`] and the loaded model id [`swift-qwen3.8-27b`]. Needs a model that
+     holds the whole memory index in context (about 17k tokens for ~140 memories, growing with the store).
+   - **API** (no hardware, but every prompt sends the memory index and the task text to that provider):
+     - any **OpenAI-compatible Chat Completions** API (OpenAI, OpenRouter, CoreWeave, a hosted vLLM): its base URL
+       (e.g. `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.inference.wandb.ai/v1`) and
+       the model id;
+     - or **Anthropic** (Messages API): the model id [`claude-opus-5`; `claude-haiku-4-5` costs less per prompt].
+   - **None** (embedding fallbacks only).
+
+   If the choice needs an API key, ask the user to put it into `~/.claude/lessons-mem0/.llm_key` themselves, or to
+   tell you where the key file already is. Never ask for the key in chat.
 5. **Claude accounts on this machine.** Which Claude Code config dirs are in use: the default (`~/.claude`,
    `~/.claude.json`) and any `CLAUDE_CONFIG_DIR=...` ones (e.g. a work account behind a shell alias)? Hooks and the
    MCP server are registered per config dir. Is `settings.json` shared between them (symlink) or separate?
@@ -93,13 +103,17 @@ Check: `ls ~/.claude/lessons-mem0/server.py ~/.claude/lessons-mem0/hooks/path_gu
 
 Edit only what the answers require.
 
-- `.env`: `LM_STUDIO_URL=<answer 4>`. With no local model, leave the default; the server treats it as down and uses
-  the fallbacks. If LM Studio runs on this same Mac, use `http://host.docker.internal:1234/v1` (the server runs in
-  Docker, where 127.0.0.1 is the container itself).
+- `.env` (answer 4, keys documented in `.env.example`):
+  - **Local:** `LM_STUDIO_URL=<address>` and `SELECTOR_MODEL=<model id>`. If the server runs on this same Mac, use
+    `http://host.docker.internal:1234/v1` (the memory server runs in Docker, where 127.0.0.1 is the container).
+    Leave `SELECTOR_EXTRA_BODY` unset: its default turns thinking off for local Qwen models.
+  - **OpenAI-compatible API:** `LM_STUDIO_URL=<base URL>`, `SELECTOR_MODEL=<model id>`, and `SELECTOR_EXTRA_BODY={}`
+    (hosted APIs reject the local-model fields; for OpenAI reasoning models use `{"max_completion_tokens":48}`).
+  - **Anthropic:** `SELECTOR_PROVIDER=anthropic` and `SELECTOR_MODEL=<model id>`. `LM_STUDIO_URL` is not used.
+  - **None:** leave the defaults; the server treats the model as down and uses the fallbacks.
 - `.env`: `LESSONS_PERSONAL_MEMORIES=true` only if the user said yes to question 13; otherwise leave it `false`.
 - `.llm_key`: filled by the user (answer 4), or left empty when the server needs no key. Do not open it.
-- `docker-compose.yml`: `LESSONS_USER` (answer 3; keep the old value when migrating, or memories will not be found),
-  `LESSONS_SELECTOR_MODEL` (answer 4).
+- `docker-compose.yml`: `LESSONS_USER` (answer 3; keep the old value when migrating, or memories will not be found).
 - `scopes.json`: `remotes` from answer 7 (first match wins, owner prefixes like `SpeechifyInc/`), `repo_aliases`
   for renamed scopes, `paths` for folders without a remote.
 - `policy.json`: repos from answer 8 that are `per_branch`. `resources.json`: resources from answer 8.

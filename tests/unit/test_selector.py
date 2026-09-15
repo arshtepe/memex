@@ -213,6 +213,107 @@ class Select(unittest.TestCase):
     def test_blank_task_is_not_sent(self):
         self.assertIsNone(selector.select("   ", [], lambda: ROWS))
 
+    def test_local_extras_are_the_default_and_hosted_apis_can_drop_them(self):
+        fake_llm.control(mode="none")
+        self.ask()
+        req = fake_llm.requests()[-1]
+        self.assertEqual(req["chat_template_kwargs"], {"enable_thinking": False}, "unset: the tuned local settings")
+        self.assertEqual((req["temperature"], req["max_tokens"]), (0.0, 48))
+        old = selector.EXTRA_BODY
+        try:
+            selector.EXTRA_BODY, _ = selector._parse_extra_body("{}")
+            self.ask()
+            req = fake_llm.requests()[-1]
+            self.assertNotIn("chat_template_kwargs", req)
+            self.assertNotIn("temperature", req)
+            selector.EXTRA_BODY, _ = selector._parse_extra_body('{"max_completion_tokens": 48}')
+            self.ask()
+            req = fake_llm.requests()[-1]
+            self.assertNotIn("max_tokens", req, "OpenAI reasoning models reject max_tokens next to max_completion_tokens")
+            self.assertEqual(req["max_completion_tokens"], 48)
+        finally:
+            selector.EXTRA_BODY = old
+
+    def test_bad_extra_body_is_reported_not_fatal(self):
+        body, err = selector._parse_extra_body("[1, 2]")
+        self.assertEqual(body, {})
+        self.assertIn("ignored", err)
+
+
+def _anthropic_sdk() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("anthropic") is not None
+
+
+@unittest.skipUnless(_anthropic_sdk(), "anthropic SDK not installed here; runs in the test container (server stage)")
+class AnthropicProvider(unittest.TestCase):
+    """PROVIDER=anthropic through the real SDK against the fake Messages API. A fresh copy of the module, so a server
+    already running in this process (the test container) keeps its own settings."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        fake_llm.start()
+        spec = importlib.util.spec_from_file_location("selector_anthropic_under_test", os.path.join(ROOT, "selector.py"))
+        cls.sel = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.sel)
+        cls.sel.PROVIDER, cls.sel.MODEL = "anthropic", "claude-opus-5"
+        cls.sel.ANTHROPIC_URL = f"http://127.0.0.1:{fake_llm.PORT}"
+        cls.sel.KEY_FILE = os.path.join(ROOT, "tests", "fixtures", "fake_llm_key")
+        cls.sel.events = None
+
+    def setUp(self):
+        fake_llm.control(reset=True)
+        self.sel._breaker.update({"fails": 0, "open_until": 0.0})
+        self.sel._set_box(True)
+        self.sel.invalidate()
+
+    def ask(self, **kw):
+        return self.sel.select("about to push the branch", ["repo:test"], lambda: ROWS, **kw)
+
+    def test_ids_come_back_and_the_index_is_a_cached_system_block(self):
+        fake_llm.control(mode="ids", ids=["aaaa1111", "ffff6666"])
+        self.assertEqual(self.ask(), ["aaaa1111", "ffff6666"])
+        req = fake_llm.requests()[-1]
+        self.assertTrue(req["_auth"], "the key from the key file is sent")
+        self.assertEqual(req["system"][0]["cache_control"], {"type": "ephemeral"})
+        self.assertIn("[aaaa1111]", req["system"][0]["text"])
+        self.assertTrue(req["messages"][0]["content"].startswith("TASK: about to push the branch"))
+        self.assertEqual(req["thinking"], {"type": "disabled"})
+        self.assertNotIn("temperature", req, "sampling params are a 400 on current models")
+        self.assertNotIn("chat_template_kwargs", req, "Chat Completions extras never reach the Messages API")
+
+    def test_fable_keeps_thinking_on_with_room(self):
+        old = self.sel.MODEL
+        self.sel.MODEL = "claude-fable-5-1"
+        try:
+            fake_llm.control(mode="none")
+            self.assertEqual(self.ask(), [])
+            req = fake_llm.requests()[-1]
+            self.assertNotIn("thinking", req)
+            self.assertGreaterEqual(req["max_tokens"], 2048)
+        finally:
+            self.sel.MODEL = old
+
+    def test_refusal_and_errors_are_outages_not_empty_answers(self):
+        fake_llm.control(mode="refusal")
+        self.assertIsNone(self.ask())
+        fake_llm.control(mode="error", status=500)
+        self.assertIsNone(self.ask())
+        self.assertGreater(self.sel._breaker["open_until"], time.time(), "two failures open the breaker")
+
+    def test_probe_needs_a_key_not_a_loaded_model(self):
+        self.assertTrue(self.sel.probe())
+        old = self.sel.KEY_FILE
+        self.sel.KEY_FILE = "/nonexistent/key"
+        try:
+            if not os.environ.get("ANTHROPIC_API_KEY"):
+                self.assertFalse(self.sel.probe())
+                self.assertEqual(self.sel.box_state()["reason"], "no API key")
+        finally:
+            self.sel.KEY_FILE = old
+            self.sel._set_box(True)
+
 
 
 class Box(unittest.TestCase):

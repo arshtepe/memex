@@ -41,8 +41,13 @@ services:
       - LLM_MODEL=qwen2.5:0.5b
       - MEM0_TELEMETRY=false
       - LESSONS_SELECTOR=1
-      - LESSONS_SELECTOR_URL=${LM_STUDIO_URL}          # set in .env, the one place the LM Studio address lives
-      - LESSONS_SELECTOR_MODEL=swift-qwen3.8-27b       # 2026-09-15: switched from qwen/qwen3.8-27b (eval/results-swift-qwen3.8-27b-2026-09-15.json)
+      # All set in .env (see .env.example): openai = any OpenAI-compatible Chat Completions server, local or hosted;
+      # anthropic = the Messages API. The key for either goes in .llm_key.
+      - LESSONS_SELECTOR_PROVIDER=${SELECTOR_PROVIDER:-openai}
+      - LESSONS_SELECTOR_URL=${LM_STUDIO_URL}          # Chat Completions base URL (the name predates other providers)
+      # 2026-09-15: swift-qwen3.8-27b replaced qwen/qwen3.8-27b (eval/results-swift-qwen3.8-27b-2026-09-15.json)
+      - LESSONS_SELECTOR_MODEL=${SELECTOR_MODEL:-swift-qwen3.8-27b}
+      - LESSONS_SELECTOR_EXTRA_BODY=${SELECTOR_EXTRA_BODY:-}
       - LESSONS_SELECTOR_KEY_FILE=/run/secrets/llm_key
       # personal memories (private life, not work or projects): off unless setup turned them on in .env
       - LESSONS_PERSONAL_MEMORIES=${LESSONS_PERSONAL_MEMORIES:-false}
