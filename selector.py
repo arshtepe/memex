@@ -109,22 +109,128 @@ def _key() -> str:
         return ""
 
 
+def _eligible(l: dict) -> bool:
+    """Notes are left out on purpose: they are session carry-over, they are the largest records, and they were the
+    top cosine match 21 times on 2026-09-09."""
+    if l.get("kind") == "note" or l.get("status") != "active":
+        return False
+    # the same bar session start uses: a memory contradicted below it must stop reaching prompts too, or
+    # feedback only ever changes the start block (found 2026-09-10: the index took every active memory)
+    return float(l.get("confidence") if l.get("confidence") is not None else 0.5) >= MIN_CONF or bool(l.get("pinned"))
+
+
+def _line(l: dict) -> str:
+    return (f"[{l['id'][:8]}] ({l.get('kind')}, {l.get('scope')}) "
+            f"WHEN: {(l.get('trigger') or '')[:TRIGGER_CHARS]}\n"
+            f"     DO: {(l.get('rule') or '')[:RULE_CHARS]}")
+
+
+def _by_age(rows: list[dict]) -> list[dict]:
+    return sorted(rows, key=lambda l: (l.get("created_at") or "", str(l["id"])))
+
+
 def build_index(rows: list[dict]) -> str:
-    """rows: the store's own lesson dicts. Notes are left out on purpose: they are session carry-over,
-    they are the largest records, and they were the top cosine match 21 times on 2026-09-09."""
-    lines = []
-    for l in rows:
-        if l.get("kind") == "note" or l.get("status") != "active":
-            continue
-        # the same bar session start uses: a memory contradicted below it must stop reaching prompts too, or
-        # feedback only ever changes the start block (found 2026-09-10: the index took every active memory)
-        if float(l.get("confidence") if l.get("confidence") is not None else 0.5) < MIN_CONF and not l.get("pinned"):
-            continue
-        lines.append(f"[{l['id'][:8]}] ({l.get('kind')}, {l.get('scope')}) "
-                     f"WHEN: {(l.get('trigger') or '')[:TRIGGER_CHARS]}\n"
-                     f"     DO: {(l.get('rule') or '')[:RULE_CHARS]}")
-    lines.sort()
-    return "\n".join(lines)
+    """rows: the store's own lesson dicts. Sorted by id: the order a freshly compacted live index has, so the eval
+    (which imports this) scores what the model reads. Keep the id order: oldest-first scored 37/49 against 40/49 on
+    eval/cases.json (swift-qwen3.8-27b, 2026-09-15), with recall 28 against 31 and one invented id (c7975513 for
+    c797c1b4); sorted ids apparently help the model copy an id exactly."""
+    return "\n".join(sorted(_line(l) for l in rows if _eligible(l)))
+
+
+# The index is append-only between compactions, so the serving model's prompt cache survives a write.
+# Before 2026-09-15 lines were sorted by memory id (random), so each new or replaced memory landed at a random
+# position and everything after it had to be prefilled again: every write rebuild cost a 16-52s warm-up on the box
+# (logs/events.jsonl, reason=write), and in the LM Studio log a rebuild showed as a slot match of only 19-38%. Now a
+# new memory goes at the end (id order resumes at the next compaction); a removed or changed one keeps its old line until the stale share passes
+# COMPACT_STALE, and a pick of such a line is resolved to the memory's current version (resolve_picks).
+ORDER_FILE = os.environ.get("LESSONS_SELECTOR_ORDER_FILE", "/data/selector-order.json")
+COMPACT_STALE = float(os.environ.get("LESSONS_SELECTOR_COMPACT_STALE", "0.10"))
+_order: dict = {"entries": None, "sorted": 0, "eligible": set(), "full": {}, "stale": 0, "appended": 0,
+                "compacted": False}
+
+
+def _load_order() -> tuple[list[dict], int] | None:
+    try:
+        with open(ORDER_FILE) as fh:
+            d = json.load(fh)
+        if d.get("trigger_chars") == TRIGGER_CHARS and d.get("rule_chars") == RULE_CHARS:
+            return d["entries"], int(d.get("sorted", len(d["entries"])))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _save_order(entries: list[dict], sorted_n: int) -> None:
+    try:
+        tmp = ORDER_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump({"trigger_chars": TRIGGER_CHARS, "rule_chars": RULE_CHARS, "sorted": sorted_n,
+                       "entries": entries}, fh)
+        os.replace(tmp, ORDER_FILE)
+    except OSError:
+        pass                                   # no writable data dir (tests, eval): the order lives in memory only
+
+
+def ordered_index(rows: list[dict]) -> str:
+    """The live index: the id-sorted part from the last compaction, then memories added since, in the order they
+    arrived. Compacted (re-sorted, stale lines dropped) once stale lines plus the unsorted tail pass COMPACT_STALE of
+    the index: an unsorted index costs pick quality (see build_index), an unbounded tail would become one."""
+    fresh = _by_age([l for l in rows if _eligible(l)])
+    current = {str(l["id"]): _line(l) for l in fresh}
+    with _lock:
+        entries, sorted_n = _order["entries"], _order.get("sorted", 0)
+    if entries is None:
+        loaded = _load_order()
+        entries, sorted_n = loaded if loaded else (None, 0)
+    compacted, appended = False, 0
+    if entries is None:
+        entries, compacted = [], True
+    known = {e["id"] for e in entries}
+    new = [{"id": i, "line": t} for i, t in current.items() if i not in known]
+    stale = [e for e in entries if current.get(e["id"]) != e["line"]]
+    # still active but no longer eligible (contradicted below MIN_CONF): the model must stop seeing it now, whatever
+    # that costs the cache. Replaced and deleted memories can wait: a pick of their line resolves to the current one.
+    active = {str(l["id"]) for l in rows if l.get("status") == "active"}
+    demoted = any(e["id"] in active and e["id"] not in current for e in entries)
+    size = lambda es: sum(len(e["line"]) for e in es)  # noqa: E731
+    total = size(entries) + size(new)
+    unsorted = size(entries[sorted_n:]) + size(new)
+    if compacted or demoted or (total and size(stale) + unsorted > COMPACT_STALE * total):
+        entries = sorted(({"id": i, "line": t} for i, t in current.items()), key=lambda e: e["line"])
+        sorted_n, compacted, stale = len(entries), True, []
+    elif new:
+        entries, appended = entries + new, len(new)
+    with _lock:
+        changed = entries != _order["entries"]
+        _order.update(entries=entries, sorted=sorted_n, eligible={i[:8] for i in current},
+                      full={e["id"][:8]: e["id"] for e in entries}, stale=len(stale), appended=appended,
+                      compacted=compacted)
+    if changed:
+        _save_order(entries, sorted_n)
+    return "\n".join(e["line"] for e in entries)
+
+
+def resolve_picks(picked: list[str], successor) -> list[str]:
+    """Picks from a stale line: a memory replaced since the index was last compacted resolves to its current version
+    when that is in the index-eligible set; a deleted one is dropped. `successor(full_id)` follows
+    superseded_by (server.current_version)."""
+    with _lock:
+        eligible, full = set(_order["eligible"]), dict(_order["full"])
+    if not eligible:
+        return picked
+    out = []
+    for p in picked:
+        # an id with no line in the index is left for the caller to check against the store, as before
+        q = p if p in eligible or p not in full else None
+        if q is None and p in full:
+            try:
+                nxt = successor(full[p])
+            except Exception:  # noqa: BLE001
+                nxt = None
+            q = nxt[:8] if nxt and nxt[:8] in eligible else None
+        if q and q not in out:
+            out.append(q)
+    return out
 
 
 def box_state() -> dict:
@@ -203,7 +309,7 @@ def _system(loader) -> str | None:
         if events:
             events.emit("selector.index_build", ok=False, error=_last_error)
         return None
-    index = build_index(rows)
+    index = ordered_index(rows)
     if not index:
         return None
     text = PROMPT.replace("{index}", index).replace("{max_picks}", str(MAX_PICKS))
@@ -216,8 +322,13 @@ def _system(loader) -> str | None:
     if events:
         events.emit("selector.index_build", ok=True, records=n, chars=len(text), tok_est=len(text) // 4,
                     ms=round((time.perf_counter() - t0) * 1000), previous_age_s=prev_age, ttl_s=INDEX_TTL,
-                    changed=changed)
+                    changed=changed, **_order_stats())
     return text
+
+
+def _order_stats() -> dict:
+    return {"stale_lines": _order["stale"], "appended": _order["appended"], "compacted": _order["compacted"],
+            "unsorted_tail": len(_order["entries"] or []) - _order.get("sorted", 0)}
 
 
 def invalidate() -> None:
@@ -238,7 +349,7 @@ def mark_stale() -> None:
 
 def _rebuild_now(loader) -> None:
     rows = loader()
-    index = build_index(rows)
+    index = ordered_index(rows)
     if not index:
         return
     text = PROMPT.replace("{index}", index).replace("{max_picks}", str(MAX_PICKS))
@@ -254,7 +365,8 @@ def _rebuild_now(loader) -> None:
                        "sha1": hashlib.sha1(text.encode()).hexdigest()[:12]})
     if events:
         events.emit("selector.index_build", ok=True, records=_cache["n"], chars=len(text), tok_est=len(text) // 4,
-                    reason="write", warmed=warmed, ms=round((time.perf_counter() - t0) * 1000), changed=True)
+                    reason="write", warmed=warmed, ms=round((time.perf_counter() - t0) * 1000), changed=True,
+                    **_order_stats())
 
 
 def _post(system: str, umsg: str, timeout: float) -> str | None:

@@ -505,6 +505,14 @@ def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
     if not picked:
         events.note(path="selector", reason="selector_none", n=0, ids=[])
         return []
+    # the index is append-only between compactions, so a pick can name a line whose memory was replaced since
+    resolved = selector.resolve_picks(picked, current_version)
+    if resolved != picked:
+        events.note(picked_stale=[p for p in picked if p not in resolved] or None)
+        picked = resolved
+        if not picked:
+            events.note(path="selector", reason="selector_stale_only", n=0, ids=[])
+            return []
     by_prefix = {l["id"][:8]: l for l in all_lessons(None, "active", None)}
     unknown = [p for p in picked if p not in by_prefix]
     hits = drop_expired([by_prefix[p] for p in picked if p in by_prefix])

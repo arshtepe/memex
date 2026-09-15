@@ -14,7 +14,8 @@ from support import fake_llm  # noqa: E402
 
 os.environ.update({"LESSONS_SELECTOR": "1", "LESSONS_SELECTOR_URL": f"http://127.0.0.1:{fake_llm.PORT}/v1",
                    "LESSONS_SELECTOR_KEY_FILE": os.path.join(ROOT, "tests", "fixtures", "fake_llm_key"),
-                   "LESSONS_SELECTOR_BREAKER_OPEN_S": "1", "LESSONS_LOG_DIR": tempfile.mkdtemp(prefix="lessons-sel-")})
+                   "LESSONS_SELECTOR_BREAKER_OPEN_S": "1", "LESSONS_LOG_DIR": tempfile.mkdtemp(prefix="lessons-sel-"),
+                   "LESSONS_SELECTOR_ORDER_FILE": os.path.join(tempfile.mkdtemp(prefix="lessons-order-"), "order.json")})
 import selector  # noqa: E402
 
 
@@ -40,6 +41,103 @@ class Index(unittest.TestCase):
     def test_long_fields_are_cut(self):
         idx = selector.build_index([mem("aaaa1111", trigger="t" * 999, rule="r" * 999)])
         self.assertLess(len(idx), 999)
+
+    def test_sorted_by_id_whatever_the_age(self):
+        rows = [dict(mem("bbbb2222"), created_at="2026-09-02"), dict(mem("aaaa1111"), created_at="2026-09-03"),
+                dict(mem("cccc3333"), created_at="2026-09-01")]
+        idx = selector.build_index(rows)
+        self.assertLess(idx.index("aaaa1111"), idx.index("bbbb2222"))
+        self.assertLess(idx.index("bbbb2222"), idx.index("cccc3333"))
+
+
+def aged(i, day, **kw):
+    return dict(mem(i, **kw), created_at=f"2026-09-{day:02d}")
+
+
+class AppendOnlyIndex(unittest.TestCase):
+    """A write must not move lines the serving model already has cached: only the end of the index may change."""
+
+    def setUp(self):
+        selector._order.update(entries=None, sorted=0, eligible=set(), full={})
+        if os.path.exists(selector.ORDER_FILE):
+            os.remove(selector.ORDER_FILE)
+        self.rows = [aged(f"{c * 4}{d:04d}", d) for c, d in (("a", 5), ("f", 1), ("c", 3), ("e", 2), ("b", 4))]
+        self.many = self.rows + [aged(f"d{n:03d}dddd", 6) for n in range(40)]      # one new line is ~2%, under the bar
+
+    def test_a_new_memory_is_appended_and_the_old_text_is_an_exact_prefix(self):
+        before = selector.ordered_index(self.many)
+        after = selector.ordered_index(self.many + [aged("0000aaaa", 9)])      # sorts first by id, yet goes last
+        self.assertTrue(after.startswith(before + "\n"))
+        self.assertTrue(after.endswith(selector._line(aged("0000aaaa", 9))))
+        self.assertEqual(selector._order["appended"], 1)
+
+    def test_a_newer_memory_with_an_older_date_still_goes_at_the_end(self):
+        before = selector.ordered_index(self.many)
+        after = selector.ordered_index(self.many + [aged("9999zzzz", 1)])
+        self.assertTrue(after.startswith(before + "\n"))
+
+    def test_a_replaced_memory_keeps_its_line_until_compaction_and_resolves_to_its_successor(self):
+        many = self.rows + [aged(f"d{n:03d}dddd", 6) for n in range(40)]
+        before = selector.ordered_index(many)
+        old = self.rows[2]                                                     # cccc0003
+        succ = aged("1234abcd", 8)
+        rows = [r for r in many if r is not old] + [succ]
+        after = selector.ordered_index(rows)
+        self.assertTrue(after.startswith(before + "\n"), "one stale line of 45 is under the compaction bar")
+        self.assertEqual(selector._order["stale"], 1)
+        chain = {old["id"]: succ["id"]}
+        self.assertEqual(selector.resolve_picks(["cccc0003", "a" * 4 + "0005"], lambda f: chain.get(f, f)),
+                         ["1234abcd", "aaaa0005"])
+        self.assertEqual(selector.resolve_picks(["cccc0003"], lambda f: f), [], "removed with no successor: dropped")
+        self.assertEqual(selector.resolve_picks(["cccc0003", "1234abcd"], lambda f: chain.get(f, f)), ["1234abcd"])
+
+    def test_a_contradicted_memory_leaves_the_index_at_once(self):
+        selector.ordered_index(self.many)
+        low = [dict(r, confidence=0.1) if r["id"].startswith("cccc") else r for r in self.many]
+        idx = selector.ordered_index(low)
+        self.assertTrue(selector._order["compacted"], "one demoted line is enough to compact")
+        self.assertNotIn("[cccc0003]", idx)
+
+    def test_an_id_the_index_never_had_is_left_to_the_caller(self):
+        selector.ordered_index(self.many)
+        self.assertEqual(selector.resolve_picks(["abcdef12"], lambda f: f), ["abcdef12"])
+
+    def test_compacts_when_too_much_is_stale(self):
+        selector.ordered_index(self.rows)
+        rows = [r for r in self.rows if not r["id"].startswith(("aaaa", "cccc"))]   # 2 of 5 lines gone: 40% stale
+        idx = selector.ordered_index(rows)
+        self.assertTrue(selector._order["compacted"])
+        self.assertNotIn("aaaa0005", idx)
+        self.assertEqual(idx, selector.build_index(rows))
+
+    def test_a_long_unsorted_tail_is_compacted_back_into_id_order(self):
+        many = self.rows + [aged(f"d{n:03d}dddd", 6) for n in range(40)]
+        selector.ordered_index(many)
+        added = [aged(f"{n:04d}zzzz", 9) for n in range(3)]
+        idx = selector.ordered_index(many + added)
+        self.assertFalse(selector._order["compacted"], "3 new of 48 is under the bar: appended")
+        more = added + [aged(f"{n:04d}yyyy", 9) for n in range(3)]
+        idx = selector.ordered_index(many + more)
+        self.assertTrue(selector._order["compacted"], "6 unsorted of 51 passes 10%")
+        self.assertEqual(idx, selector.build_index(many + more))
+
+    def test_order_survives_a_restart(self):
+        selector.ordered_index(self.many)
+        grown = selector.ordered_index(self.many + [aged("0000aaaa", 9)])
+        self.assertFalse(selector._order["compacted"])
+        selector._order.update(entries=None, sorted=0)                         # a new process: only the file is left
+        self.assertEqual(selector.ordered_index(self.many + [aged("0000aaaa", 9)]), grown)
+
+    def test_changed_line_limits_compact_instead_of_mixing_formats(self):
+        selector.ordered_index(self.rows)
+        old = selector.TRIGGER_CHARS
+        try:
+            selector.TRIGGER_CHARS = 10
+            selector._order.update(entries=None, sorted=0)
+            idx = selector.ordered_index(self.rows)
+            self.assertEqual(idx, selector.build_index(self.rows))
+        finally:
+            selector.TRIGGER_CHARS = old
 
 
 class UserMessage(unittest.TestCase):
