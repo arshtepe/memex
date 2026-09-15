@@ -219,6 +219,12 @@ def main() -> int:
         Run("path_guard", payload).done(decision="action_rules_before", ids=[r["id"][:8] for r in before], tool=tool)
         print(action_rules.render(before, before=True), file=sys.stderr)
         return 2
+    if tool == "Bash":
+        wait = resource_wait(sess, inp.get("command") or "")
+        if wait:
+            Run("path_guard", payload).done(decision="resource_wait", tool=tool, resource=wait[0])
+            print(wait[1], file=sys.stderr)
+            return 2
     code = check(payload, tool, inp)
     after = [r for r in due if r.get("on_mode") != "before"]
     if code == 0 and after:
@@ -227,6 +233,57 @@ def main() -> int:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                                  "additionalContext": action_rules.render(after, before=False)}}))
     return code
+
+
+RESOURCES_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources.json")
+
+
+def resources_needed(command: str, config: dict) -> list:
+    """Declared resources whose `commands` patterns this shell command matches, unless it already queues for that
+    resource itself (tools/resource.py run <name>)."""
+    out = []
+    for name, spec in (config.get("resources") or {}).items():
+        if re.search(r"resource\.py\s+run\s+" + re.escape(name) + r"\b", command):
+            continue
+        for pat in spec.get("commands") or []:
+            try:
+                if re.search(pat, command):
+                    out.append(name)
+                    break
+            except re.error:
+                continue
+    return out
+
+
+def held_by_others(status: dict, session: str) -> list:
+    """Holders of a resource status row that are not this session (ids compare on their first 8 characters)."""
+    me = (session or "")[:8]
+    return [h for h in status.get("holders") or [] if not me or (h.get("session") or "")[:8] != me]
+
+
+def resource_wait(session: str, command: str):
+    """(resource, message) when the command needs a resource another session holds right now, else None. Any error
+    here allows the call: this guard exists to prevent a collision, never to wedge a session."""
+    try:
+        with open(RESOURCES_FILE) as fh:
+            needed = resources_needed(command, json.load(fh))
+        for name in needed:
+            with urllib.request.urlopen(SERVER + "/resource/status?resource=" + name, timeout=1.5) as r:
+                rows = json.loads(r.read().decode())
+            row = next((x for x in rows if x.get("resource") == name), {})
+            others = held_by_others(row, session)
+            if others:
+                h = others[0]
+                return name, (
+                    f"WAIT: `{name}` is held by session {h.get('session', '?')[:8]} for {h.get('held_min', '?')} min: "
+                    f"{h.get('purpose') or 'no purpose given'}. Running this now would break their run and yours.\n"
+                    f"Queue for it instead; this waits, holds it while the command runs and releases it after:\n"
+                    f"  python3 ~/.claude/lessons-mem0/tools/resource.py run {name} --session <your session id> "
+                    f"--purpose \"<what>\" -- <the command>\n"
+                    f"Tell Artem if the wait matters.")
+    except Exception:  # noqa: BLE001
+        return None
+    return None
 
 
 def check(payload: dict, tool: str, inp: dict) -> int:

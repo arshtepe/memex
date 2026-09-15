@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared machine resources sessions acquire before saturating them (see resources.py). capacity = units available at once; 1 = exclusive. Undeclared names work as exclusive. Add entries here; no restart needed.",
+  "_comment": "Shared machine resources sessions acquire before saturating them (see resources.py). capacity = units available at once; 1 = exclusive. Undeclared names work as exclusive. Add entries here; no restart needed. \"commands\": regexes of shell commands that need the resource; the path guard stops such a command while another session holds it, unless it already runs through tools/resource.py run.",
   "default_capacity": 1,
   "resources": {
     "gpu": {
@@ -8,7 +8,21 @@
     },
     "lan-llm": {
       "capacity": 1,
-      "about": "LM Studio box (address in .env as LM_STUDIO_URL). The live memory selector shares it, and load changes what it picks, so batch jobs (judge, eval, benchmarks) hold this. Live selector calls do not."
+      "about": "LM Studio box (address in .env as LM_STUDIO_URL). The live memory selector shares it, and load changes what it picks, so batch jobs (judge, eval, benchmarks) hold this. Live selector calls do not.",
+      "commands": [
+        "eval/run_eval\\.py",
+        "tools/judge_feedback\\.py",
+        "tools/mine_corrections\\.py",
+        "tools/bench_miner\\.py"
+      ]
+    },
+    "test-server": {
+      "capacity": 1,
+      "about": "The test servers (lessons-test, lessons-test-b), the fake LLM on port 18799 and the test collections. tests/run.sh and tools/deploy.sh take it themselves.",
+      "commands": [
+        "docker compose[^|;&]*--profile test",
+        "unittest[^|;&]*tests[./](integration|unit)"
+      ]
     }
   }
 }

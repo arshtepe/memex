@@ -212,5 +212,31 @@ class ActionRuleMatching(unittest.TestCase):
         self.assertFalse(action_rules.matches(rule, "Bash", {"command": "git -C /Users/a/platform status"}))
 
 
+class ResourceWait(unittest.TestCase):
+    """Commands that need a shared resource wait while another session holds it (2026-09-15: two sessions ran the test
+    suite at once and broke each other's runs)."""
+
+    CFG = {"resources": {"lan-llm": {"commands": [r"eval/run_eval\.py"]},
+                         "test-server": {"commands": [r"unittest[^|;&]*tests[./](integration|unit)", "(unclosed"]}}}
+
+    def test_matching_commands_need_the_resource(self):
+        self.assertEqual(path_guard.resources_needed("python3 eval/run_eval.py --model m", self.CFG), ["lan-llm"])
+        self.assertEqual(path_guard.resources_needed("python3 -m unittest tests.unit.test_selector", self.CFG),
+                         ["test-server"])
+        self.assertEqual(path_guard.resources_needed("ls tests/unit", self.CFG), [], "a bad pattern is skipped")
+
+    def test_a_command_already_queueing_for_it_passes(self):
+        cmd = "python3 tools/resource.py run lan-llm --session s --purpose eval -- python3 eval/run_eval.py"
+        self.assertEqual(path_guard.resources_needed(cmd, self.CFG), [])
+
+    def test_only_other_sessions_count_as_holders(self):
+        row = {"holders": [{"session": "cc1cc43b-3f9"}, {"session": "95c2c85f"}]}
+        self.assertEqual(path_guard.held_by_others(row, "cc1cc43b-3f9b-4bb9-b28f"), [{"session": "95c2c85f"}])
+        self.assertEqual(path_guard.held_by_others({"holders": []}, "x"), [])
+
+    def test_no_server_allows_the_call(self):
+        self.assertIsNone(path_guard.resource_wait("s", "python3 eval/run_eval.py"))
+
+
 if __name__ == "__main__":
     unittest.main()

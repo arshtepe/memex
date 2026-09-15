@@ -10,6 +10,12 @@
 # Nothing here touches the live server, the live store or the live logs. The test server is built from the
 # current code every time it is needed, so a stale image cannot pass a test the code would fail.
 set -uo pipefail
+# One suite at a time on this machine: the test servers, the fake LLM port and the test collections are shared.
+# Static-only runs touch none of that and skip the queue.
+if [ "${*:-}" != "static" ]; then
+  source "$(dirname "$0")/../tools/hold.sh"
+  hold test-server "tests ${*:-all} on $(git -C "$(dirname "$0")" branch --show-current 2>/dev/null) in $(cd "$(dirname "$0")/.." && pwd)" "$@"
+fi
 cd "$(dirname "$0")/.."
 # A review worktree (~/.claude/lessons-mem0-review-*) must reuse the live stack's Qdrant and Ollama, never start a
 # second stack or recreate them: same compose project, and only the test container is (re)built (--no-deps).

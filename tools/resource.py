@@ -77,7 +77,14 @@ def main() -> int:
         ap.error("run needs a command after --")
     deadline, last = time.time() + a.wait, None
     while True:
-        r = acquire(a)
+        try:
+            r = acquire(a)
+        except Exception as e:  # noqa: BLE001  the server restarting (a deploy) must not drop this place in line
+            if time.time() >= deadline:
+                print(f"resource: memory server not answering: {e}", file=sys.stderr)
+                return EX_TEMPFAIL
+            time.sleep(5)
+            continue
         if r.get("error"):
             print(f"resource: {r['error']}", file=sys.stderr)
             return 2
