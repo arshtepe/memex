@@ -49,7 +49,7 @@ Claude Code (desktop + CLI)                    docker compose (lessons-mem0)
 
 Layered: `global` < `org:<name>` < `repo:<name>`. Each memory has exactly one; a session sees global
 plus its own org and repo. Derived from the path (`~/Projects/speechify/**` → `org:speechify`,
-`~/Projects/wywallet-full/**` → `org:wywallet`, else `org:personal`). A prompt that names another repo
+`~/Projects/wywallet-full/**` → `org:wywallet`, else `org:side-projects`). A prompt that names another repo
 pulls that scope in at prompt time, because desktop sessions routinely run in one folder while the work
 is in another.
 

@@ -210,10 +210,33 @@ events.set_redactor(redact)
 ALL = "*"
 
 
+def _scopes_config() -> dict:
+    try:
+        with open(os.environ.get("LESSONS_SCOPES_CONFIG") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "scopes.json")) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+SCOPES_CONFIG = _scopes_config()
+# Retired scope names still work: a session started before a rename, another device's older hooks, or a memory text
+# naming the old scope. org:personal became org:side-projects on 2026-09-15, when `personal` became a category.
+SCOPE_ALIASES = {"org:personal": "org:side-projects", **SCOPES_CONFIG.get("scope_aliases", {})}
+SCOPE_CATEGORIES = {"org:side-projects": "project", **SCOPES_CONFIG.get("categories", {})}
+
+
+def canonical_scope(scope: str) -> str:
+    return SCOPE_ALIASES.get(scope, scope)
+
+
+def default_category(scope: str) -> str:
+    return SCOPE_CATEGORIES.get(canonical_scope(scope), "work")
+
+
 def parse_scopes(scope: str | None) -> list[str]:
     """'repo:x,org:y' -> ['repo:x', 'org:y', 'global']; global is always included.
     'all' (or '*') means every project: no scope filter at all."""
-    raw = [s.strip() for s in (scope or "").split(",") if s.strip()]
+    raw = list(dict.fromkeys(canonical_scope(s.strip()) for s in (scope or "").split(",") if s.strip()))
     if any(r in ("all", ALL) for r in raw):
         return [ALL]
     if "global" not in raw:
@@ -379,8 +402,8 @@ def visible(rows: list[dict]) -> list[dict]:
     return [l for l in rows if not hidden(l)]
 
 
-def check_category(category: str) -> str:
-    category = (category or "work").strip().lower()
+def check_category(category: str | None, scope: str = "global") -> str:
+    category = (category or default_category(scope)).strip().lower()
     if category not in CATEGORIES:
         raise ValueError(f"category must be one of: {', '.join(CATEGORIES)}")
     return category
@@ -409,10 +432,10 @@ def near_duplicates(kind: str, trigger: str, rule: str, exclude: str | None = No
 def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tags: list[str],
               verify: str = "", force: bool = False, expires_at: str | None = None,
               provenance: str = "observed", wrong_prior: str = "", status: str = "active",
-              category: str = "work") -> dict | list[dict]:
+              category: str | None = None) -> dict | list[dict]:
     if kind not in KINDS:
         raise ValueError(f"kind must be one of: {', '.join(KINDS)}")
-    category = check_category(category)
+    category = check_category(category, canonical_scope(scope))
     if category == "personal" and not PERSONAL_ENABLED:
         events.note(written=False, reason="personal_off", kind=kind, scope=scope)
         raise PersonalOff(PERSONAL_OFF)
@@ -422,6 +445,7 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
         # A session working across projects is handed a scope LIST for recall. Rather than rejecting it
         # on write and having the memory land wherever the default points, take the most specific one.
         scope = primary_scope([s.strip() for s in scope.split(",") if s.strip()])
+    scope = canonical_scope(scope.strip())
     if provenance.split(":", 1)[0] not in PROVENANCE:
         raise ValueError(f"provenance must start with one of: {', '.join(PROVENANCE)}")
     if not force:
@@ -470,7 +494,7 @@ def note_body(text: str, constraints: list[str], decisions: list[str], artifacts
 
 def do_note(text: str, scope: str, ttl_days: int, tags: list[str], constraints: list[str] | None = None,
             decisions: list[str] | None = None, artifacts: list[str] | None = None, next_step: str = "",
-            category: str = "work") -> dict:
+            category: str | None = None) -> dict:
     body = note_body(text, constraints or [], decisions or [], artifacts or [], next_step)
     if not body.strip():
         raise ValueError("empty note")
@@ -873,7 +897,7 @@ def lessons_recall(situation: str, scope: str = "global", limit: int = 8, kind: 
 def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", scope: str = "global",
                   tags: list[str] | None = None, verify: str = "", provenance: str = "observed",
                   wrong_prior: str = "", force: bool = False, on: list[str] | None = None, on_mode: str = "after",
-                  load: str = "", category: str = "work") -> str:
+                  load: str = "", category: str = "") -> str:
     """Store a durable memory.
 
     Choosing kind, hardest call first. THE TEST FOR `lesson` vs `finding`: would this still change what I
@@ -890,7 +914,7 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     Short-lived context goes to note_record instead.
 
     trigger = the situation, phrased so a future session can match it; rule = the content; evidence = the
-    concrete instance. scope is ONE level: repo:<name>, org:<name> (speechify, wywallet, personal), or
+    concrete instance. scope is ONE level: repo:<name>, org:<name> (speechify, wywallet, side-projects), or
     global for how to work anywhere / facts about this machine. Choose it by the project the memory is
     ABOUT, not by the directory this session started in; a comma list is accepted and the most specific
     entry wins.
@@ -911,7 +935,8 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     project or hobby build: how to do something, just not the job), or personal (the user's private life: family,
     health, own money, home, whereabouts, beliefs, feelings, tastes unrelated to work). Decide by what the memory is
     ABOUT: a lawyer's deadline rule is work; "no deploys Friday" is work even when the reason is a family event, so
-    record that and leave the family event out. Personal is refused while personal memories are off (the default).
+    record that and leave the family event out. Left empty, it follows the scope: project for side-project scopes
+    (scopes.json `categories`), work otherwise. Personal is refused while personal memories are off (the default).
     Never record credentials, identity documents or special categories (health, religion, politics, sexuality)
     under any category."""
     extra = delivery_fields(on, on_mode if on else None, load or None) if (on or load) else {}
@@ -934,7 +959,7 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
 def note_record(scope: str, text: str = "", constraints: list[str] | None = None,
                 decisions: list[str] | None = None, artifacts: list[str] | None = None,
                 next_step: str = "", ttl_days: int = NOTE_TTL_DAYS, tags: list[str] | None = None,
-                category: str = "work") -> str:
+                category: str = "") -> str:
     """Short-term memory for the next session in this scope. Write one at the end of any substantial piece
     of work, and whenever the user says 'remember for tomorrow'.
 

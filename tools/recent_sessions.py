@@ -21,7 +21,7 @@ try:
     from scopes import encoded_prefix, org_for
 except Exception:
     def org_for(_):
-        return "org:personal"
+        return "org:side-projects"
 
     def encoded_prefix(_):
         return None

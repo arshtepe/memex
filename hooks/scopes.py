@@ -61,7 +61,7 @@ def detect(path: str) -> tuple[str, str]:
         org = None
     if not org:
         p = d.replace("\\", "/")
-        org = next((r["org"] for r in cfg.get("paths", []) if re.search(r["match"], p, re.I)), "org:personal")
+        org = next((r["org"] for r in cfg.get("paths", []) if re.search(r["match"], p, re.I)), "org:side-projects")
     _memo[d] = (repo, org)
     return repo, org
 
@@ -85,8 +85,8 @@ MENTIONS = [
     (re.compile(r"/Projects/wywallet-full/backend\b"), "repo:backend,org:wywallet"),
     (re.compile(r"/Projects/wywallet-full/mobile-app\b"), "repo:mobile-app,org:wywallet"),
     (re.compile(r"/Projects/wywallet-full/wynwallet-landing\b"), "repo:wynwallet-landing,org:wywallet"),
-    (re.compile(r"lastmile-macd|arshtepe/persona\b"), "repo:persona,org:personal"),
-    (re.compile(r"mutuals\.life"), "org:personal"),
+    (re.compile(r"lastmile-macd|arshtepe/persona\b"), "repo:persona,org:side-projects"),
+    (re.compile(r"mutuals\.life"), "org:side-projects"),
 ]
 
 

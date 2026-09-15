@@ -46,7 +46,7 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
 6. **Existing Claude Code config.** Are there hooks in `settings.json` or rules in `~/.claude/CLAUDE.md` already?
    Merge with them [yes]. What name should `CLAUDE.md` use for the user (the shipped copy says "Artem")?
 7. **Projects and scopes.** Which git remote owners or repos belong to which organisation, e.g.
-   `SpeechifyInc/ -> org:speechify`, `myname/ -> org:personal`? Any repo whose scope name should differ from its
+   `SpeechifyInc/ -> org:speechify`, `myname/ -> org:side-projects`? Any repo whose scope name should differ from its
    remote name? Any folders without a git remote that still belong to an organisation?
 8. **Coordination policy.** Repos where work is strictly one branch per checkout [none], and shared machine
    resources sessions must take turns on (a GPU, a device) [`gpu`, `lan-llm`].

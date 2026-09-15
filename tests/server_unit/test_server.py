@@ -176,6 +176,15 @@ class Categories(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.rec("hobby")
 
+    def test_the_retired_org_personal_scope_is_an_alias_and_side_projects_default_to_project(self):
+        self.assertEqual(server.parse_scopes("repo:persona,org:personal"), ["repo:persona", "org:side-projects", "global"])
+        l = server.do_record("fact", f"unit test alias {time.time()}", "rule", "ev", "org:personal", [], force=True)
+        self.assertEqual((l["scope"], l["category"]), ("org:side-projects", "project"))
+        self.assertEqual(server.do_record("fact", f"unit test persona {time.time()}", "rule", "ev", "repo:persona", [],
+                                          force=True)["category"], "project")
+        self.assertEqual(server.do_record("fact", f"unit test explicit {time.time()}", "rule", "ev", "repo:persona", [],
+                                          force=True, category="work")["category"], "work", "an explicit category wins")
+
     def test_memories_recorded_before_categories_read_as_work(self):
         self.assertEqual(server.to_lesson({"id": "x", "metadata": {"kind": "fact"}})["category"], "work")
 

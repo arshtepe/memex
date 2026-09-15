@@ -1,16 +1,39 @@
 {
-  "_comment": "Scope from a repo's git remote, so a clone anywhere (another Mac, Windows, any folder) maps to the same memory scope. Rules are tried in order; `repo_aliases` keeps scope names that predate this (the folder was mobile-app, the remote is wynwallet-app). Repos with no remote fall back to `paths`, then org:personal.",
+  "_comment": "Scope from a repo's git remote, so a clone anywhere (another Mac, Windows, any folder) maps to the same memory scope. Rules are tried in order; `repo_aliases` keeps scope names that predate this (the folder was mobile-app, the remote is wynwallet-app). Repos with no remote fall back to `paths`, then org:side-projects. `scope_aliases` maps retired scope names to current ones on every read and write (org:personal became org:side-projects on 2026-09-15, when `personal` became a category for private life). `categories` gives the default category of a memory recorded in that scope when the session names none (work otherwise).",
   "remotes": [
-    {"match": "SpeechifyInc/", "org": "org:speechify"},
-    {"match": "arshtepe/wynwallet-", "org": "org:wywallet"},
-    {"match": "arshtepe/", "org": "org:personal"}
+    {
+      "match": "SpeechifyInc/",
+      "org": "org:speechify"
+    },
+    {
+      "match": "arshtepe/wynwallet-",
+      "org": "org:wywallet"
+    },
+    {
+      "match": "arshtepe/",
+      "org": "org:side-projects"
+    }
   ],
   "repo_aliases": {
     "arshtepe/wynwallet-app": "repo:mobile-app",
     "arshtepe/wynwallet-backend": "repo:backend"
   },
   "paths": [
-    {"match": "/Projects/speechify(/|$)", "org": "org:speechify"},
-    {"match": "/Projects/wywallet-full(/|$)", "org": "org:wywallet"}
-  ]
+    {
+      "match": "/Projects/speechify(/|$)",
+      "org": "org:speechify"
+    },
+    {
+      "match": "/Projects/wywallet-full(/|$)",
+      "org": "org:wywallet"
+    }
+  ],
+  "scope_aliases": {
+    "org:personal": "org:side-projects"
+  },
+  "categories": {
+    "org:side-projects": "project",
+    "repo:persona": "project",
+    "repo:lessons-mem0": "project"
+  }
 }
