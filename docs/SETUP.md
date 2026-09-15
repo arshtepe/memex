@@ -48,6 +48,9 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
      - or **Anthropic** (Messages API): the model id [`claude-opus-5`; `claude-haiku-4-5` costs less per prompt].
    - **None** (embedding fallbacks only).
 
+   More than one is fine, in order of preference: e.g. the local model first and an API as its fallback for when
+   the local box is off. Ask for the order.
+
    If the choice needs an API key, ask the user to put it into `~/.claude/lessons-mem0/.llm_key` themselves, or to
    tell you where the key file already is. Never ask for the key in chat.
 5. **Claude accounts on this machine.** Which Claude Code config dirs are in use: the default (`~/.claude`,
@@ -103,14 +106,19 @@ Check: `ls ~/.claude/lessons-mem0/server.py ~/.claude/lessons-mem0/hooks/path_gu
 
 Edit only what the answers require.
 
-- `.env` (answer 4, keys documented in `.env.example`):
-  - **Local:** `LM_STUDIO_URL=<address>` and `SELECTOR_MODEL=<model id>`. If the server runs on this same Mac, use
-    `http://host.docker.internal:1234/v1` (the memory server runs in Docker, where 127.0.0.1 is the container).
-    Leave `SELECTOR_EXTRA_BODY` unset: its default turns thinking off for local Qwen models.
-  - **OpenAI-compatible API:** `LM_STUDIO_URL=<base URL>`, `SELECTOR_MODEL=<model id>`, and `SELECTOR_EXTRA_BODY={}`
-    (hosted APIs reject the local-model fields; for OpenAI reasoning models use `{"max_completion_tokens":48}`).
-  - **Anthropic:** `SELECTOR_PROVIDER=anthropic` and `SELECTOR_MODEL=<model id>`. `LM_STUDIO_URL` is not used.
-  - **None:** leave the defaults; the server treats the model as down and uses the fallbacks.
+- Model for picking memories (answer 4):
+  - **One local model:** `.env` `LM_STUDIO_URL=<address>` and, in `docker-compose.yml`, `LESSONS_SELECTOR_MODEL=<model
+    id>`. If the server runs on this same Mac, use `http://host.docker.internal:1234/v1` (the memory server runs in
+    Docker, where 127.0.0.1 is the container).
+  - **An API, or more than one model:** copy `config/selector/models.example.json` to `config/selector/models.json`
+    and list the models in order of preference; the first that is up serves, the next ones are fallbacks, and the
+    server moves back up when a higher one returns (checked every 15 min). Each entry: `provider` (`openai` for any
+    OpenAI-compatible Chat Completions API, with `url` its base URL; `anthropic` for the Messages API), `model`, and
+    `key_file` when it needs a key. Give hosted `openai` entries `"extra_body": {}`: the default is the local Qwen
+    settings, which hosted APIs reject.
+  - **Keys:** `.llm_key` for the first model, or a file per model in `secrets/` named by its `key_file`. The user
+    fills each one. Do not open them.
+  - **None:** change nothing; the server treats the model as down and uses the fallbacks.
 - `.env`: `LESSONS_PERSONAL_MEMORIES=true` only if the user said yes to question 13; otherwise leave it `false`.
 - `.llm_key`: filled by the user (answer 4), or left empty when the server needs no key. Do not open it.
 - `docker-compose.yml`: `LESSONS_USER` (answer 3; keep the old value when migrating, or memories will not be found).

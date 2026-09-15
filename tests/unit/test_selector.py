@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import json
 import tempfile
 import time
 import unittest
@@ -219,25 +220,131 @@ class Select(unittest.TestCase):
         req = fake_llm.requests()[-1]
         self.assertEqual(req["chat_template_kwargs"], {"enable_thinking": False}, "unset: the tuned local settings")
         self.assertEqual((req["temperature"], req["max_tokens"]), (0.0, 48))
-        old = selector.EXTRA_BODY
-        try:
-            selector.EXTRA_BODY, _ = selector._parse_extra_body("{}")
+        url = selector.current()["url"]
+        with models(selector, {"provider": "openai", "url": url, "model": "fake-selector", "extra_body": {}}):
             self.ask()
             req = fake_llm.requests()[-1]
             self.assertNotIn("chat_template_kwargs", req)
             self.assertNotIn("temperature", req)
-            selector.EXTRA_BODY, _ = selector._parse_extra_body('{"max_completion_tokens": 48}')
+        with models(selector, {"provider": "openai", "url": url, "model": "fake-selector",
+                               "extra_body": {"max_completion_tokens": 48}}):
             self.ask()
             req = fake_llm.requests()[-1]
             self.assertNotIn("max_tokens", req, "OpenAI reasoning models reject max_tokens next to max_completion_tokens")
             self.assertEqual(req["max_completion_tokens"], 48)
-        finally:
-            selector.EXTRA_BODY = old
 
     def test_bad_extra_body_is_reported_not_fatal(self):
         body, err = selector._parse_extra_body("[1, 2]")
         self.assertEqual(body, {})
         self.assertIn("ignored", err)
+
+
+class models:
+    """Run a block with a given model list on a selector module, then put the old list back."""
+
+    def __init__(self, sel, *entries):
+        self.sel, self.entries = sel, entries
+
+    def __enter__(self):
+        self.old = (self.sel.MODELS, dict(self.sel._active))
+        self.sel.MODELS = [self.sel.model_entry(e, i) for i, e in enumerate(self.entries)]
+        self.sel._active.update(i=0, promote_checked=0.0)
+        self.sel._anthropic_clients.clear()
+        return self.sel
+
+    def __exit__(self, *exc):
+        self.sel.MODELS, active = self.old
+        self.sel._active.clear()
+        self.sel._active.update(active)
+
+
+class ModelList(unittest.TestCase):
+    """An ordered list: the first model that is up serves; lower ones take over when it goes down, and the server moves
+    back up, not often, once a higher one answers again."""
+
+    def setUp(self):
+        fake_llm.start()
+        fake_llm.control(reset=True)
+        selector._breaker.update({"fails": 0, "open_until": 0.0})
+        selector._set_box(True)
+        selector.invalidate()
+        self.url = f"http://127.0.0.1:{fake_llm.PORT}/v1"
+        self.addCleanup(lambda: (fake_llm.control(reset=True), selector._set_box(True)))
+
+    def entries(self):
+        return ({"name": "big", "provider": "openai", "url": self.url, "model": "big-model"},
+                {"name": "small", "provider": "openai", "url": self.url, "model": "fake-selector"})
+
+    def test_the_list_parses_from_the_environment_and_a_bad_one_falls_back_to_the_single_model(self):
+        old = os.environ.get("LESSONS_SELECTOR_MODELS")
+        try:
+            os.environ["LESSONS_SELECTOR_MODELS"] = json.dumps({"models": list(self.entries())})
+            ms, err = selector.load_models()
+            self.assertEqual(([m["name"] for m in ms], err), (["big", "small"], ""))
+            os.environ["LESSONS_SELECTOR_MODELS"] = json.dumps([{"provider": "azure", "model": "x"}])
+            ms, err = selector.load_models()
+            self.assertEqual(len(ms), 1, "a bad list is never half-used")
+            self.assertIn("provider must be one of", err)
+        finally:
+            if old is None:
+                os.environ.pop("LESSONS_SELECTOR_MODELS", None)
+            else:
+                os.environ["LESSONS_SELECTOR_MODELS"] = old
+
+    def test_a_relative_key_file_lives_in_the_secrets_dir_and_urls_expand(self):
+        os.environ["SELECTOR_TEST_URL"] = self.url
+        m = selector.model_entry({"provider": "openai", "url": "${SELECTOR_TEST_URL}", "model": "m", "key_file": "x.key"})
+        self.assertEqual(m["url"], self.url)
+        self.assertEqual(m["key_file"], os.path.join(selector.KEY_DIR, "x.key"))
+        self.assertEqual(selector.model_entry({"provider": "anthropic", "model": "claude-haiku-4-5"})["url"],
+                         "https://api.anthropic.com")
+
+    def test_first_model_down_the_next_one_serves(self):
+        fake_llm.control(mode="ids", ids=["aaaa1111"], loaded=["fake-selector"])      # big-model is not loaded
+        with models(selector, *self.entries()):
+            self.assertFalse(selector.probe(), "with a list, the model named must be the one loaded")
+            self.assertTrue(selector.failover("test"))
+            self.assertEqual(selector.current()["name"], "small")
+            self.assertTrue(selector.box_state()["up"])
+            self.assertEqual(selector.select("about to push", ["repo:test"], lambda: ROWS), ["aaaa1111"])
+            self.assertEqual(fake_llm.requests()[-1]["model"], "fake-selector")
+
+    def test_nothing_up_stays_down(self):
+        fake_llm.control(mode="unloaded")
+        with models(selector, *self.entries()):
+            self.assertFalse(selector.probe())
+            self.assertFalse(selector.failover("test"))
+            self.assertEqual(selector.current()["name"], "big")
+
+    def test_moves_back_up_only_when_the_check_is_due_and_the_model_warms(self):
+        fake_llm.control(mode="none", loaded=["fake-selector"])
+        with models(selector, *self.entries()):
+            selector.failover("test")
+            self.assertEqual(selector.current()["name"], "small")
+            fake_llm.control(mode="none", loaded=["big-model", "fake-selector"])
+            old = selector.PROMOTE_EVERY
+            try:
+                selector.PROMOTE_EVERY = 3600
+                selector._active["promote_checked"] = time.time()
+                self.assertFalse(selector.promote_check(), "not due yet: no probe of the models above")
+                self.assertEqual(selector.current()["name"], "small")
+                selector._active["promote_checked"] = 0.0
+                with selector._lock:
+                    selector._cache["text"] = "INDEX"
+                n = len(fake_llm.requests())
+                self.assertTrue(selector.promote_check())
+                self.assertEqual(selector.current()["name"], "big")
+                warm = fake_llm.requests()[n]
+                self.assertEqual((warm["model"], warm["messages"][0]["content"]), ("big-model", "INDEX"),
+                                 "the model moved up to is warmed with the index before it serves")
+            finally:
+                selector.PROMOTE_EVERY = old
+                selector.invalidate()
+
+    def test_a_single_model_accepts_whatever_is_loaded(self):
+        fake_llm.control(mode="none", loaded=["something-else"])
+        with models(selector, {"provider": "openai", "url": self.url, "model": "qwen/qwen3.8-27b"}):
+            self.assertTrue(selector.probe(), "one model: LM Studio serves the loaded model under the requested name")
 
 
 def _anthropic_sdk() -> bool:
@@ -257,10 +364,15 @@ class AnthropicProvider(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("selector_anthropic_under_test", os.path.join(ROOT, "selector.py"))
         cls.sel = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.sel)
-        cls.sel.PROVIDER, cls.sel.MODEL = "anthropic", "claude-opus-5"
-        cls.sel.ANTHROPIC_URL = f"http://127.0.0.1:{fake_llm.PORT}"
-        cls.sel.KEY_FILE = os.path.join(ROOT, "tests", "fixtures", "fake_llm_key")
         cls.sel.events = None
+        cls.key = os.path.join(ROOT, "tests", "fixtures", "fake_llm_key")
+        cls.use("claude-opus-5")
+
+    @classmethod
+    def use(cls, model, key_file=None):
+        cls.sel.MODELS = [cls.sel.model_entry({"provider": "anthropic", "model": model, "url": f"http://127.0.0.1:{fake_llm.PORT}",
+                                               "key_file": key_file or cls.key})]
+        cls.sel._active.update(i=0)
 
     def setUp(self):
         fake_llm.control(reset=True)
@@ -284,8 +396,7 @@ class AnthropicProvider(unittest.TestCase):
         self.assertNotIn("chat_template_kwargs", req, "Chat Completions extras never reach the Messages API")
 
     def test_fable_keeps_thinking_on_with_room(self):
-        old = self.sel.MODEL
-        self.sel.MODEL = "claude-fable-5-1"
+        self.use("claude-fable-5-1")
         try:
             fake_llm.control(mode="none")
             self.assertEqual(self.ask(), [])
@@ -293,7 +404,7 @@ class AnthropicProvider(unittest.TestCase):
             self.assertNotIn("thinking", req)
             self.assertGreaterEqual(req["max_tokens"], 2048)
         finally:
-            self.sel.MODEL = old
+            self.use("claude-opus-5")
 
     def test_refusal_and_errors_are_outages_not_empty_answers(self):
         fake_llm.control(mode="refusal")
@@ -304,14 +415,13 @@ class AnthropicProvider(unittest.TestCase):
 
     def test_probe_needs_a_key_not_a_loaded_model(self):
         self.assertTrue(self.sel.probe())
-        old = self.sel.KEY_FILE
-        self.sel.KEY_FILE = "/nonexistent/key"
+        self.use("claude-opus-5", key_file="/nonexistent/key")
         try:
             if not os.environ.get("ANTHROPIC_API_KEY"):
                 self.assertFalse(self.sel.probe())
                 self.assertEqual(self.sel.box_state()["reason"], "no API key")
         finally:
-            self.sel.KEY_FILE = old
+            self.use("claude-opus-5")
             self.sel._set_box(True)
 
 

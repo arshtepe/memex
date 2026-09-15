@@ -6,6 +6,7 @@ It speaks the two endpoints the code uses (/v1/chat/completions and /api/v0/mode
             {"mode": "error", "status": 500}         fail the request
             {"mode": "sleep", "seconds": 3}          answer NONE after a delay
             {"mode": "unloaded"}                     /api/v0/models lists nothing loaded
+            {"mode": "none", "loaded": ["a", "b"]}   those model ids are loaded (default: fake-selector)
 Every chat request is kept, so a test can assert what the server actually sent (GET /_requests).
 """
 from __future__ import annotations
@@ -47,8 +48,13 @@ class Handler(BaseHTTPRequestHandler):
             with STATE.lock:
                 return self._send(200, STATE.requests)
         if self.path.startswith("/api/v0/models") or self.path.startswith("/v1/models"):
-            loaded = STATE.mode.get("mode") != "unloaded"
-            return self._send(200, {"data": [{"id": "fake-selector", "type": "llm", "state": "loaded" if loaded else "not-loaded"}]})
+            if STATE.mode.get("mode") == "unloaded":
+                loaded = []
+            else:                          # {"loaded": ["a", "b"]} in any mode: which model ids count as loaded
+                loaded = STATE.mode.get("loaded") or ["fake-selector"]
+            ids = sorted(set(loaded) | {"fake-selector"})
+            return self._send(200, {"data": [{"id": i, "type": "llm", "state": "loaded" if i in loaded else "not-loaded"}
+                                             for i in ids]})
         self._send(404, {"error": "no such path"})
 
     def do_POST(self):

@@ -1,0 +1,9 @@
+{
+  "_comment": "Copy to models.json. Models in order of preference: the first that is up serves memory selection, the next ones are fallbacks. While a lower one serves, the server checks every 15 min (LESSONS_SELECTOR_PROMOTE_EVERY) whether a higher one is back, warms it with the memory index and moves back up. provider: openai = any OpenAI-compatible Chat Completions API (LM Studio, Ollama, vLLM, OpenAI, OpenRouter, CoreWeave), url = its base URL; anthropic = the Messages API, no url needed. key_file: a file name in secrets/ (never the key itself); omitted = .llm_key. extra_body: fields merged into a Chat Completions body; omitted on an openai model = the local Qwen settings (thinking off, temperature 0), which hosted APIs reject, so give hosted ones {}. ${VAR} in url is read from the server's environment, e.g. ${LESSONS_SELECTOR_URL} (= LM_STUDIO_URL in .env).",
+  "models": [
+    {"name": "lan-qwen", "provider": "openai", "url": "${LESSONS_SELECTOR_URL}", "model": "swift-qwen3.8-27b"},
+    {"name": "openrouter", "provider": "openai", "url": "https://openrouter.ai/api/v1", "model": "qwen/qwen3.8-27b",
+     "key_file": "openrouter.key", "extra_body": {"temperature": 0}},
+    {"name": "anthropic", "provider": "anthropic", "model": "claude-haiku-4-5", "key_file": "anthropic.key"}
+  ]
+}

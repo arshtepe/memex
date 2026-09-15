@@ -45,20 +45,23 @@ def lm_studio_url(default: str = "http://127.0.0.1:1234/v1") -> str:
 
 
 ENABLED = os.environ.get("LESSONS_SELECTOR", "1") not in ("0", "false", "")
-URL = os.environ.get("LESSONS_SELECTOR_URL") or lm_studio_url()
-MODEL = os.environ.get("LESSONS_SELECTOR_MODEL", "qwen/qwen3.8-27b")
-KEY_FILE = os.environ.get("LESSONS_SELECTOR_KEY_FILE", "/run/secrets/llm_key")
-# Which API the selector speaks.
-#   openai     any server with the OpenAI-compatible Chat Completions API (POST <URL>/chat/completions): LM Studio,
+# Which API a model is reached through.
+#   openai     any server with the OpenAI-compatible Chat Completions API (POST <url>/chat/completions): LM Studio,
 #              Ollama, vLLM, OpenAI, OpenRouter, CoreWeave. The default, and what the local box runs.
 #   anthropic  Anthropic's native Messages API through the official SDK. Not its OpenAI-compatibility endpoint: that
 #              one gives no control over prompt caching, and the whole index is one cached prefix.
-PROVIDER = (os.environ.get("LESSONS_SELECTOR_PROVIDER") or "openai").strip().lower()
-ANTHROPIC_URL = os.environ.get("LESSONS_SELECTOR_ANTHROPIC_URL") or "https://api.anthropic.com"
-# Extra fields merged into the Chat Completions body. Unset: the ones the local Qwen setup was tuned with (thinking
-# off, greedy). Hosted APIs reject fields they don't know, so for them set it to "{}" or to what that API takes, e.g.
+PROVIDERS = ("openai", "anthropic")
+ANTHROPIC_URL = "https://api.anthropic.com"
+DEFAULT_KEY_FILE = os.environ.get("LESSONS_SELECTOR_KEY_FILE", "/run/secrets/llm_key")
+KEY_DIR = os.environ.get("LESSONS_SELECTOR_KEY_DIR", "/run/secrets/lessons")      # where a relative key_file lives
+MODELS_FILE = os.environ.get("LESSONS_SELECTOR_MODELS_FILE", "/app/config/selector/models.json")
+# Extra fields merged into a Chat Completions body. Default: the ones the local Qwen setup was tuned with (thinking
+# off, greedy). Hosted APIs reject fields they don't know, so give those {} or what that API takes, e.g.
 # {"max_completion_tokens": 48} for OpenAI reasoning models (it replaces max_tokens).
 LOCAL_EXTRA_BODY = {"temperature": 0.0, "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}
+# While a model below the first is serving, how often to check whether a better one is back. Rare on purpose: each
+# check probes the models above, and a switch warms the new model with the whole index first.
+PROMOTE_EVERY = float(os.environ.get("LESSONS_SELECTOR_PROMOTE_EVERY", "900"))
 
 
 def _parse_extra_body(raw: str | None) -> tuple[dict, str]:
@@ -73,7 +76,70 @@ def _parse_extra_body(raw: str | None) -> tuple[dict, str]:
         return {}, f"LESSONS_SELECTOR_EXTRA_BODY ignored: {e}"
 
 
-EXTRA_BODY, EXTRA_BODY_ERROR = _parse_extra_body(os.environ.get("LESSONS_SELECTOR_EXTRA_BODY"))
+def model_entry(d: dict, i: int = 0) -> dict:
+    """One model of the list, filled in and checked. Raises ValueError on a bad entry."""
+    if not isinstance(d, dict):
+        raise ValueError(f"model {i}: not an object")
+    provider = str(d.get("provider") or "openai").strip().lower()
+    if provider not in PROVIDERS:
+        raise ValueError(f"model {i}: provider must be one of {', '.join(PROVIDERS)}, not {provider!r}")
+    if not d.get("model"):
+        raise ValueError(f"model {i}: no model id")
+    url = os.path.expandvars(str(d.get("url") or ""))
+    if provider == "openai" and not url.startswith(("http://", "https://")):
+        raise ValueError(f"model {i}: an openai model needs its base URL, e.g. http://127.0.0.1:1234/v1")
+    extra = d.get("extra_body")
+    if extra is None:
+        extra = dict(LOCAL_EXTRA_BODY) if provider == "openai" else {}
+    elif not isinstance(extra, dict):
+        raise ValueError(f"model {i}: extra_body must be an object")
+    key_file = str(d.get("key_file") or DEFAULT_KEY_FILE)
+    if not os.path.isabs(key_file):
+        key_file = os.path.join(KEY_DIR, key_file)
+    return {"name": str(d.get("name") or f"{provider}:{d['model']}"), "provider": provider, "model": str(d["model"]),
+            "url": (url or ANTHROPIC_URL).rstrip("/"), "key_file": key_file, "extra_body": extra}
+
+
+def load_models() -> tuple[list[dict], str]:
+    """The ordered model list: $LESSONS_SELECTOR_MODELS (JSON), else the models file, else the single model set by the
+    older per-setting variables. A bad list is reported and replaced by that single model, never half-used."""
+    raw, source = os.environ.get("LESSONS_SELECTOR_MODELS"), "LESSONS_SELECTOR_MODELS"
+    if not (raw and raw.strip()):
+        try:
+            with open(MODELS_FILE) as fh:
+                raw, source = fh.read(), MODELS_FILE
+        except OSError:
+            raw = None
+    error = ""
+    if raw and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            items = parsed.get("models") if isinstance(parsed, dict) else parsed
+            if not isinstance(items, list) or not items:
+                raise ValueError("no models listed")
+            return [model_entry(x, i) for i, x in enumerate(items)], ""
+        except ValueError as e:
+            error = f"{source} ignored: {e}"
+    extra, extra_error = _parse_extra_body(os.environ.get("LESSONS_SELECTOR_EXTRA_BODY"))
+    provider = (os.environ.get("LESSONS_SELECTOR_PROVIDER") or "openai").strip().lower()
+    single = {"provider": provider if provider in PROVIDERS else "openai",
+              "model": os.environ.get("LESSONS_SELECTOR_MODEL", "qwen/qwen3.8-27b"),
+              "url": os.environ.get("LESSONS_SELECTOR_ANTHROPIC_URL", "") if provider == "anthropic"
+              else (os.environ.get("LESSONS_SELECTOR_URL") or lm_studio_url()),
+              "extra_body": extra, "key_file": DEFAULT_KEY_FILE}
+    return [model_entry(single)], "; ".join(x for x in (error, extra_error) if x)
+
+
+MODELS, CONFIG_ERROR = load_models()
+_active = {"i": 0, "since": time.time(), "promote_checked": 0.0}
+_switch_lock = threading.Lock()
+
+
+def current() -> dict:
+    """The model serving right now: the first of the list that was available at the last check."""
+    return MODELS[min(_active["i"], len(MODELS) - 1)]
+
+
 TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_TIMEOUT", "15"))          # model-initiated recall
 PROMPT_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_PROMPT_TIMEOUT", "20"))  # every-prompt path.
 # Was 3s. On 2026-09-10 every real prompt through the new pipeline timed out at 3s against a cold prefix
@@ -127,9 +193,9 @@ _breaker = {"fails": 0, "open_until": 0.0}
 BACKGROUND = {"phase"}     # lookups no session waits on: their failures must not touch the box state or the breaker
 
 
-def _key() -> str:
+def _key(m: dict | None = None) -> str:
     try:
-        with open(KEY_FILE) as fh:          # called on every selection: an unclosed handle per prompt adds up
+        with open((m or current())["key_file"]) as fh:   # read on every call: an unclosed handle per prompt adds up
             return fh.read().strip()
     except OSError:
         return ""
@@ -271,55 +337,146 @@ def _set_box(up: bool, reason: str = "") -> None:
         return
     _box.update(up=up, reason=reason, since=time.time(), outage=0.0 if up else time.time())
     if events:
-        events.emit("selector.box", state="up" if up else "down", reason=reason[:200])
+        events.emit("selector.box", state="up" if up else "down", reason=reason[:200], model=current()["name"])
+    if not up:
+        _failover_soon(reason)
     if up:
         _breaker.update({"fails": 0, "open_until": 0.0})
         mark_stale()                       # rebuild and warm right away, the box probably lost its cache
 
 
-def _host_port() -> tuple[str, int]:
+def _host_port(m: dict | None = None) -> tuple[str, int]:
     from urllib.parse import urlparse
-    u = urlparse(ANTHROPIC_URL if PROVIDER == "anthropic" else URL)
+    u = urlparse((m or current())["url"])
     return u.hostname or "127.0.0.1", u.port or (443 if u.scheme == "https" else 80)
 
 
-def reachable() -> bool:
+def reachable(m: dict | None = None) -> bool:
     """A TCP connect with a short timeout: tells a box that is off or asleep (connect hangs) from one that answers."""
     try:
-        with socket.create_connection(_host_port(), timeout=CONNECT_TIMEOUT):
+        with socket.create_connection(_host_port(m), timeout=CONNECT_TIMEOUT):
             return True
     except OSError:
         return False
 
 
-def probe() -> bool:
-    """Box up = reachable AND a model loaded. LM Studio answers 400 'No models loaded' when it has none."""
-    _box["checked"] = time.time()
-    if not reachable():
-        _set_box(False, "unreachable")
-        return False
-    if PROVIDER == "anthropic":
+def check_model(m: dict) -> tuple[bool, str]:
+    """Could this model answer now? (up, reason). Touches no state. A cheap GET, never a model call."""
+    if not reachable(m):
+        return False, "unreachable"
+    if m["provider"] == "anthropic":
         # a hosted API has no "model loaded" state; without a key every call fails, so that counts as down
-        have_key = bool(_key() or os.environ.get("ANTHROPIC_API_KEY"))
-        _set_box(have_key, "" if have_key else "no API key")
-        return have_key
-    headers = {"Authorization": "Bearer " + _key()} if _key() else {}
-    base = URL.rstrip("/").rsplit("/v1", 1)[0]
-    try:
+        return (True, "") if (_key(m) or os.environ.get("ANTHROPIC_API_KEY")) else (False, "no API key")
+    key = _key(m)
+    headers = {"Authorization": "Bearer " + key} if key else {}
+    base = m["url"].rsplit("/v1", 1)[0]
+    try:                                   # LM Studio's own API says which models are loaded, not just installed
         with urllib.request.urlopen(urllib.request.Request(base + "/api/v0/models", headers=headers), timeout=5) as r:
-            models = json.loads(r.read().decode()).get("data", [])
-        loaded = any(m.get("state") == "loaded" for m in models if m.get("type") in (None, "llm", "vlm"))
-        _set_box(loaded, "" if loaded else "no model loaded")
-        return loaded
-    except Exception as e:  # noqa: BLE001  not LM Studio's native API: reachable is the best we can say
-        _set_box(True, f"probe: {type(e).__name__}")
-        return True
+            listed = [x for x in json.loads(r.read().decode()).get("data", []) if x.get("type") in (None, "llm", "vlm")]
+        loaded = [x.get("id") for x in listed if x.get("state") == "loaded"]
+        if not loaded:
+            return False, "no model loaded"
+        # With one model configured, any loaded model serves (LM Studio answers under the requested name). With a
+        # list, a fallback must be the model named, or the list would switch to a model that isn't what it says.
+        if len(MODELS) > 1 and m["model"] not in loaded:
+            return False, f"{m['model']} not loaded"
+        return True, ""
+    except Exception:  # noqa: BLE001  not LM Studio: try the standard model list
+        pass
+    try:
+        with urllib.request.urlopen(urllib.request.Request(m["url"] + "/models", headers=headers), timeout=5) as r:
+            ids = [x.get("id") for x in json.loads(r.read().decode()).get("data", [])]
+        if len(MODELS) > 1 and ids and m["model"] not in ids:
+            return False, f"{m['model']} not offered"
+        return True, ""
+    except Exception as e:  # noqa: BLE001  some servers list nothing: reachable is the best we can say
+        return True, f"probe: {type(e).__name__}"
+
+
+def probe() -> bool:
+    """Is the serving model up? When it is not and the list has others, move to the first one that is."""
+    _box["checked"] = time.time()
+    up, reason = check_model(current())
+    _set_box(up, reason)
+    return up
+
+
+def _warm_model(m: dict) -> bool:
+    """Prefill the current index on `m` before it takes traffic, so no live prompt pays that model's cold start."""
+    with _lock:
+        text = _cache["text"]
+    return True if not text else _post(text, "warmup: reply NONE", 60, m) is not None
+
+
+def _switch(i: int, reason: str) -> None:
+    old = current()
+    _active.update(i=i, since=time.time())
+    _breaker.update({"fails": 0, "open_until": 0.0})
+    _box.update(up=True, reason="", since=time.time(), outage=0.0)
+    if events:
+        events.emit("selector.model", state="switch", from_model=old["name"], to_model=current()["name"],
+                    position=i, reason=reason[:200])
+
+
+def failover(reason: str, failed: dict | None = None) -> bool:
+    """The serving model (`failed`) is down: take the first other model in the list that answers a warm-up.
+    False if none. Several triggers can fire at once (a probe, a prompt, the breaker): they queue on one lock, and
+    whoever comes second finds the switch already made."""
+    if len(MODELS) < 2:
+        return False
+    failed = failed or current()
+    if not _switch_lock.acquire(timeout=120):
+        return False
+    try:
+        if current() is not failed:
+            return _box["up"]
+        for i, m in enumerate(MODELS):
+            if m is failed:
+                continue
+            up, why = check_model(m)
+            if up and _warm_model(m):
+                _switch(i, f"failover: {reason}")
+                return True
+            if events:
+                events.emit("selector.model", state="skip", model=m["name"], reason=(why or "warm-up failed")[:200])
+        return False
+    finally:
+        _switch_lock.release()
+
+
+def promote_check(force: bool = False) -> bool:
+    """While a lower model serves, now and then see whether one above it is back, and move up to the best one that
+    answers a warm-up. Returns True when it switched."""
+    i = _active["i"]
+    if i == 0 or not (force or time.time() - _active["promote_checked"] >= PROMOTE_EVERY):
+        return False
+    _active["promote_checked"] = time.time()
+    if not _switch_lock.acquire(blocking=False):
+        return False
+    try:
+        for j in range(i):
+            up, _ = check_model(MODELS[j])
+            if up and _warm_model(MODELS[j]):
+                _switch(j, "a model higher in the list is back")
+                return True
+        return False
+    finally:
+        _switch_lock.release()
+
+
+def _failover_soon(reason: str) -> None:
+    """Failover probes and warms, which takes seconds: never on the thread of a prompt waiting for an answer."""
+    if len(MODELS) > 1:
+        threading.Thread(target=failover, args=(reason, current()), name="selector-failover", daemon=True).start()
 
 
 def index_status() -> dict:
     age = time.time() - _cache["built"] if _cache["built"] else None
-    return {"enabled": ENABLED, "provider": PROVIDER, "url": ANTHROPIC_URL if PROVIDER == "anthropic" else URL,
-            "model": MODEL, "have_key": bool(_key()), "extra_body_error": EXTRA_BODY_ERROR,
+    m = current()
+    return {"enabled": ENABLED, "provider": m["provider"], "url": m["url"], "model": m["model"], "active": _active["i"],
+            "active_for_s": round(time.time() - _active["since"]), "config_error": CONFIG_ERROR,
+            "models": [{"name": x["name"], "provider": x["provider"], "model": x["model"], "url": x["url"]} for x in MODELS],
+            "have_key": bool(_key()),
             "records": _cache["n"], "age_s": round(age) if age is not None else None,
             "ttl_s": INDEX_TTL, "last_error": _last_error, "prompt_timeout_s": PROMPT_TIMEOUT,
             "breaker_open_for_s": max(0, round(_breaker["open_until"] - time.time())),
@@ -401,10 +558,10 @@ def _rebuild_now(loader) -> None:
                     **_order_stats())
 
 
-def _post(system: str, umsg: str, timeout: float) -> str | None:
+def _post(system: str, umsg: str, timeout: float, m: dict | None = None) -> str | None:
     """One chat call with an explicit system text; None on any failure. Used to warm a new index before it is live."""
     try:
-        return _chat(system, umsg, 8, timeout)["text"]
+        return _chat(system, umsg, 8, timeout, m)["text"]
     except Exception:  # noqa: BLE001
         return None
 
@@ -417,14 +574,15 @@ class ChatError(Exception):
         self.detail = detail
 
 
-def _chat(system: str, umsg: str, max_tokens: int, timeout: float) -> dict:
-    """One selection call on the configured provider: {text, model, prompt_tokens, completion_tokens, cached_tokens}.
-    The system text is the index and never changes between calls, so it is what every provider caches."""
-    return (_chat_anthropic if PROVIDER == "anthropic" else _chat_openai)(system, umsg, max_tokens, timeout)
+def _chat(system: str, umsg: str, max_tokens: int, timeout: float, m: dict | None = None) -> dict:
+    """One selection call: {text, model, prompt_tokens, completion_tokens, cached_tokens}. `m` defaults to the model
+    serving now. The system text is the index and never changes between calls, so it is what every provider caches."""
+    m = m or current()
+    return (_chat_anthropic if m["provider"] == "anthropic" else _chat_openai)(system, umsg, max_tokens, timeout, m)
 
 
-def _chat_openai(system: str, umsg: str, max_tokens: int, timeout: float) -> dict:
-    body = {"model": MODEL, "max_tokens": max_tokens,
+def _chat_openai(system: str, umsg: str, max_tokens: int, timeout: float, m: dict) -> dict:
+    body = {"model": m["model"], "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": system},
                          # No SCOPE line. Measured 2026-09-10: sending one turns scope into a filter,
                          # and a WynWallet iOS task asked from a platform terminal returned NONE instead
@@ -433,14 +591,14 @@ def _chat_openai(system: str, umsg: str, max_tokens: int, timeout: float) -> dic
                          # Context and kind go in the user turn, never the system prompt, so the cached
                          # prefix is shared by every call whatever it asks for.
                          {"role": "user", "content": umsg}]}
-    body.update(EXTRA_BODY)
-    if "max_completion_tokens" in EXTRA_BODY:     # OpenAI reasoning models take this instead, and reject both
+    body.update(m["extra_body"])
+    if "max_completion_tokens" in m["extra_body"]:     # OpenAI reasoning models take this instead, and reject both
         body.pop("max_tokens", None)
     headers = {"Content-Type": "application/json"}
-    key = _key()
+    key = _key(m)
     if key:
         headers["Authorization"] = "Bearer " + key
-    req = urllib.request.Request(URL.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(), headers=headers)
+    req = urllib.request.Request(m["url"] + "/chat/completions", data=json.dumps(body).encode(), headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             d = json.loads(r.read().decode())
@@ -453,31 +611,32 @@ def _chat_openai(system: str, umsg: str, max_tokens: int, timeout: float) -> dic
                 pass
         raise ChatError(f"{type(e).__name__}: {e}", detail) from e
     usage = d.get("usage") or {}
-    return {"text": d["choices"][0]["message"].get("content") or "", "model": d.get("model") or MODEL,
+    return {"text": d["choices"][0]["message"].get("content") or "", "model": d.get("model") or m["model"],
             "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("completion_tokens"),
             "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens")}
 
 
-_anthropic_client: dict = {"key": None, "client": None}
+_anthropic_clients: dict = {}
 
 
-def _chat_anthropic(system: str, umsg: str, max_tokens: int, timeout: float) -> dict:
+def _chat_anthropic(system: str, umsg: str, max_tokens: int, timeout: float, m: dict) -> dict:
     import anthropic                               # only this provider needs the SDK; hosts running tests may lack it
-    key = _key() or None                           # None: the SDK falls back to ANTHROPIC_API_KEY
-    if _anthropic_client["client"] is None or _anthropic_client["key"] != key:
+    key = _key(m) or None                          # None: the SDK falls back to ANTHROPIC_API_KEY
+    client = _anthropic_clients.get((m["url"], key))
+    if client is None:
         # no SDK retries: a slow or failing call must reach the breaker, not stall a prompt for minutes
-        _anthropic_client.update(key=key, client=anthropic.Anthropic(api_key=key, base_url=ANTHROPIC_URL, max_retries=0))
-    params = {"model": MODEL, "max_tokens": max_tokens,
+        client = _anthropic_clients[(m["url"], key)] = anthropic.Anthropic(api_key=key, base_url=m["url"], max_retries=0)
+    params = {"model": m["model"], "max_tokens": max_tokens,
               "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
               "messages": [{"role": "user", "content": umsg}]}
-    if MODEL.startswith(("claude-fable", "claude-mythos")):
+    if m["model"].startswith(("claude-fable", "claude-mythos")):
         # thinking is always on for these and "disabled" is a 400: give it room, keep it short
         params.update(max_tokens=max(max_tokens, 2048), output_config={"effort": "low"})
     else:
         # a list of ids needs no reasoning, and with thinking on (Opus 5's default) 48 tokens would be spent on it
         params["thinking"] = {"type": "disabled"}
     try:
-        msg = _anthropic_client["client"].with_options(timeout=timeout).messages.create(**params)
+        msg = client.with_options(timeout=timeout).messages.create(**params)
     except anthropic.APIStatusError as e:
         raise ChatError(f"{type(e).__name__}: HTTP {e.status_code}", str(e.message)[:300]) from e
     except anthropic.APIConnectionError as e:       # includes timeouts
@@ -486,7 +645,7 @@ def _chat_anthropic(system: str, umsg: str, max_tokens: int, timeout: float) -> 
         raise ChatError("refusal", str(getattr(msg, "stop_details", "") or "")[:300])
     u = msg.usage
     cached = u.cache_read_input_tokens or 0
-    return {"text": "".join(b.text for b in msg.content if b.type == "text"), "model": msg.model or MODEL,
+    return {"text": "".join(b.text for b in msg.content if b.type == "text"), "model": msg.model or m["model"],
             "prompt_tokens": (u.input_tokens or 0) + cached + (u.cache_creation_input_tokens or 0),
             "completion_tokens": u.output_tokens, "cached_tokens": cached}
 
@@ -558,8 +717,9 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
     umsg = user_message(situation, context, kind)
     t0 = time.perf_counter()
     index_age = round(time.time() - _cache["built"]) if _cache["built"] else None
+    m = current()
     try:
-        d = _chat(system, umsg, 48, timeout or TIMEOUT)
+        d = _chat(system, umsg, 48, timeout or TIMEOUT, m)
         text = d["text"]
     except Exception as e:
         detail = getattr(e, "detail", "")
@@ -569,20 +729,21 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
             # a background lookup (phase recall) never marks the box down or opens the breaker: on 2026-09-14 two
             # phase lookups timing out on a busy box opened the breaker and put every live session on the fallback
             if events:
-                events.emit("selector.call", ok=False, model=MODEL, error=err, purpose=purpose, kind=kind,
+                events.emit("selector.call", ok=False, model=m["model"], error=err, purpose=purpose, kind=kind,
                             ms=round((time.perf_counter() - t0) * 1000), timeout_s=timeout or TIMEOUT, background=True)
             return None
         _last_error = err
-        if "No models loaded" in detail or "Connection refused" in str(e) or not reachable():
+        if "No models loaded" in detail or "Connection refused" in str(e) or not reachable(m):
             _set_box(False, "no model loaded" if "No models loaded" in detail else "unreachable")
         _breaker["fails"] += 1
         if _breaker["fails"] >= BREAKER_FAILS and time.time() >= _breaker["open_until"]:
             _breaker["open_until"] = time.time() + BREAKER_OPEN_S
             if events:
                 events.emit("selector.breaker", state="open", fails=_breaker["fails"], open_s=BREAKER_OPEN_S,
-                            error=_last_error[:200])
+                            error=_last_error[:200], model=m["name"])
+            _failover_soon(f"breaker open: {_last_error[:120]}")     # answering but failing: try the next model
         if events:
-            events.emit("selector.call", ok=False, model=MODEL, error=_last_error, purpose=purpose, kind=kind,
+            events.emit("selector.call", ok=False, model=m["model"], error=_last_error, purpose=purpose, kind=kind,
                         ms=round((time.perf_counter() - t0) * 1000), timeout_s=timeout or TIMEOUT,
                         index_age_s=index_age)
         return None
@@ -596,7 +757,7 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
     else:
         out = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{8}\b", text)))[:(limit or MAX_PICKS)]
     if events:
-        events.emit("selector.call", ok=True, model=d["model"], provider=PROVIDER, purpose=purpose, kind=kind,
+        events.emit("selector.call", ok=True, model=d["model"], provider=m["provider"], model_name=m["name"], purpose=purpose, kind=kind,
                     context_chars=len(context or ""),
                     # The exact user turn, already redacted by the server. A preview is not enough: on
                     # 2026-09-10 a real wrong pick could not be replayed because the 240-char context preview
@@ -652,7 +813,10 @@ def start_keeper(loader) -> None:
         while True:
             time.sleep(PROBE_EVERY_UP if _box["up"] else PROBE_EVERY_DOWN)
             try:
-                probe()
+                serving = current()
+                if not probe():
+                    failover(_box["reason"], serving)   # still down: keep looking down the list, a cycle at a time
+                promote_check()                   # serving a lower model: now and then look back up (PROMOTE_EVERY)
             except Exception as e:  # noqa: BLE001
                 if events:
                     events.emit("selector.box", state="probe_error", reason=f"{type(e).__name__}: {e}"[:200])
