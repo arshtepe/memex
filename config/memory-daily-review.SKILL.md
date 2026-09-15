@@ -32,6 +32,13 @@ Also summarise yesterday's shadow hooks from `~/.claude/lessons-mem0/logs/hooks.
 `ts`): for `stop_gate`, how many stops were `would_block` and which `rules` fired; for `phase_recall`, lookups by `kind`,
 how many returned `ids` (`would_show`), and any `server_error` or `skipped` decisions. One short paragraph.
 
+Then bring skill memories in line with the skills installed on this machine (one reference memory per skill, so memory
+selection can suggest it):
+
+    python3 ~/.claude/lessons-mem0/tools/sync_skills.py --apply
+
+Report its record / adopt / refresh / retire lines in one sentence in Step 6.
+
 ## Step 2: compare against history
 
 Read the two or three previous reports in `~/.claude/lessons-mem0/reports/`. A direction means more than one day's number.
@@ -101,7 +108,7 @@ broken, what is ready to merge. A few sentences plus a short list.
 
 ## Constraints
 
-- Allowed writes: the two report files, `lesson_supersede` and `lesson_record` within Step 4, the review worktree and its
+- Allowed writes: the two report files, `tools/sync_skills.py --apply` in Step 1, `lesson_supersede` and `lesson_record` within Step 4, the review worktree and its
   branch, and the test server that `tests/run.sh` starts. Nothing else.
 - Never edit `~/.claude/lessons-mem0` directly, `CLAUDE.md`, settings, or the live Docker stack; never deploy or merge.
 - Do not run `claude` or any nested Claude CLI invocation, and do not set `CLAUDE_CONFIG_DIR`.

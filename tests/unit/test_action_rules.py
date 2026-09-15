@@ -163,6 +163,7 @@ class SkillRules(unittest.TestCase):
         self.assertEqual(action_rules.skills_named([{"id": "x", "text": "REF: Load the ship-platform-feature skill: ..."}]),
                          ["ship-platform-feature"])
         self.assertEqual(action_rules.skills_named([{"id": "x", "text": "the skill to load later"}]), [])
+        self.assertEqual(action_rules.skills_named([{"id": "x", "skill": "deploy-dev", "text": "anything"}]), ["deploy-dev"])
 
 
 class Matching(unittest.TestCase):

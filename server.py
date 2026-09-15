@@ -150,7 +150,7 @@ FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "pro
           "confidence", "times_recalled", "times_helped", "times_contradicted", "status", "superseded_by",
           "created_at", "last_verified_at", "expires_at", "updated_at",
           "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
-          "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load", "category")
+          "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load", "category", "skill")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -729,7 +729,8 @@ def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: 
                       category=category or old["category"])
     # A replacement keeps what the old version earned from feedback (never below the starting value): folding a
     # session's "worth adding" note into d79a1666 on 2026-09-10 otherwise reset its 0.80 to 0.50.
-    carry = {k: old.get(k) for k in ("times_helped", "times_contradicted", "last_verified_at", "pinned", "on", "on_mode", "load")
+    carry = {k: old.get(k) for k in ("times_helped", "times_contradicted", "last_verified_at", "pinned", "on", "on_mode", "load",
+                                     "skill")
              if old.get(k)}
     carry["confidence"] = max(START_CONF, float(old.get("confidence") or START_CONF))
     fresh = patch(fresh["id"], **carry)
@@ -1831,13 +1832,103 @@ async def resource_status_http(request: Request) -> Response:
     return JSONResponse(resources.status(request.query_params.get("resource") or None))
 
 
+# ---- skills as memories ---------------------------------------------------------------------------------------------
+# Every installed skill is a `reference` memory carrying `skill: <name>`, so the selector and phase recall can suggest it
+# for a prompt or a moment like any other memory, and the path guard can require it (a delivered memory with `skill`
+# keeps stopping edits until the skill is loaded). Why (2026-09-15, 8c0030cc): ship-platform-feature was listed in the
+# session and named by a memory at the first edit, and the session still never loaded it. The server cannot see skill
+# folders from inside Docker, so tools/sync_skills.py reads them on the host and posts the list here.
+SKILL_TAG = "skill-sync"
+
+
+def skill_memory_text(name: str, description: str) -> tuple[str, str]:
+    desc = " ".join((description or "").split())
+    return (f"The task matches what the {name} skill is for: {desc[:420]}",
+            f"Load the {name} skill with the Skill tool before starting, and follow its steps to the end. {desc[:600]}")
+
+
+def _names_one_skill(l: dict, names: set[str]) -> str:
+    """The one installed skill a hand-written memory points at ("load the X skill"), or ""."""
+    found = {n for n in re.findall(r"\b([a-z0-9][a-z0-9_-]*) skill\b", f"{l.get('rule') or ''} {l.get('trigger') or ''}".lower())
+             if n in names}
+    return found.pop() if len(found) == 1 else ""
+
+
+def do_skill_sync(skills: list[dict], apply: bool) -> dict:
+    """skills: [{name, description, source, scope}]. Records a memory for a skill memory does not know, adopts a
+    hand-written reference that already points at exactly one skill (its wording is kept, it only gains `skill`),
+    refreshes an auto-written one whose description changed, and retires an auto-written one whose skill is gone."""
+    by_name: dict[str, dict] = {}
+    for sk in skills:
+        name = str(sk.get("name") or "").strip().lower()
+        if name and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) and name not in by_name:
+            by_name[name] = {"name": name, "description": str(sk.get("description") or ""),
+                             "source": str(sk.get("source") or ""), "scope": canonical_scope(sk.get("scope") or "global")}
+    active = [l for l in all_lessons(None, "active", None) if l["kind"] != "note"]
+    plan = {"record": [], "adopt": [], "refresh": [], "retire": [], "unchanged": []}
+    linked = {}
+    for l in active:
+        if l.get("skill"):
+            linked.setdefault(l["skill"], []).append(l)
+    for name, sk in by_name.items():
+        mine = linked.get(name) or []
+        if mine:
+            for l in mine:
+                trigger, rule = skill_memory_text(name, sk["description"])
+                if SKILL_TAG in (l.get("tags") or []) and (l["trigger"], l["rule"]) != (trigger, rule):
+                    plan["refresh"].append({"skill": name, "id": l["id"][:8]})
+                    if apply:
+                        do_supersede(l["id"], rule, trigger, f"skill description changed ({sk['source']})", None,
+                                     provenance=f"verified:{sk['source']}")
+                else:
+                    plan["unchanged"].append({"skill": name, "id": l["id"][:8]})
+            continue
+        hand = [l for l in active if l["kind"] in ("reference", "procedure", "lesson") and not l.get("skill")
+                and _names_one_skill(l, set(by_name)) == name]
+        ref = next((l for l in hand if l["kind"] == "reference"), None)
+        if ref:
+            plan["adopt"].append({"skill": name, "id": ref["id"][:8]})
+            if apply:
+                patch(ref["id"], skill=name)
+            continue
+        trigger, rule = skill_memory_text(name, sk["description"])
+        plan["record"].append({"skill": name, "scope": sk["scope"]})
+        if apply:
+            l = do_record("reference", trigger, rule, f"Synced from {sk['source']} by tools/sync_skills.py.", sk["scope"],
+                          [SKILL_TAG], verify=f"test -f {sk['source']}", force=True,
+                          provenance=f"verified:{sk['source']}")
+            patch(l["id"], skill=name, **delivery_fields(None, None, "index"))
+    for name, rows in linked.items():
+        if name in by_name:
+            continue
+        for l in rows:
+            if SKILL_TAG in (l.get("tags") or []):
+                plan["retire"].append({"skill": name, "id": l["id"][:8]})
+                if apply:
+                    patch(l["id"], status="retired", evidence=((l["evidence"] or "") +
+                                                               f"\n[retired {now()[:10]}] skill {name} is no longer installed").strip())
+            else:
+                plan["unchanged"].append({"skill": name, "id": l["id"][:8], "note": "skill gone; hand-written, left as is"})
+    return plan
+
+
+@mcp.custom_route("/skills/sync", methods=["POST"])
+async def skills_sync_route(request: Request) -> Response:
+    """tools/sync_skills.py: reconcile installed skills with skill memories. {skills: [...], apply: bool}."""
+    b = await json_body(request)
+    with events.span("http.skills_sync", n=len(b.get("skills") or []), apply=bool(b.get("apply"))):
+        plan = await asyncio.to_thread(do_skill_sync, b.get("skills") or [], bool(b.get("apply")))
+        events.note(**{k: len(v) for k, v in plan.items()})
+        return JSONResponse(plan)
+
+
 @mcp.custom_route("/actions/rules", methods=["GET"])
 async def action_rules_route(request: Request) -> Response:
     """hooks/action_rules.py (cached a minute): every active memory delivered at an action, pre-rendered."""
     with events.span("http.action_rules"):
         rows = await asyncio.to_thread(all_lessons, None, "active", None)
         out = [{"id": l["id"], "kind": l["kind"], "scope": l["scope"], "on": l.get("on") or [], "on_mode": l.get("on_mode") or "after",
-                "trigger": (l.get("trigger") or "")[:150], "text": fmt(l, brief=True)}
+                "trigger": (l.get("trigger") or "")[:150], "skill": l.get("skill") or "", "text": fmt(l, brief=True)}
                for l in rows if l.get("on") and (l["confidence"] >= INJECT_MIN_CONF or l.get("pinned"))]
         events.note(n=len(out))
         return JSONResponse(out)

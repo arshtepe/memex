@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import auto_signals  # noqa: E402
 import daily_review  # noqa: E402
+import sync_skills  # noqa: E402
 
 
 def point(evidence, created="2026-09-01T00:00:00", status="active"):
@@ -79,6 +80,24 @@ class ResourceCli(unittest.TestCase):
     def test_server_down_is_an_error_not_a_hang(self):
         p = self.run_cli("status")
         self.assertNotEqual(p.returncode, 0)
+
+
+class SkillFrontmatter(unittest.TestCase):
+    def write(self, text):
+        import tempfile
+        d = tempfile.mkdtemp(prefix="lessons-skillfm-")
+        p = os.path.join(d, "SKILL.md")
+        open(p, "w").write(text)
+        return p
+
+    def test_plain_quoted_and_folded_descriptions(self):
+        self.assertEqual(sync_skills.frontmatter(self.write("---\nname: a\ndescription: Do A things.\n---\nbody"))["description"],
+                         "Do A things.")
+        self.assertEqual(sync_skills.frontmatter(self.write('---\nname: b\ndescription: "Quoted: B."\n---\n'))["description"],
+                         "Quoted: B.")
+        fm = sync_skills.frontmatter(self.write("---\nname: c\ndescription: >\n  Folded over\n  two lines.\nother: x\n---\n"))
+        self.assertEqual((fm["description"], fm["other"]), ("Folded over two lines.", "x"))
+        self.assertEqual(sync_skills.frontmatter(self.write("no header")), {})
 
 
 if __name__ == "__main__":

@@ -109,6 +109,50 @@ class Feedback(unittest.TestCase):
         self.assertEqual(self.got, {})
 
 
+class SkillSync(unittest.TestCase):
+    """One memory per installed skill: new ones recorded, hand-written references adopted, changes refreshed, removed
+    skills retired (server.do_skill_sync)."""
+
+    def setUp(self):
+        self.tag = f"u{int(time.time() * 1000) % 10_000_000}"
+        self.name = f"demo-{self.tag}"
+
+    def mine(self, name=None):
+        return [l for l in server.all_lessons(None, "active", None) if l.get("skill") == (name or self.name)]
+
+    def test_new_skill_is_recorded_then_unchanged_then_refreshed_then_retired(self):
+        sk = {"name": self.name, "description": "Ship a demo end to end.", "source": "/tmp/x/SKILL.md", "scope": "global"}
+        dry = server.do_skill_sync([sk], apply=False)
+        self.assertEqual([r["skill"] for r in dry["record"]], [self.name])
+        self.assertEqual(self.mine(), [], "a dry run writes nothing")
+        server.do_skill_sync([sk], apply=True)
+        (l,) = self.mine()
+        self.assertEqual((l["kind"], l.get("load"), l["scope"]), ("reference", "index", "global"))
+        self.assertIn(f"Load the {self.name} skill", l["rule"])
+        self.assertIn(server.SKILL_TAG, l["tags"])
+        self.assertIn({"skill": self.name, "id": l["id"][:8]}, server.do_skill_sync([sk], apply=False)["unchanged"])
+        server.do_skill_sync([dict(sk, description="Ship a demo end to end, now with a dev deploy.")], apply=True)
+        (l2,) = self.mine()
+        self.assertNotEqual(l2["id"], l["id"])
+        self.assertIn("dev deploy", l2["rule"])
+        others = [x for x in server.all_lessons(None, "active", None) if x.get("skill") and x.get("skill") != self.name]
+        keep = [{"name": x["skill"], "description": "x", "source": "/tmp/k", "scope": "global"} for x in others]
+        server.do_skill_sync(keep, apply=True)
+        self.assertEqual(self.mine(), [], "a skill no longer installed retires its synced memory")
+
+    def test_a_hand_written_reference_is_adopted_not_duplicated(self):
+        ref = server.do_record("reference", f"Delivering with the {self.name} flow {self.tag}",
+                               f"Load the {self.name} skill: branch, checks, PR. {self.tag}", "unit test", "global", [],
+                               force=True)
+        plan = server.do_skill_sync([{"name": self.name, "description": "d", "source": "/tmp/y", "scope": "global"}],
+                                    apply=True)
+        self.assertEqual(plan["adopt"], [{"skill": self.name, "id": ref["id"][:8]}])
+        (l,) = self.mine()
+        self.assertEqual((l["id"], l["rule"]), (ref["id"], ref["rule"]), "its own wording stays")
+        plan = server.do_skill_sync([], apply=True)
+        self.assertEqual(self.mine()[0]["id"], ref["id"], "a hand-written memory is never retired by the sync")
+
+
 class StoreRoundTrip(unittest.TestCase):
     """Against the real test collection: record, feedback, supersede."""
 

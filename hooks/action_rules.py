@@ -175,6 +175,8 @@ MAX_SKILL_STOPS = 3
 def skills_named(rules: list[dict]) -> list[str]:
     out = []
     for r in rules:
+        if r.get("skill") and str(r["skill"]).lower() not in out:     # a synced skill memory says so outright
+            out.append(str(r["skill"]).lower())
         for name in SKILL_REF.findall(" ".join(str(r.get(k) or "") for k in ("text", "rule"))):
             if name.lower() not in out:
                 out.append(name.lower())
