@@ -172,6 +172,29 @@ class Store(unittest.TestCase):
         self.assertEqual(self.e.ops_after(0, exclude_origin="mac"), [])
 
 
+class PeerMemoryAccepted(unittest.TestCase):
+    """A server with personal memories off never stores one a syncing peer sends."""
+
+    def test_refused_memory_is_not_written(self):
+        import memory_sync
+        calls = []
+
+        class VS:
+            def get(self, vector_id):
+                return None
+
+            def insert(self, **kw):
+                calls.append(kw)
+
+        class Real:
+            vector_store = VS()
+
+        store = memory_sync.Store(Real(), "artem", "lessons", lambda: calls.append("changed"),
+                                  accept=lambda f: f.get("category") != "personal")
+        store.materialize("m1", {"data": "x", "category": "personal"})
+        self.assertEqual(calls, [])
+
+
 class Clock(unittest.TestCase):
     def test_monotonic_and_ahead_of_peers(self):
         e = fresh()

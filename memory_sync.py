@@ -86,8 +86,9 @@ class SyncedMemory:
 class Store:
     """Writes into the real mem0 store directly, so what arrives from a peer is not recorded again."""
 
-    def __init__(self, real, user: str, collection: str, on_change):
+    def __init__(self, real, user: str, collection: str, on_change, accept=None):
         self.real, self.user, self.collection, self.on_change = real, user, collection, on_change
+        self.accept = accept or (lambda fields: True)
 
     def materialize(self, mem: str, fields: dict | None) -> None:
         vs = self.real.vector_store
@@ -98,6 +99,9 @@ class Store:
             self.on_change()
             return
         fields = {**fields, "user_id": self.user}
+        if not self.accept(fields):
+            # e.g. a personal memory from a peer while this server keeps personal memories off: never stored here
+            return
         from mem0.memory.main import lemmatize_for_bm25
         if existing is None:
             data = fields.get("data")
@@ -138,11 +142,12 @@ class Store:
 _store: Store | None = None
 
 
-def setup(mcp, real, *, user: str, collection: str, on_change, trusted, failed, emit) -> None:
-    """Register the /sync/* routes. The worker and baseline start with start(), once the server is about to serve."""
+def setup(mcp, real, *, user: str, collection: str, on_change, trusted, failed, emit, accept=None) -> None:
+    """Register the /sync/* routes. The worker and baseline start with start(), once the server is about to serve.
+    accept(fields) -> bool decides whether a peer's memory may be stored here at all."""
     global _store
     from sync import routes
-    _store = Store(real, user, collection, on_change)
+    _store = Store(real, user, collection, on_change, accept)
     routes.register(mcp, _store.materialize, trusted=trusted, failed=failed, emit=emit)
 
 

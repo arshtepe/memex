@@ -44,6 +44,8 @@ services:
       - LESSONS_SELECTOR_URL=${LM_STUDIO_URL}          # set in .env, the one place the LM Studio address lives
       - LESSONS_SELECTOR_MODEL=swift-qwen3.8-27b       # 2026-09-15: switched from qwen/qwen3.8-27b (eval/results-swift-qwen3.8-27b-2026-09-15.json)
       - LESSONS_SELECTOR_KEY_FILE=/run/secrets/llm_key
+      # personal memories (private life, not work or projects): off unless setup turned them on in .env
+      - LESSONS_PERSONAL_MEMORIES=${LESSONS_PERSONAL_MEMORIES:-false}
       - LESSONS_LOG_DIR=/logs
       - LESSONS_TOKENS_FILE=/run/secrets/lessons/tokens.json
       - LESSONS_DEVICE_NAME=${LESSONS_DEVICE_NAME:-this-mac}
@@ -75,6 +77,7 @@ services:
     environment:
       - LESSONS_USER=test
       - LESSONS_COLLECTION=lessons_test
+      - LESSONS_PERSONAL_MEMORIES=false        # the shipped default; server unit tests toggle it in-process
       - QDRANT_HOST=qdrant
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text

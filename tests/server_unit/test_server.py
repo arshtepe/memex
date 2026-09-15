@@ -162,5 +162,50 @@ class StoreRoundTrip(unittest.TestCase):
         self.assertEqual(server.resolve_id(l["id"][:8]), l["id"])
 
 
+class Categories(unittest.TestCase):
+    """work / project / personal: personal memories exist only while LESSONS_PERSONAL_MEMORIES is on (off by default)."""
+
+    def rec(self, category, **kw):
+        return server.do_record("fact", f"unit test category {category} {time.time()}", "rule", "ev", "repo:unitcat", [],
+                                force=True, category=category, **kw)
+
+    def test_default_is_work_and_a_bad_category_is_refused(self):
+        self.assertEqual(server.do_record("fact", f"unit test default {time.time()}", "rule", "ev", "repo:unitcat", [],
+                                          force=True)["category"], "work")
+        self.assertEqual(self.rec("project")["category"], "project")
+        with self.assertRaises(ValueError):
+            self.rec("hobby")
+
+    def test_memories_recorded_before_categories_read_as_work(self):
+        self.assertEqual(server.to_lesson({"id": "x", "metadata": {"kind": "fact"}})["category"], "work")
+
+    def test_off_by_default_and_nothing_is_written(self):
+        self.assertFalse(server.PERSONAL_ENABLED, "the test server runs with the shipped default")
+        before = len(server.all_lessons(["repo:unitcat"], "any", include_hidden=True))
+        with self.assertRaises(server.PersonalOff):
+            self.rec("personal")
+        with self.assertRaises(server.PersonalOff):
+            server.do_note("private reminder", "repo:unitcat", 1, [], category="personal")
+        self.assertEqual(len(server.all_lessons(["repo:unitcat"], "any", include_hidden=True)), before)
+
+    def test_turning_it_off_hides_what_was_stored_while_it_was_on(self):
+        with mock.patch.object(server, "PERSONAL_ENABLED", True):
+            l = self.rec("personal")
+            self.assertIn(l["id"], {x["id"] for x in server.all_lessons(["repo:unitcat"])})
+            self.assertEqual(server.get_lesson(l["id"])["category"], "personal")
+        self.assertNotIn(l["id"], {x["id"] for x in server.all_lessons(["repo:unitcat"])}, "not listed or selectable")
+        with self.assertRaises(ValueError):
+            server.get_lesson(l["id"])
+        self.assertIn(l["id"], {x["id"] for x in server.all_lessons(status="any", limit=5000, include_hidden=True)},
+                      "kept in the store (gc still sees it); only hidden")
+
+    def test_a_supersede_cannot_turn_a_memory_personal_while_off(self):
+        l = self.rec("work")
+        with self.assertRaises(server.PersonalOff):
+            server.do_supersede(l["id"], "rule v2", None, "test", None, category="personal")
+        self.assertEqual(server.do_supersede(l["id"], "rule v2", None, "test", None)["category"], "work",
+                         "a supersede keeps the category")
+
+
 if __name__ == "__main__":
     unittest.main()

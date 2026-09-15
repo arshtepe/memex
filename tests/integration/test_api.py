@@ -169,6 +169,25 @@ class Memory(unittest.TestCase):
         self.assertTrue(index_has(self.pref), "other memories stay")
 
 
+class PersonalMemories(unittest.TestCase):
+    """The test server runs with the shipped default: personal memories off."""
+
+    def test_a_personal_memory_is_not_saved_and_health_says_why(self):
+        self.assertIs(api.get("/health")[1]["personal_memories"], False)
+        trig = f"Personal category test {time.time()}"
+        out = api.mcp("lesson_record", {"trigger": trig, "rule": "my daughter's birthday is in May", "evidence": "test",
+                                        "kind": "fact", "scope": "repo:test", "category": "personal", "force": True})
+        self.assertIn("Not saved: personal memories are turned off", out)
+        self.assertNotIn(trig, api.mcp("lessons_list", {"scope": "repo:test", "limit": 500}))
+        self.assertIn("Not saved", api.mcp("note_record", {"scope": "repo:test", "text": "dentist at 5", "category": "personal"}))
+
+    def test_work_and_project_are_saved(self):
+        for cat in ("work", "project"):
+            out = api.mcp("lesson_record", {"trigger": f"Category {cat} test {time.time()}", "rule": "r", "evidence": "test",
+                                            "kind": "finding", "scope": "repo:test", "category": cat, "force": True})
+            self.assertIn("Recorded ", out)
+
+
 def chk(sess, path, op, root, remote, branch="feature"):
     _, r = api.post("/lock/check", {"session_id": sess, "tool": "test", "targets": [
         {"path": path, "op": op, "root": root, "remote": remote, "branch": branch, "why": op}]})

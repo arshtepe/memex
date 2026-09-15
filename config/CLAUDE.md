@@ -104,6 +104,11 @@ session start, and guardrails when a prompt is about to do something risky.
   when the memory comes from a correction put the claim that was wrong in `wrong_prior`.
 - `note_record` (or `/note`) for short-term context: constraints still in force, decisions, artifacts,
   next step. It expires on its own.
+- Give every memory a `category`: `work` (any occupation or client work, in any field, and how Artem wants me to
+  work), `project` (a side project or hobby build), or `personal` (his private life: family, health, own money,
+  home, whereabouts, beliefs, feelings, tastes unrelated to work). Decide by what it is ABOUT. Personal is refused
+  while personal memories are off on the server (the default); then record only the work part, without the
+  personal detail. Never record credentials, identity documents, or health, religion, politics or sexuality.
 - Report back with `lesson_feedback` after acting on any memory you were given (session start, the
   prompt hook, or a recall), passing your session id as `session` so the report records which account
   it came from. `not_used` is a valid answer and costs the memory nothing. A memory that is never contradicted and

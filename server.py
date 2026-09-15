@@ -95,6 +95,20 @@ INJECT_ORDER = ("note", "preference", "lesson", "fact")
 NOTE_TTL_DAYS = 3
 PROVENANCE = ("verified", "observed", "inferred")   # verified may carry ":<source>"
 
+# ---- category: work, project or personal (Artem, 2026-09-15) -----------------------------------------------------
+# work: any occupation or client work, in any field (a lawyer's filing rule is work), and how the user wants the
+# assistant to work. project: side projects and hobby builds, still "how to do something". personal: the user's
+# private life (family, health, own money, home and whereabouts, beliefs, feelings, tastes unrelated to work).
+# Personal memories are saved only when LESSONS_PERSONAL_MEMORIES is on, which setup asks about and which is off by
+# default; while it is off nothing personal is written, received from a syncing peer, or shown, even if some was
+# stored earlier. Credentials, identity documents and special categories (health, religion, politics, sexuality) are
+# never stored whatever the switch says.
+CATEGORIES = ("work", "project", "personal")
+PERSONAL_ENABLED = os.environ.get("LESSONS_PERSONAL_MEMORIES", "false").strip().lower() in ("1", "true", "yes", "on")
+PERSONAL_OFF = ("Not saved: personal memories are turned off on this server (LESSONS_PERSONAL_MEMORIES). Nothing "
+                "personal is stored. If the memory has a work or project part, record only that part, without the "
+                "personal detail.")
+
 # ---- evolution rules ---------------------------------------------------------
 START_CONF = 0.50
 DELTA = {"helped": +0.15, "confirmed": +0.10, "contradicted": -0.30, "noise": -0.20,
@@ -136,7 +150,7 @@ FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "pro
           "confidence", "times_recalled", "times_helped", "times_contradicted", "status", "superseded_by",
           "created_at", "last_verified_at", "expires_at", "updated_at",
           "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
-          "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load")
+          "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load", "category")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -233,6 +247,7 @@ def to_lesson(r: dict) -> dict:
     for k in FIELDS:
         out[k] = md.get(k)
     out["kind"] = out["kind"] or "lesson"
+    out["category"] = out["category"] if out["category"] in CATEGORIES else "work"   # recorded before categories: work
     out["provenance"] = out["provenance"] or "observed"
     # mem0 reserves created_at and updated_at: they never survive in metadata, only at the top level of
     # the result. Reading them from metadata alone left updated_at None, which made the purge sweep fall
@@ -312,7 +327,7 @@ def resolve_id(mid: str) -> str:
     mid = (mid or "").strip()
     if not re.fullmatch(r"[0-9a-f-]{6,36}", mid):
         return mid
-    ids = [l["id"] for l in all_lessons(None, None, None)]
+    ids = [l["id"] for l in all_lessons(None, None, None, include_hidden=True)]
     if len(mid) >= 36:
         if mid in ids:
             return mid
@@ -324,7 +339,7 @@ def resolve_id(mid: str) -> str:
     return hits[0] if hits else mid
 
 
-def get_lesson(mid: str) -> dict:
+def get_lesson(mid: str, include_hidden: bool = False) -> dict:
     mid = resolve_id(mid)
     try:
         r = memory.get(mid)
@@ -332,13 +347,16 @@ def get_lesson(mid: str) -> dict:
         r = None
     if not r or not (r.get("metadata") or {}).get("status"):
         raise ValueError(f"no memory with id {mid}")
-    return to_lesson(r)
+    l = to_lesson(r)
+    if hidden(l) and not include_hidden:
+        raise ValueError(f"{mid[:8]} is a personal memory, and personal memories are turned off on this server")
+    return l
 
 
 def patch(mid: str, **fields) -> dict:
     memory.update(mid, metadata={**fields, "updated_at": now()})
     selector.mark_stale()                  # status, confidence, text: anything here can change what may be selected
-    return get_lesson(mid)
+    return get_lesson(mid, include_hidden=True)
 
 
 def drop_expired(rows: list[dict]) -> list[dict]:
@@ -352,25 +370,52 @@ def drop_expired(rows: list[dict]) -> list[dict]:
     return keep
 
 
+def hidden(l: dict) -> bool:
+    """A personal memory while personal memories are off: not shown anywhere, not selectable, not fetchable."""
+    return l.get("category") == "personal" and not PERSONAL_ENABLED
+
+
+def visible(rows: list[dict]) -> list[dict]:
+    return [l for l in rows if not hidden(l)]
+
+
+def check_category(category: str) -> str:
+    category = (category or "work").strip().lower()
+    if category not in CATEGORIES:
+        raise ValueError(f"category must be one of: {', '.join(CATEGORIES)}")
+    return category
+
+
+class PersonalOff(ValueError):
+    pass
+
+
 def all_lessons(scopes: list[str] | None = None, status: str | None = "active", kind: str | None = None,
-                limit: int = 500) -> list[dict]:
+                limit: int = 500, include_hidden: bool = False) -> list[dict]:
     res = memory.get_all(filters=base_filters(scopes, status, kind), top_k=limit)
     rows = [to_lesson(r) for r in res.get("results", [])]
+    if not include_hidden:
+        rows = visible(rows)
     return drop_expired(rows) if status == "active" else rows
 
 
 def near_duplicates(kind: str, trigger: str, rule: str, exclude: str | None = None) -> list[dict]:
     res = memory.search(memory_text(kind, trigger, rule), filters=base_filters(None, "active"), top_k=5,
                         threshold=DUPLICATE_SCORE)
-    return [to_lesson(r) for r in res.get("results", []) if r["id"] != exclude]
+    return visible([to_lesson(r) for r in res.get("results", []) if r["id"] != exclude])
 
 
 # ---- core operations ---------------------------------------------------------
 def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tags: list[str],
               verify: str = "", force: bool = False, expires_at: str | None = None,
-              provenance: str = "observed", wrong_prior: str = "", status: str = "active") -> dict | list[dict]:
+              provenance: str = "observed", wrong_prior: str = "", status: str = "active",
+              category: str = "work") -> dict | list[dict]:
     if kind not in KINDS:
         raise ValueError(f"kind must be one of: {', '.join(KINDS)}")
+    category = check_category(category)
+    if category == "personal" and not PERSONAL_ENABLED:
+        events.note(written=False, reason="personal_off", kind=kind, scope=scope)
+        raise PersonalOff(PERSONAL_OFF)
     if not trigger.strip() or not rule.strip():
         raise ValueError("trigger and rule are both required")
     if "," in scope:
@@ -391,13 +436,14 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
         "verify": verify, "provenance": provenance, "wrong_prior": wrong_prior, "confidence": START_CONF,
         "times_recalled": 0, "times_helped": 0, "times_contradicted": 0, "status": status,
         "superseded_by": "", "created_at": ts, "last_verified_at": ts, "expires_at": expires_at or "",
+        "category": category,
     }
     res = memory.add([{"role": "user", "content": memory_text(kind, trigger, rule)}],
                      user_id=USER, metadata=md, infer=False)
     results = res.get("results") or []
     if not results:
         raise RuntimeError(f"mem0 stored nothing: {res}")
-    events.note(written=True, id=results[0]["id"][:8], kind=kind, scope=scope, provenance=provenance,
+    events.note(written=True, id=results[0]["id"][:8], kind=kind, scope=scope, category=category, provenance=provenance,
                 has_verify=bool(verify), has_wrong_prior=bool(wrong_prior), forced=force)
     selector.mark_stale()
     return get_lesson(results[0]["id"])
@@ -423,7 +469,8 @@ def note_body(text: str, constraints: list[str], decisions: list[str], artifacts
 
 
 def do_note(text: str, scope: str, ttl_days: int, tags: list[str], constraints: list[str] | None = None,
-            decisions: list[str] | None = None, artifacts: list[str] | None = None, next_step: str = "") -> dict:
+            decisions: list[str] | None = None, artifacts: list[str] | None = None, next_step: str = "",
+            category: str = "work") -> dict:
     body = note_body(text, constraints or [], decisions or [], artifacts or [], next_step)
     if not body.strip():
         raise ValueError("empty note")
@@ -439,7 +486,7 @@ def do_note(text: str, scope: str, ttl_days: int, tags: list[str], constraints: 
     gist = " ".join(re.sub(r"\s+", " ", body).split()[:14])
     trigger = f"Recent work in {scope} around {now()[:10]}: {gist}"
     return do_record("note", trigger, body, "", scope, tags, "", force=True, expires_at=exp,
-                     provenance="observed")
+                     provenance="observed", category=category)
 
 
 def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
@@ -447,7 +494,7 @@ def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | Non
     res = memory.search(situation, filters=base_filters(scopes, "active", kind), top_k=max(limit * 3, 10),
                         threshold=0.0)
     raw = res.get("results", [])
-    hits = drop_expired([to_lesson(r) for r in raw if (r.get("score") or 0) >= min_score])
+    hits = drop_expired(visible([to_lesson(r) for r in raw if (r.get("score") or 0) >= min_score]))
     events.note(cosine_candidates=len(raw), cosine_floor=min_score,
                 cosine_top=round(max((r.get("score") or 0) for r in raw), 3) if raw else None,
                 cosine_above_floor=len(hits))
@@ -645,7 +692,7 @@ def delivery_fields(on: list[str] | None, mode: str | None, load: str | None) ->
 
 def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: str | None,
                  kind: str | None = None, scope: str | None = None, provenance: str | None = None,
-                 wrong_prior: str | None = None) -> dict:
+                 wrong_prior: str | None = None, category: str | None = None) -> dict:
     mid = resolve_id(mid)
     old = get_lesson(mid)
     new_kind = kind or old["kind"]
@@ -654,7 +701,8 @@ def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: 
                       verify if verify is not None else (old["verify"] or ""), force=True,
                       expires_at=old["expires_at"] if new_kind == "note" else None,
                       provenance=provenance or old["provenance"],
-                      wrong_prior=wrong_prior if wrong_prior is not None else (old["wrong_prior"] or ""))
+                      wrong_prior=wrong_prior if wrong_prior is not None else (old["wrong_prior"] or ""),
+                      category=category or old["category"])
     # A replacement keeps what the old version earned from feedback (never below the starting value): folding a
     # session's "worth adding" note into d79a1666 on 2026-09-10 otherwise reset its 0.80 to 0.50.
     carry = {k: old.get(k) for k in ("times_helped", "times_contradicted", "last_verified_at", "pinned", "on", "on_mode", "load")
@@ -703,7 +751,7 @@ def do_gc(dry_run: bool = False) -> dict:
     """Retire and then delete memory that has gone stale, so the store shrinks as well as grows."""
     acts = {"expired_notes_deleted": [], "purged": [], "facts_marked_stale": [], "facts_retired": [],
             "never_recalled_retired": []}
-    for l in all_lessons(status="any", limit=5000):
+    for l in all_lessons(status="any", limit=5000, include_hidden=True):   # stored personal memories still age out
         kind, status, mid = l["kind"], l["status"], l["id"]
         label = f"{kind}:{(l['rule'] or '')[:60]}"
         touched = days_ago(l.get("updated_at") or l["created_at"]) or 0
@@ -825,7 +873,7 @@ def lessons_recall(situation: str, scope: str = "global", limit: int = 8, kind: 
 def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", scope: str = "global",
                   tags: list[str] | None = None, verify: str = "", provenance: str = "observed",
                   wrong_prior: str = "", force: bool = False, on: list[str] | None = None, on_mode: str = "after",
-                  load: str = "") -> str:
+                  load: str = "", category: str = "work") -> str:
     """Store a durable memory.
 
     Choosing kind, hardest call first. THE TEST FOR `lesson` vs `finding`: would this still change what I
@@ -857,10 +905,21 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     WHEN IT IS SHOWN. A rule about one action should arrive at that action, not in every session start:
     on=["bash:\\bgit push\\b"] (a Bash command regex) or on=["edit:repo:platform"] (first edit in that repo),
     with on_mode "before" (the call is stopped once and the rule shown; for things that must happen first) or
-    "after" (shown beside the result). load="index" keeps a rule out of the start block except as one line."""
+    "after" (shown beside the result). load="index" keeps a rule out of the start block except as one line.
+
+    category = work (any occupation or client work, in any field, and how the user wants me to work), project (a side
+    project or hobby build: how to do something, just not the job), or personal (the user's private life: family,
+    health, own money, home, whereabouts, beliefs, feelings, tastes unrelated to work). Decide by what the memory is
+    ABOUT: a lawyer's deadline rule is work; "no deploys Friday" is work even when the reason is a family event, so
+    record that and leave the family event out. Personal is refused while personal memories are off (the default).
+    Never record credentials, identity documents or special categories (health, religion, politics, sexuality)
+    under any category."""
     extra = delivery_fields(on, on_mode if on else None, load or None) if (on or load) else {}
-    res = do_record(kind, trigger, rule, evidence, scope, tags or [], verify, force,
-                    provenance=provenance, wrong_prior=wrong_prior)
+    try:
+        res = do_record(kind, trigger, rule, evidence, scope, tags or [], verify, force,
+                        provenance=provenance, wrong_prior=wrong_prior, category=category)
+    except PersonalOff as e:
+        return str(e)
     if not isinstance(res, list) and extra:
         res = patch(res["id"], **extra)
     if isinstance(res, list):
@@ -874,7 +933,8 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
 @safe
 def note_record(scope: str, text: str = "", constraints: list[str] | None = None,
                 decisions: list[str] | None = None, artifacts: list[str] | None = None,
-                next_step: str = "", ttl_days: int = NOTE_TTL_DAYS, tags: list[str] | None = None) -> str:
+                next_step: str = "", ttl_days: int = NOTE_TTL_DAYS, tags: list[str] | None = None,
+                category: str = "work") -> str:
     """Short-term memory for the next session in this scope. Write one at the end of any substantial piece
     of work, and whenever the user says 'remember for tomorrow'.
 
@@ -884,23 +944,31 @@ def note_record(scope: str, text: str = "", constraints: list[str] | None = None
     landed. next_step = the concrete next action.
 
     Shown at the next session start in this scope as today / yesterday, then expires (default 3 days).
-    Secrets are redacted before storage. Promote with lesson_promote if it turns out to be durable."""
-    l = do_note(text, primary_scope(parse_scopes(scope)), ttl_days, tags or [], constraints, decisions,
-                artifacts, next_step)
+    Secrets are redacted before storage. Promote with lesson_promote if it turns out to be durable.
+    category is work, project or personal, as for lesson_record; personal is refused while personal memories are off."""
+    try:
+        l = do_note(text, primary_scope(parse_scopes(scope)), ttl_days, tags or [], constraints, decisions,
+                    artifacts, next_step, category=category)
+    except PersonalOff as e:
+        return str(e)
     return f"Noted {l['id']} in {l['scope']}, expires {str(l['expires_at'])[:10]}.\n\n{fmt(l)}"
 
 
 @mcp.tool()
 @safe
 def lesson_promote(id: str, kind: str, trigger: str, rule: str | None = None, scope: str | None = None,
-                   verify: str = "", provenance: str = "observed", reason: str = "") -> str:
+                   verify: str = "", provenance: str = "observed", reason: str = "", category: str | None = None) -> str:
     """Turn a short-term note (or any memory) into a durable one: a note that keeps mattering becomes a
-    fact or lesson. Give it a proper situation trigger and honest provenance. The original is superseded."""
+    fact or lesson. Give it a proper situation trigger and honest provenance. The original is superseded.
+    category (work, project, personal) defaults to the original's."""
     if kind not in KINDS or kind == "note":
         raise ValueError("kind must be one of: " + ", ".join(k for k in KINDS if k != "note"))
     old = get_lesson(id)
-    l = do_supersede(id, rule or old["rule"], trigger, reason or f"promoted from {old['kind']}", verify,
-                     kind=kind, scope=scope, provenance=provenance)
+    try:
+        l = do_supersede(id, rule or old["rule"], trigger, reason or f"promoted from {old['kind']}", verify,
+                         kind=kind, scope=scope, provenance=provenance, category=category)
+    except PersonalOff as e:
+        return str(e)
     return f"Promoted {id} to {l['id']} ({l['kind']}, scope {l['scope']}).\n\n{fmt(l)}"
 
 
@@ -979,12 +1047,16 @@ def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "", ses
 @safe
 def lesson_supersede(id: str, rule: str, trigger: str | None = None, reason: str = "",
                      verify: str | None = None, scope: str | None = None, provenance: str | None = None,
-                     wrong_prior: str | None = None) -> str:
+                     wrong_prior: str | None = None, category: str | None = None) -> str:
     """Replace a memory with a corrected one, keeping history. Use when the world moved on (a fact changed,
     a tool was upgraded), the old wording was wrong, or the scope was too broad. When the old content was
-    an inference that turned out wrong, pass it as wrong_prior on the replacement."""
-    l = do_supersede(id, rule, trigger, reason, verify, scope=scope, provenance=provenance,
-                     wrong_prior=wrong_prior)
+    an inference that turned out wrong, pass it as wrong_prior on the replacement. category (work, project,
+    personal) defaults to the old memory's; personal is refused while personal memories are off."""
+    try:
+        l = do_supersede(id, rule, trigger, reason, verify, scope=scope, provenance=provenance,
+                         wrong_prior=wrong_prior, category=category)
+    except PersonalOff as e:
+        return str(e)
     return f"Superseded {id} with {l['id']}.\n\n{fmt(l)}"
 
 
@@ -1169,7 +1241,7 @@ def outage_shortlist(text: str, scopes: list[str], exclude: set) -> list[dict]:
     sel = startup_selection(scopes)
     loaded = {l["id"] for l in sel["pinned"]} | {l["id"] for rows, _ in sel["kinds"].values() for l in rows}
     res = memory.search(text[:2000], filters=base_filters(None, "active", None), top_k=OUTAGE_SHORTLIST * 3, threshold=0.0)
-    rows = [to_lesson(r) for r in res.get("results", [])]
+    rows = visible([to_lesson(r) for r in res.get("results", [])])
     rows = [l for l in rows if l["kind"] != "note" and l["id"] not in loaded and l["id"][:8] not in exclude
             and (l["confidence"] >= INJECT_MIN_CONF or l.get("pinned"))]
     return rows[:OUTAGE_SHORTLIST]
@@ -1260,7 +1332,7 @@ async def _write_note(request: Request) -> Response:
         l = await asyncio.to_thread(do_note, body.get("text", ""), primary_scope(parse_scopes(body.get("scope"))),
                     int(body.get("ttl_days", 2)), body.get("tags") or ["auto"],
                     body.get("constraints"), body.get("decisions"), body.get("artifacts"),
-                    body.get("next_step", ""))
+                    body.get("next_step", ""), category=body.get("category") or "work")
         # A raw note written by a hook can be replaced later by a summarised one, without the hook ever
         # having to wait for a model.
         replaces = body.get("replaces")
@@ -1768,7 +1840,8 @@ def _auth_failed(ip: str) -> None:
 
 
 memory_sync.setup(mcp, _real_memory, user=USER, collection=COLLECTION, on_change=selector.mark_stale,
-                  trusted=_trusted, failed=_auth_failed, emit=events.emit)
+                  trusted=_trusted, failed=_auth_failed, emit=events.emit,
+                  accept=lambda fields: PERSONAL_ENABLED or fields.get("category") != "personal")
 
 
 @mcp.custom_route("/health", methods=["GET"])
@@ -1776,7 +1849,7 @@ async def health(request: Request) -> Response:
     try:
         info = memory.vector_store.client.get_collection(COLLECTION)
         import auth
-        return JSONResponse({"ok": True, "points": info.points_count, "user": USER,
+        return JSONResponse({"ok": True, "points": info.points_count, "user": USER, "personal_memories": PERSONAL_ENABLED,
                              "auth": {"mode": auth.MODE, "devices": len(auth._tokens) if auth._tokens else None},
                              "selector": selector.index_status()})
     except Exception as e:  # noqa: BLE001

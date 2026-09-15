@@ -59,7 +59,11 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
     making one machine a client of the other. The names for both machines and their LAN addresses.
 12. **Daily review** (optional). Schedule the daily memory review in the Claude desktop app? It runs a Claude
     session, so it uses that account's usage. Which account and what time [12:07]?
-13. **Development tooling.** Install the test suite's linter (`pyflakes` in a repo-local `.venv`) and the git
+13. **Personal memories** [no]. Besides work (any occupation, in any field) and side projects, should the memory also
+    keep things about the user's private life: family, health, their own money, home and whereabouts, beliefs,
+    feelings, tastes unrelated to work? With no, nothing personal is ever saved, received from a syncing server, or
+    shown. Credentials, identity documents and health, religion, politics or sexuality are never stored either way.
+14. **Development tooling.** Install the test suite's linter (`pyflakes` in a repo-local `.venv`) and the git
     pre-commit hook [yes]?
 
 ## 2. Prerequisites
@@ -92,6 +96,7 @@ Edit only what the answers require.
 - `.env`: `LM_STUDIO_URL=<answer 4>`. With no local model, leave the default; the server treats it as down and uses
   the fallbacks. If LM Studio runs on this same Mac, use `http://host.docker.internal:1234/v1` (the server runs in
   Docker, where 127.0.0.1 is the container itself).
+- `.env`: `LESSONS_PERSONAL_MEMORIES=true` only if the user said yes to question 13; otherwise leave it `false`.
 - `.llm_key`: filled by the user (answer 4), or left empty when the server needs no key. Do not open it.
 - `docker-compose.yml`: `LESSONS_USER` (answer 3; keep the old value when migrating, or memories will not be found),
   `LESSONS_SELECTOR_MODEL` (answer 4).
@@ -172,7 +177,7 @@ session as `on <device>`. Details and the threat model: `docs/other-devices.md`.
 
 ## 8. Development tooling and tests *(host)*
 
-Only with answer 13:
+Only with answer 14:
 
     python3 -m venv .venv && .venv/bin/pip install pyflakes
     sh tools/install-git-hooks.sh          # pre-commit runs the fast test stages
