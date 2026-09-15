@@ -41,9 +41,10 @@ def key(session: str) -> str:
 
 
 def parse(path: str) -> dict:
-    """This turn's and the session's compact actions, the latest ask, feedback already given, the last text."""
+    """This turn's and the session's compact actions, the latest ask and how many human prompts led to it, feedback
+    already given, the last text."""
     from stop_check import is_human
-    turn, session, ask, last, reported, uses, asks = [], [], "", "", set(), [], []
+    turn, session, ask, last, reported, uses, asks, humans = [], [], "", "", set(), [], [], 0
     for line in open(path, errors="ignore"):
         try:
             m = json.loads(line)
@@ -56,6 +57,7 @@ def parse(path: str) -> dict:
             ask = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
             asks.append(ask)
             turn, uses = [], []
+            humans += 1
             continue
         c = (m.get("message") or {}).get("content")
         if m.get("type") == "assistant" and isinstance(c, list):
@@ -71,13 +73,21 @@ def parse(path: str) -> dict:
                         reported.add(str((b.get("input") or {}).get("id") or "")[:8])
                 elif b.get("type") == "text" and b.get("text", "").strip():
                     last = b["text"]
-    return {"turn": turn, "session": session, "ask": ask, "last": last, "reported": reported, "uses": uses, "asks": asks}
+    return {"turn": turn, "session": session, "ask": ask, "last": last, "reported": reported, "uses": uses,
+            "asks": asks, "humans": humans}
+
+
+def live_ids(brief: list[dict]) -> dict:
+    """cited id -> the active memory that now carries it (itself, or the end of its supersede chain), else None.
+    A server without `current` only knows the id's own status."""
+    return {b["id"]: (b.get("current") or b["id"]) if b.get("current_status", b.get("status")) == "active" else None
+            for b in brief}
 
 
 def active_filter(server: str, session: str):
     if os.environ.get("LESSONS_COMPLETION_ACTIVE") == "all":     # tests: the test store has none of the real memories
         return lambda ids: list(ids)
-    cache: dict[str, bool] = {}
+    cache: dict[str, str | None] = {}
 
     def active(ids: list[str]) -> list[str]:
         want = [i for i in ids if i not in cache]
@@ -85,13 +95,34 @@ def active_filter(server: str, session: str):
             try:
                 url = server + "/lessons/brief?" + urllib.parse.urlencode({"ids": ",".join(want), "session": session, "hook": "stop_gate"})
                 with urllib.request.urlopen(url, timeout=2) as r:
-                    got = {b["id"]: b.get("status") == "active" for b in json.loads(r.read().decode())}
+                    got = live_ids(json.loads(r.read().decode()))
             except Exception:  # noqa: BLE001
                 got = {}
             for i in want:
-                cache[i] = got.get(i, False)
-        return [i for i in ids if cache.get(i)]
+                cache[i] = got.get(i)
+        return list(dict.fromkeys(cache[i] for i in ids if cache.get(i)))
     return active
+
+
+def unreported(hits: list[dict], session: str, human_turn: str) -> tuple[list[dict], list[str]]:
+    """(hits not yet reported in this human turn, rules held back as repeats). Every monitor or task notification ends
+    in its own stop within one human turn: on 2026-09-14 a10c379b fired H1+H7 nine times over one PR in 25 minutes."""
+    path = os.path.join(STATE, "stop_gate", key(session))
+    try:
+        with open(path) as fh:
+            prior = json.load(fh)
+    except (OSError, ValueError):
+        prior = {}
+    done = set(prior.get("rules") or []) if prior.get("turn") == human_turn else set()
+    fresh = [h for h in hits if h["rule"] not in done]
+    if fresh:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                json.dump({"turn": human_turn, "rules": sorted(done | {h["rule"] for h in fresh})}, fh)
+        except OSError:
+            pass
+    return fresh, sorted(h["rule"] for h in hits if h["rule"] in done)
 
 
 def main() -> int:
@@ -116,15 +147,16 @@ def main() -> int:
     t = parse(path)
     report = payload.get("last_assistant_message") or t["last"]
     cwd = payload.get("cwd") or os.getcwd()
-    hits = completion.check(t["turn"], t["session"], report, t["ask"], cwd, active_filter(server_auth.SERVER, sess),
-                            asks=t["asks"])
+    active = active_filter(server_auth.SERVER, sess)
+    found = completion.check(t["turn"], t["session"], report, t["ask"], cwd, active, asks=t["asks"])
+    hits, repeated = unreported(found, sess, hashlib.sha1(f"{t['humans']}|{t['ask']}".encode()).hexdigest()[:12])
     claim = claim_decide(report, t["uses"], cwd)
     try:
         delivered = list(dict.fromkeys(x[:8] for x in open(os.path.join(STATE, "seen", key(sess))).read().split() if x))
     except OSError:
         delivered = []
     pending = [i for i in delivered if i not in t["reported"]]
-    fb = completion.infer_feedback(pending, hits, t["turn"])
+    fb = completion.infer_feedback(pending, found, t["turn"], active)   # a held-back repeat is still a miss
     if hits:
         kind = "missing_step"
         reason = ("Before finishing, a required step is missing:\n" +
@@ -144,7 +176,8 @@ def main() -> int:
                   "\nDo it now, or state in one line why it does not apply, then finish.")
     run.done(decision=("blocked" if blocks else "would_block") if reason else "pass", mode=MODE, kind=kind,
              enforced=[h["rule"] for h in enforced] or None,
-             rules=[h["rule"] for h in hits] or None, rule_memories=sorted({m for h in hits for m in h["memories"]}) or None,
+             rules=[h["rule"] for h in hits] or None, repeated_rules=repeated or None,
+             rule_memories=sorted({m for h in hits for m in h["memories"]}) or None,
              claim_block=claim["block"] or None, feedback_missed=fb["missed"] or None, feedback_followed=fb["followed"] or None,
              feedback_unknown=len(fb["unknown"]) or None, turn_actions=len(t["turn"]),
              report_tail=" ".join(report.split())[-200:] if reason else None)

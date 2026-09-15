@@ -2032,13 +2032,25 @@ async def action_rules_route(request: Request) -> Response:
 
 @mcp.custom_route("/lessons/brief", methods=["GET"])
 async def lessons_brief(request: Request) -> Response:
-    """hooks/stop_feedback.py: id, kind and trigger for a few ids, so the question can name what it asks about."""
+    """hooks/stop_feedback.py: id, kind and trigger for a few ids, so the question can name what it asks about.
+    hooks/stop_gate.py: `current` is the end of the id's supersede chain and `current_status` its status. The gate's
+    rules cite memories by id, and on 2026-09-15 rewording 4b899107 and 84135e5f silently switched rule H1 off."""
     want = [x[:8] for x in (request.query_params.get("ids") or "").split(",") if x][:20]
     with events.span("http.lessons_brief", n=len(want), **hook_fields(request)):
         rows = await asyncio.to_thread(all_lessons, None, None, None)
-        out = [{"id": l["id"][:8], "kind": l["kind"], "status": l["status"], "trigger": (l.get("trigger") or "")[:110]}
-               for l in rows if l["id"][:8] in want]
+        out = [{"id": l["id"][:8], "kind": l["kind"], "status": l["status"], "trigger": (l.get("trigger") or "")[:110],
+                "current": c["id"][:8], "current_status": c["status"]}
+               for l, c in ((l, supersede_end(l, rows)) for l in rows if l["id"][:8] in want)]
         return JSONResponse(out)
+
+
+def supersede_end(l: dict, rows: list[dict]) -> dict:
+    by_id = {r["id"]: r for r in rows}
+    seen = {l["id"]}
+    while l.get("status") == "superseded" and by_id.get(l.get("superseded_by") or "") and l["superseded_by"] not in seen:
+        l = by_id[l["superseded_by"]]
+        seen.add(l["id"])
+    return l
 
 
 # ---- sync between servers (sync/ package, memory side in memory_sync.py) ------------------------

@@ -133,6 +133,43 @@ class RequiredSteps(unittest.TestCase):
         self.assertIn("4b899107", fb["missed"])
         self.assertIn("97fe2101", fb["unknown"])
 
+    def test_a_commit_after_a_long_add_list_counts_as_committed(self):
+        # a10c379b 2026-09-14 17:18: H7 fired though the command ended in `git -c commit.gpgsign=false commit`
+        cmd = ("cd /x/platform && P=services/llm/app/src/modules && git add " + " ".join(f"$P/content/service/file-{i}.ts" for i in range(12)) +
+               " && git -c commit.gpgsign=false commit -q -m 'fix(llm): skip OCR'")
+        commit = completion.compact({"name": "Bash", "input": {"command": cmd}})
+        self.assertNotIn("H7", self.rules([SVC, commit], ask="yes, add option to skip ocr and use it for enrichment"))
+        self.assertTrue(completion.PUSH.search("Bash: git -c http.version=HTTP/1.1 -C /x push origin HEAD"))
+
+    def test_feedback_follows_a_reworded_memory(self):
+        live = lambda ids: ["a5bfff07" if i == "4b899107" else i for i in ids]  # noqa: E731
+        hits = completion.check([SVC, "Bash: git push"], [SVC, "Bash: git push"], "", "fix", CWD, live)
+        self.assertIn("a5bfff07", hits[0]["memories"])
+        fb = completion.infer_feedback(["a5bfff07"], [], [SVC, "Bash: curl localhost:3009/v4/chats", "Bash: git push"], live)
+        self.assertEqual(fb["followed"], ["a5bfff07"])
+
+
+class StopGateState(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        import stop_gate
+        self.gate = stop_gate
+        self.gate.STATE = tempfile.mkdtemp(prefix="stop-gate-state-")
+
+    def test_brief_rows_map_to_the_live_memory(self):
+        rows = [{"id": "4b899107", "status": "superseded", "current": "a5bfff07", "current_status": "active"},
+                {"id": "2dd6616d", "status": "rejected", "current": "2dd6616d", "current_status": "rejected"},
+                {"id": "97fe2101", "status": "active"}]      # a server from before `current`
+        self.assertEqual(self.gate.live_ids(rows), {"4b899107": "a5bfff07", "2dd6616d": None, "97fe2101": "97fe2101"})
+
+    def test_a_rule_is_reported_once_per_human_turn(self):
+        h1, h7 = {"rule": "H1", "memories": ["a"]}, {"rule": "H7", "memories": ["b"]}
+        self.assertEqual(self.gate.unreported([h1], "s", "turn1"), ([h1], []))
+        self.assertEqual(self.gate.unreported([h1, h7], "s", "turn1"), ([h7], ["H1"]))
+        self.assertEqual(self.gate.unreported([h1, h7], "s", "turn1"), ([], ["H1", "H7"]))
+        self.assertEqual(self.gate.unreported([h1], "s", "turn2"), ([h1], []), "a new human prompt starts over")
+        self.assertEqual(self.gate.unreported([h1], "other", "turn1"), ([h1], []))
+
 
 if __name__ == "__main__":
     unittest.main()

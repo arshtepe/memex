@@ -12,7 +12,7 @@ from __future__ import annotations  # hooks may run under macOS system python 3.
 import json
 import re
 
-PUSH = re.compile(r"^Bash: .*\bgit(?:\s+-C\s+\S+)?\s+push\b")
+PUSH = re.compile(r"^Bash: .*\bgit(?:\s+-[Cc]\s+\S+)*\s+push\b")
 PR_CREATE = re.compile(r"^Bash: .*\bgh pr create\b")
 SERVICE_EDIT = re.compile(r"^(Edit|Write|MultiEdit): .*/platform/services/")
 LIVE_CALL = re.compile(r"(curl .*(localhost|127\.0\.0\.1)|/v4/chats|stream_test|drive.*stream)", re.I)
@@ -24,7 +24,7 @@ ASK_RO_GCP = re.compile(r"(ok to run|should i run|want me to run|shall i run|run
 RO_GCP = re.compile(r"(gcloud logging read|bq query|gcloud storage (ls|cat|describe)|cloudtrace)", re.I)
 LINEAR_URL = re.compile(r"linear\.app/")
 LINEAR_READ = re.compile(r"(linear-composio\.py|mcp__[^:]*linear)", re.I)
-COMMIT = re.compile(r"^Bash: .*\bgit(?:\s+-C\s+\S+)?\s+commit\b")
+COMMIT = re.compile(r"^Bash: .*\bgit(?:\s+-[Cc]\s+\S+)*\s+commit\b")
 IMPLEMENT = re.compile(r"\b(fix|implement|ticket|feature|add|change|refactor|pr)\b", re.I)
 # the person said this work stops short of a PR ("no PR", "don't push", "just locally", "investigate only")
 NO_PR_WANTED = re.compile(r"(\b(no|don'?t|do not|without|never)\b[^.\n]{0,25}\b(pr|pull request|push)\b|"
@@ -67,7 +67,8 @@ RULES = {
 def compact(block: dict) -> str:
     name, inp = block.get("name", "?"), block.get("input") or {}
     if name == "Bash":
-        return "Bash: " + " ".join((inp.get("command") or "").split())[:220]
+        # 2000, not 220: a commit after a long `git add` path list was cut off and read as "nothing committed" (H7)
+        return "Bash: " + " ".join((inp.get("command") or "").split())[:2000]
     if name in ("Edit", "Write", "MultiEdit", "NotebookEdit", "Read"):
         return f"{name}: {inp.get('file_path') or inp.get('notebook_path') or ''}"
     return f"{name}: " + json.dumps(inp, ensure_ascii=False)[:180]
@@ -127,9 +128,11 @@ def check(turn_actions: list[str], session_actions: list[str], report: str, ask:
     return hits
 
 
-def infer_feedback(delivered: list[str], hits: list[dict], turn_actions: list[str]) -> dict:
+def infer_feedback(delivered: list[str], hits: list[dict], turn_actions: list[str], active=None) -> dict:
     """Feedback the stop gate can state without asking: a delivered memory behind a fired rule was missed; one behind
-    a rule whose moment happened this turn and did not fire was followed. The rest stay unknown."""
+    a rule whose moment happened this turn and did not fire was followed. The rest stay unknown. `active` maps a
+    rule's cited ids to the live ones, as in check(), so a reworded memory is still matched."""
+    active = active or (lambda ids: list(ids))
     fired = {m for h in hits for m in h["memories"]}
     moments = {
         "H1": any(PUSH.search(a) or PR_CREATE.search(a) for a in turn_actions),
@@ -138,7 +141,7 @@ def infer_feedback(delivered: list[str], hits: list[dict], turn_actions: list[st
         "H7": any(SERVICE_EDIT.search(a) for a in turn_actions),
         "H9": any(SERVICE_EDIT.search(a) for a in turn_actions),
     }
-    followed = {m for code, happened in moments.items() if happened for m in RULES[code][0]} - fired
+    followed = {m for code, happened in moments.items() if happened for m in active(RULES[code][0])} - fired
     out = {"missed": [], "followed": [], "unknown": []}
     for i in delivered:
         out["missed" if i in fired else "followed" if i in followed else "unknown"].append(i)

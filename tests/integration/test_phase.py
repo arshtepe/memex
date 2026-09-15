@@ -195,6 +195,27 @@ class StopGate(unittest.TestCase):
         self.assertEqual(line["decision"], "blocked")
         self.assertIn("H9", line["enforced"])
 
+    def test_a_rule_citing_a_reworded_memory_still_fires(self):
+        # 2026-09-15: superseding 4b899107 and 84135e5f left rule H1 with no active source memory
+        old = record(f"Stop gate chain {time.time()}")
+        out = api.mcp("lesson_supersede", {"id": old, "rule": "reworded rule", "reason": "chain test"})
+        new = out.split(" with ", 1)[1].split(".", 1)[0]
+        _, brief = api.get(f"/lessons/brief?ids={old[:8]}")
+        self.assertEqual((brief[0]["status"], brief[0]["current"], brief[0]["current_status"]), ("superseded", new[:8], "active"))
+
+    def test_the_same_missing_step_is_logged_once_per_human_turn(self):
+        s = api.sid("KD")
+        tr = transcript("open the pr", [("Bash", {"command": "gh pr create --fill"})], report="Opened the PR.")
+        env = dict(ENV, LESSONS_COMPLETION_ACTIVE="all")
+        run_hook("stop_gate.py", [], {"session_id": s, "transcript_path": tr, "cwd": PLATFORM}, env=env)
+        self.assertIn("H3", log_line("stop_gate", s, timeout=5)["rules"])
+        with open(tr, "a") as fh:     # a monitor notification ends in its own stop, same human turn
+            fh.write(json.dumps({"type": "user", "message": {"content": "<task-notification>checks green</task-notification>"}}) + "\n")
+            fh.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Checks are green."}]}}) + "\n")
+        _, out = run_hook("stop_gate.py", [], {"session_id": s, "transcript_path": tr, "cwd": PLATFORM},
+                          env=dict(env, LESSONS_STOP_GATE_MODE="on"))
+        self.assertEqual(out, "", "H3 was already raised in this human turn")
+
     def test_a_clean_turn_passes(self):
         s = api.sid("J")
         tr = transcript("what is x?", [("Bash", {"command": "grep -rn x src"})], report="x is defined in a.ts.")
