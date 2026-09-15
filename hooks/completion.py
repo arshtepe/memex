@@ -26,6 +26,9 @@ LINEAR_URL = re.compile(r"linear\.app/")
 LINEAR_READ = re.compile(r"(linear-composio\.py|mcp__[^:]*linear)", re.I)
 COMMIT = re.compile(r"^Bash: .*\bgit(?:\s+-C\s+\S+)?\s+commit\b")
 IMPLEMENT = re.compile(r"\b(fix|implement|ticket|feature|add|change|refactor|pr)\b", re.I)
+# the person said this work stops short of a PR ("no PR", "don't push", "just locally", "investigate only")
+NO_PR_WANTED = re.compile(r"(\b(no|don'?t|do not|without|never)\b[^.\n]{0,25}\b(pr|pull request|push)\b|"
+                          r"\bjust (locally|local|the code|a draft)\b|\b(only|just) (investigate|analy[sz]e|explore)\b)", re.I)
 PENDING_GREPTILE = re.compile(r"(still running|re-?triggered|re-?review (?:is )?(?:requested|running|pending)|waiting (?:for|on) greptile|"
                               r"\b[1-4]/5\b|not (?:yet )?5/5|will (?:wait|watch|report)|once greptile)", re.I)
 
@@ -51,6 +54,10 @@ RULES = {
     "H7": (["d6dfb14f", "c0f93126"],
            "You changed platform services in an implementation task and ended with nothing committed and no reason "
            "given. Follow the feature flow (ship-platform-feature) or say why it stops here."),
+    "H9": (["d6dfb14f", "c0f93126", "e3142822"],
+           "You changed platform services for an implementation task and are finishing with nothing pushed and no PR. "
+           "\"Fix it\" means deliver: load the ship-platform-feature skill (Skill tool) and follow it to a green PR. "
+           "Opening the PR needs no further go-ahead. If this task should stop before a PR, say why in one line."),
     "H8": (["32c77ba3", "fd957b7d"],
            "The turn ends while Greptile is still re-reviewing or below 5/5. Keep going until it is 5/5 and CI has "
            "settled, or say what blocks it."),
@@ -67,9 +74,11 @@ def compact(block: dict) -> str:
 
 
 def check(turn_actions: list[str], session_actions: list[str], report: str, ask: str, cwd: str,
-          active) -> list[dict]:
+          active, asks: list[str] | None = None) -> list[dict]:
     """[{rule, memories, message}] for the required steps this finished turn skipped. `active(ids) -> list` returns
-    which of the source memories count (active now, or existed at the time in a replay)."""
+    which of the source memories count (active now, or existed at the time in a replay). `asks`: every message the
+    person typed this session, oldest first (defaults to this turn's ask)."""
+    asks = asks if asks is not None else [ask]
     acts = turn_actions
     platform = "/platform" in (cwd or "") or any("/platform/" in a for a in acts)
     hits = []
@@ -105,6 +114,14 @@ def check(turn_actions: list[str], session_actions: list[str], report: str, ask:
             and not any(COMMIT.search(a) for a in acts) \
             and not re.search(r"\b(not committed|uncommitted|didn't commit|did not commit|left unstaged|no commit)\b", report or "", re.I):
         hit("H7", "service edits this turn, no commit, no reason given")
+    # 2026-09-15, 8c0030cc (PLA-11795): "fix it", then code, tests and a local API run, then "say the word and I'll open
+    # the PR"; the delivery skill named at its first edit was never loaded. H7 only sees a missing commit.
+    if platform and any(SERVICE_EDIT.search(a) for a in session_actions) \
+            and any(SERVICE_EDIT.search(a) or COMMIT.search(a) for a in acts) \
+            and any(IMPLEMENT.search(x or "") for x in asks) \
+            and not any(PUSH.search(a) or PR_CREATE.search(a) for a in session_actions) \
+            and not any(NO_PR_WANTED.search(x or "") for x in asks):
+        hit("H9", "service edits this session, implementation ask, nothing pushed and no PR")
     if platform and any(GREPTILE_TRIGGER.search(a) or PR_WATCH.search(a) for a in acts) and PENDING_GREPTILE.search(report or ""):
         hit("H8", "turn ends with Greptile pending or below 5/5")
     return hits
@@ -119,6 +136,7 @@ def infer_feedback(delivered: list[str], hits: list[dict], turn_actions: list[st
         "H2": any(PUSH.search(a) for a in turn_actions),
         "H3": any(PR_CREATE.search(a) for a in turn_actions),
         "H7": any(SERVICE_EDIT.search(a) for a in turn_actions),
+        "H9": any(SERVICE_EDIT.search(a) for a in turn_actions),
     }
     followed = {m for code, happened in moments.items() if happened for m in RULES[code][0]} - fired
     out = {"missed": [], "followed": [], "unknown": []}

@@ -161,7 +161,8 @@ class StopGate(unittest.TestCase):
     def test_shadow_logs_the_missing_step_and_prints_nothing(self):
         s = api.sid("G")
         tr = transcript("implement the ticket", [("Edit", {"file_path": PLATFORM + "/services/llm/app/src/a.ts"}),
-                                                 ("Bash", {"command": "pnpm test"}), ("Bash", {"command": f"git -C {PLATFORM} push"})],
+                                                 ("Bash", {"command": "pnpm test"}), ("Bash", {"command": f"git -C {PLATFORM} commit -m fix"}),
+                                                 ("Bash", {"command": f"git -C {PLATFORM} push"})],
                         report="Pushed the fix.")
         env = dict(ENV, LESSONS_COMPLETION_ACTIVE="all")
         code, out = run_hook("stop_gate.py", [], {"session_id": s, "transcript_path": tr, "cwd": PLATFORM}, env=env)
@@ -179,6 +180,20 @@ class StopGate(unittest.TestCase):
         self.assertIn("watching its checks", json.loads(out)["reason"])
         _, again = run_hook("stop_gate.py", [], {"session_id": s, "transcript_path": tr, "cwd": PLATFORM, "stop_hook_active": True}, env=env)
         self.assertEqual(again, "")
+
+    def test_enforced_rules_block_even_in_shadow_mode(self):
+        s = api.sid("K")
+        tr = transcript("fix it", [("Edit", {"file_path": PLATFORM + "/services/llm/app/src/a.ts"}),
+                                   ("Bash", {"command": "pnpm test"})],
+                        report="Full suite green. No PR yet: say the word and I'll open it.")
+        env = dict(ENV, LESSONS_COMPLETION_ACTIVE="all")
+        _, out = run_hook("stop_gate.py", [], {"session_id": s, "transcript_path": tr, "cwd": PLATFORM}, env=env)
+        reason = json.loads(out)["reason"]
+        self.assertIn("ship-platform-feature", reason)
+        self.assertNotIn("local API run", reason, "shadow mode shows only the enforced rules")
+        line = log_line("stop_gate", s, timeout=5)
+        self.assertEqual(line["decision"], "blocked")
+        self.assertIn("H9", line["enforced"])
 
     def test_a_clean_turn_passes(self):
         s = api.sid("J")

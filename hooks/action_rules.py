@@ -153,7 +153,111 @@ def pending(session: str, tool: str, inp: dict, server: str, cwd: str = "") -> l
     return [r for r in hits if in_scope(r, place)]
 
 
-def render(rules: list[dict], before: bool) -> str:
-    head = ("Memory for what you are about to do. Read it, then run the same call again: this stops once per rule per "
-            "session." if before else "Memory for what you just did:")
+def render(rules: list[dict], before: bool, skills: list[str] | None = None) -> str:
+    if before and skills:
+        head = ("Memory for what you are about to do. It names a skill: load it now with the Skill tool (" +
+                ", ".join(f"skill: {n}" for n in skills) + ") and follow it, then run this call again. File edits stay "
+                "stopped until the skill is loaded; retrying the edit without loading it will be stopped again.")
+    else:
+        head = ("Memory for what you are about to do. Read it, then run the same call again: this stops once per rule per "
+                "session." if before else "Memory for what you just did:")
     return head + "\n\n" + "\n\n".join(r.get("text") or f"- [{r['id']}] {r.get('trigger', '')}" for r in rules)
+
+
+# A rule that says "load the <name> skill" is not done by reading it. On 2026-09-15 (8c0030cc, PLA-11795) the guard
+# delivered "Load the ship-platform-feature skill" at the first platform edit; the session retried the edit 24s later,
+# never loaded the skill, and ended with code and tests but no commit and no PR. So such a rule keeps stopping file
+# edits until the transcript shows the skill loaded, at most MAX_SKILL_STOPS times: a guard must never wedge a session.
+SKILL_REF = re.compile(r"\bload (?:the )?`?([a-z0-9][a-z0-9_-]*)`? skill\b", re.I)
+MAX_SKILL_STOPS = 3
+
+
+def skills_named(rules: list[dict]) -> list[str]:
+    out = []
+    for r in rules:
+        for name in SKILL_REF.findall(" ".join(str(r.get(k) or "") for k in ("text", "rule"))):
+            if name.lower() not in out:
+                out.append(name.lower())
+    return out
+
+
+def skill_installed(name: str, cwd: str) -> bool:
+    """Only a skill this session can actually load is required: the account's config dir, ~/.claude, or the repo's
+    own .claude/skills."""
+    roots = [os.environ.get("CLAUDE_CONFIG_DIR") or "", os.path.expanduser("~/.claude")]
+    d = os.path.abspath(cwd or os.getcwd())
+    while True:
+        roots.append(os.path.join(d, ".claude"))
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return any(r and os.path.isfile(os.path.join(r, "skills", name, "SKILL.md")) for r in roots)
+
+
+def skill_loaded(transcript_path: str, name: str) -> bool:
+    """The Skill tool called for it, or the person typed /<name>."""
+    try:
+        with open(transcript_path, errors="ignore") as fh:
+            text = fh.read()
+    except (OSError, TypeError):
+        return False
+    n = re.escape(name)
+    return bool(re.search(r'"skill"\s*:\s*"(?:[^"]*:)?' + n + '"', text) or
+                re.search(r"<command-name>/?" + n + r"</command-name>", text) or
+                re.search(r"Base directory for this skill: [^\n\"]*/" + n + r"\b", text))
+
+
+def _skills_path(session: str) -> str:
+    return os.path.join(STATE, "skills", hashlib.sha1((session or "nosession").encode()).hexdigest()[:16] + ".json")
+
+
+def _skills_state(session: str) -> dict:
+    try:
+        with open(_skills_path(session)) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_skills(session: str, state: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(_skills_path(session)), exist_ok=True)
+        with open(_skills_path(session), "w") as fh:
+            json.dump(state, fh)
+    except OSError:
+        pass
+
+
+def require_skills(session: str, rules: list[dict], cwd: str) -> list[str]:
+    """Record the installed skills these delivered rules name; returns them."""
+    names = [n for n in skills_named(rules) if skill_installed(n, cwd)]
+    if names:
+        state = _skills_state(session)
+        for n in names:
+            state.setdefault(n, {"since": time.time(), "stops": 1, "rules": [r["id"][:8] for r in rules]})
+        _save_skills(session, state)
+    return names
+
+
+def skill_block(session: str, tool: str, transcript_path: str) -> str | None:
+    """A stop message while a required skill is still not loaded, for file edits only."""
+    if tool not in FILE_TOOLS:
+        return None
+    state = _skills_state(session)
+    waiting = [n for n, v in state.items() if not v.get("loaded") and v.get("stops", 0) < MAX_SKILL_STOPS]
+    if not waiting:
+        return None
+    for n in waiting:
+        if skill_loaded(transcript_path, n):
+            state[n]["loaded"] = time.time()
+    still = [n for n in waiting if not state[n].get("loaded")]
+    for n in still:
+        state[n]["stops"] = state[n].get("stops", 0) + 1
+    _save_skills(session, state)
+    if not still:
+        return None
+    return ("STOP: this edit needs the " + ", ".join(f"`{n}`" for n in still) + " skill loaded first, as the memory "
+            "delivered at your first edit here said. Call the Skill tool with " +
+            ", ".join(f"skill: {n}" for n in still) + ", follow its flow, then make the edit again. (Stopped "
+            f"{max(state[n]['stops'] for n in still)} of {MAX_SKILL_STOPS} times; after that it lets edits through.)")

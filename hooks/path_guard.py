@@ -206,6 +206,15 @@ def main() -> int:
         return 0
     tool, inp = payload.get("tool_name") or "", payload.get("tool_input") or {}
     sess = payload.get("session_id") or ""
+    try:                                   # a skill a delivered memory told this session to load, still not loaded
+        import action_rules
+        stop = action_rules.skill_block(sess, tool, payload.get("transcript_path") or "")
+    except Exception:
+        stop = None
+    if stop:
+        Run("path_guard", payload).done(decision="skill_not_loaded", tool=tool)
+        print(stop, file=sys.stderr)
+        return 2
     # Memories that belong to this action (action_rules.py). A "before" rule stops the call once; "after" rules are
     # added as context if the call goes ahead. Any failure here must never block the tool.
     try:
@@ -216,8 +225,13 @@ def main() -> int:
     before = [r for r in due if r.get("on_mode") == "before"]
     if before:
         action_rules.mark(sess, before)
-        Run("path_guard", payload).done(decision="action_rules_before", ids=[r["id"][:8] for r in before], tool=tool)
-        print(action_rules.render(before, before=True), file=sys.stderr)
+        try:
+            skills = action_rules.require_skills(sess, before, payload.get("cwd") or os.getcwd())
+        except Exception:
+            skills = []
+        Run("path_guard", payload).done(decision="action_rules_before", ids=[r["id"][:8] for r in before], tool=tool,
+                                        skills=skills or None)
+        print(action_rules.render(before, before=True, skills=skills), file=sys.stderr)
         return 2
     if tool == "Bash":
         wait = resource_wait(sess, inp.get("command") or "")

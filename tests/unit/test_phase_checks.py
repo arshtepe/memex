@@ -75,8 +75,8 @@ class Failures(unittest.TestCase):
 
 
 class RequiredSteps(unittest.TestCase):
-    def rules(self, turn, report="", ask="fix the ticket", session=None, active=ALL, cwd=CWD):
-        return [h["rule"] for h in completion.check(turn, (session or []) + turn, report, ask, cwd, active)]
+    def rules(self, turn, report="", ask="fix the ticket", session=None, active=ALL, cwd=CWD, asks=None):
+        return [h["rule"] for h in completion.check(turn, (session or []) + turn, report, ask, cwd, active, asks=asks)]
 
     def test_push_after_service_edit_without_local_run(self):
         # 701509b2: fixes pushed to #8603 with only unit tests
@@ -102,6 +102,19 @@ class RequiredSteps(unittest.TestCase):
         # 7611279c: implemented, left staged
         self.assertIn("H7", self.rules([SVC], ask="implement the ticket"))
         self.assertNotIn("H7", self.rules([SVC], ask="implement the ticket", report="Left uncommitted until you review."))
+
+    def test_finished_implementation_with_no_pr(self):
+        # 8c0030cc (PLA-11795): "fix it", code and tests, then "say the word and I'll open the PR"
+        report = "Full suite green. Still outstanding: no PR. Say the word and I'll open the PR."
+        self.assertIn("H9", self.rules([SVC, "Bash: pnpm test"], report=report, ask="fix it"))
+        self.assertIn("H9", self.rules(["Bash: git commit -m fix"], report=report, ask="continue",
+                                       session=[SVC], asks=["fix it", "continue"]), "the implementation ask came earlier")
+        self.assertNotIn("H9", self.rules([SVC, "Bash: git push", "Bash: gh pr create --fill"], ask="fix it"))
+        self.assertNotIn("H9", self.rules([SVC], ask="fix it but no PR yet, I want to look first"))
+        self.assertNotIn("H9", self.rules(["Bash: grep -rn x src"], ask="what does x do", session=[SVC],
+                                          asks=["fix it", "what does x do"]), "a later question turn touches nothing")
+        self.assertNotIn("H9", self.rules(["Edit: /Users/a/Projects/wywallet/services/api/x.ts"], ask="fix it",
+                                          cwd="/Users/a/Projects/wywallet"), "only the platform repo has this flow")
 
     def test_greptile_pending_at_stop(self):
         turn = ["Bash: gh pr comment 8555 --body '@greptileai'"]

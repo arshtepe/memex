@@ -13,6 +13,9 @@ LESSONS_STOP_GATE_MODE:
     shadow (default)  log the decision; print nothing. stop_check.py and stop_feedback.py keep running as they are.
     on                print the block; replaces those two hooks in settings.json
     off               nothing
+LESSONS_STOP_GATE_ENFORCE (default "H7,H9"): rules that block even in shadow mode, once they have proved themselves.
+H7 and H9 (2026-09-15, 8c0030cc): a session wrote the fix, left it uncommitted and asked before opening the PR, while
+the gate logged would_block in shadow where nobody saw it.
 Fails open.
 """
 from __future__ import annotations  # hooks may run under macOS system python 3.9
@@ -29,6 +32,7 @@ sys.path.insert(0, HERE)
 import completion  # noqa: E402
 
 MODE = os.environ.get("LESSONS_STOP_GATE_MODE", "shadow")
+ENFORCE = {r.strip() for r in os.environ.get("LESSONS_STOP_GATE_ENFORCE", "H7,H9").split(",") if r.strip()}
 STATE = os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.join(os.path.dirname(HERE), "state")
 
 
@@ -39,7 +43,7 @@ def key(session: str) -> str:
 def parse(path: str) -> dict:
     """This turn's and the session's compact actions, the latest ask, feedback already given, the last text."""
     from stop_check import is_human
-    turn, session, ask, last, reported, uses = [], [], "", "", set(), []
+    turn, session, ask, last, reported, uses, asks = [], [], "", "", set(), [], []
     for line in open(path, errors="ignore"):
         try:
             m = json.loads(line)
@@ -50,6 +54,7 @@ def parse(path: str) -> dict:
         if is_human(m):
             c = m["message"]["content"]
             ask = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+            asks.append(ask)
             turn, uses = [], []
             continue
         c = (m.get("message") or {}).get("content")
@@ -66,7 +71,7 @@ def parse(path: str) -> dict:
                         reported.add(str((b.get("input") or {}).get("id") or "")[:8])
                 elif b.get("type") == "text" and b.get("text", "").strip():
                     last = b["text"]
-    return {"turn": turn, "session": session, "ask": ask, "last": last, "reported": reported, "uses": uses}
+    return {"turn": turn, "session": session, "ask": ask, "last": last, "reported": reported, "uses": uses, "asks": asks}
 
 
 def active_filter(server: str, session: str):
@@ -111,7 +116,8 @@ def main() -> int:
     t = parse(path)
     report = payload.get("last_assistant_message") or t["last"]
     cwd = payload.get("cwd") or os.getcwd()
-    hits = completion.check(t["turn"], t["session"], report, t["ask"], cwd, active_filter(server_auth.SERVER, sess))
+    hits = completion.check(t["turn"], t["session"], report, t["ask"], cwd, active_filter(server_auth.SERVER, sess),
+                            asks=t["asks"])
     claim = claim_decide(report, t["uses"], cwd)
     try:
         delivered = list(dict.fromkeys(x[:8] for x in open(os.path.join(STATE, "seen", key(sess))).read().split() if x))
@@ -130,12 +136,19 @@ def main() -> int:
                   "you exercised for real and which are only unit-tested or unverified, in one or two lines, then finish.")
     else:
         kind, reason = "pass", ""
-    run.done(decision=("would_block" if MODE != "on" else "blocked") if reason else "pass", mode=MODE, kind=kind,
+    enforced = [h for h in hits if h["rule"] in ENFORCE]
+    blocks = MODE == "on" and bool(reason) or bool(enforced)
+    if blocks and MODE != "on":                   # shadow: only the enforced rules reach the session
+        reason = ("Before finishing, a required step is missing:\n" +
+                  "\n".join(f"- [{', '.join(h['memories'])}] {h['message']}" for h in enforced) +
+                  "\nDo it now, or state in one line why it does not apply, then finish.")
+    run.done(decision=("blocked" if blocks else "would_block") if reason else "pass", mode=MODE, kind=kind,
+             enforced=[h["rule"] for h in enforced] or None,
              rules=[h["rule"] for h in hits] or None, rule_memories=sorted({m for h in hits for m in h["memories"]}) or None,
              claim_block=claim["block"] or None, feedback_missed=fb["missed"] or None, feedback_followed=fb["followed"] or None,
              feedback_unknown=len(fb["unknown"]) or None, turn_actions=len(t["turn"]),
              report_tail=" ".join(report.split())[-200:] if reason else None)
-    if MODE == "on" and reason:
+    if blocks:
         print(json.dumps({"decision": "block", "reason": reason}))
     return 0
 

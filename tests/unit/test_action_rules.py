@@ -105,6 +105,66 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.run_guard("Bash", command="git push")[0], 0)
 
 
+class SkillRules(unittest.TestCase):
+    """A delivered rule that says "load the X skill" keeps stopping edits until the skill is loaded (2026-09-15, 8c0030cc:
+    the session retried its edit and never loaded ship-platform-feature)."""
+
+    def setUp(self):
+        import shutil
+        self.state = tempfile.mkdtemp(prefix="lessons-skills-")
+        self.config = tempfile.mkdtemp(prefix="lessons-skills-config-")
+        self.addCleanup(shutil.rmtree, self.state, True)
+        self.addCleanup(shutil.rmtree, self.config, True)
+        os.makedirs(os.path.join(self.config, "skills", "demo-flow"))
+        open(os.path.join(self.config, "skills", "demo-flow", "SKILL.md"), "w").write("---\nname: demo-flow\n---\n")
+        rule = {"id": "eeee5555-flow", "kind": "reference", "scope": "global", "on": [r"edit:\.ts$"], "on_mode": "before",
+                "text": "- [eeee5555-flow] (reference) WHEN: Implementing a ticket. REF: Load the demo-flow skill: branch, PR."}
+        with open(os.path.join(self.state, "action-rules.json"), "w") as fh:
+            json.dump([rule], fh)
+        self.sess = "TSTSKL-" + os.urandom(3).hex()
+        self.transcript = os.path.join(self.state, "t.jsonl")
+        open(self.transcript, "w").write(json.dumps({"type": "user", "message": {"content": "fix it"}}) + "\n")
+
+    def edit(self):
+        env = dict(os.environ, LESSONS_HOOK_STATE_DIR=self.state, LESSONS_SERVER="http://127.0.0.1:9",
+                   LESSONS_HOOK_LOG_DIR=self.state, CLAUDE_CONFIG_DIR=self.config)
+        p = subprocess.run(["/usr/bin/python3", os.path.join(HOOKS, "path_guard.py")], env=env, capture_output=True, text=True,
+                           timeout=20, input=json.dumps({"session_id": self.sess, "cwd": "/tmp", "tool_name": "Edit",
+                                                         "transcript_path": self.transcript,
+                                                         "tool_input": {"file_path": "/tmp/x/a.ts"}}))
+        return p.returncode, p.stderr
+
+    def test_edits_stay_stopped_until_the_skill_is_loaded(self):
+        code, err = self.edit()
+        self.assertEqual(code, 2)
+        self.assertIn("skill: demo-flow", err)
+        code, err = self.edit()
+        self.assertEqual(code, 2, "retrying the edit without loading the skill is stopped again")
+        self.assertIn("STOP: this edit needs the `demo-flow` skill", err)
+        with open(self.transcript, "a") as fh:
+            fh.write(json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "Skill", "input": {"skill": "demo-flow"}}]}}) + "\n")
+        self.assertEqual(self.edit()[0], 0, "loaded: edits go through")
+
+    def test_never_wedges_a_session(self):
+        codes = [self.edit()[0] for _ in range(action_rules.MAX_SKILL_STOPS + 2)]
+        self.assertEqual(codes[-1], 0)
+        self.assertLessEqual(codes.count(2), action_rules.MAX_SKILL_STOPS)
+
+    def test_a_skill_this_session_cannot_load_is_not_required(self):
+        import shutil
+        shutil.rmtree(os.path.join(self.config, "skills"))
+        code, err = self.edit()
+        self.assertEqual(code, 2, "the rule itself is still delivered once")
+        self.assertNotIn("skill: demo-flow", err)
+        self.assertEqual(self.edit()[0], 0)
+
+    def test_names_come_from_the_rule_text(self):
+        self.assertEqual(action_rules.skills_named([{"id": "x", "text": "REF: Load the ship-platform-feature skill: ..."}]),
+                         ["ship-platform-feature"])
+        self.assertEqual(action_rules.skills_named([{"id": "x", "text": "the skill to load later"}]), [])
+
+
 class Matching(unittest.TestCase):
     def test_bad_regex_is_ignored_not_fatal(self):
         self.assertFalse(action_rules.matches({"on": ["bash:([unclosed"]}, "Bash", {"command": "x"}))
