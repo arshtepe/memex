@@ -34,6 +34,12 @@ SAFE = re.compile(r"^(test |ls |cat |head |tail |grep |rg |find |stat |wc |file 
                   r"curl -s (-o /dev/null )?(-w [^|;&]*)?(http://)?(localhost|127\.0\.0\.1)|sysctl|printenv|which |"
                   r"gcloud (projects list|run services describe|logging read)|bq (ls|show)|security dump-keychain)")
 BAD = re.compile(r"(\brm\b|\bmv\b|>\s*/|\bsudo\b|\bkill\b|\bcurl\b.*-X\s*(POST|PUT|DELETE)|\bgit (push|commit|checkout|reset)\b)")
+# A CHECK can fail because this machine cannot ask, not because the memory is wrong. Measured 2026-09-16: the only two
+# failures in the whole store were expired gcloud credentials. Reported as "cannot check" so the daily review does not
+# rewrite a memory that is still true.
+ENV_FAIL = re.compile(r"(reauthentication|refreshing your current auth|credentials|not logged in|please run.*auth login|"
+                      r"permission denied|connection refused|could not connect|no such host|cannot connect to the docker|"
+                      r"not a git repository|command not found)", re.I)
 # where a scope's CHECK should run; first existing path wins
 SCOPE_DIRS = {
     "repo:platform": ["~/Projects/speechify/platform", "~/Projects/speechify/agents/platform/1/platform"],
@@ -81,6 +87,8 @@ def run_check(m: dict, timeout: float = 25.0) -> dict:
     except Exception as e:  # noqa: BLE001
         return {"ran": True, "ok": False, "reason": f"{type(e).__name__}: {e}"[:120], "cwd": d}
     out = " ".join((r.stdout or r.stderr or "").split())[:200]
+    if r.returncode != 0 and ENV_FAIL.search(out):
+        return {"ran": False, "reason": f"this machine could not ask: {out[:90]}", "cwd": d}
     return {"ran": True, "ok": r.returncode == 0, "rc": r.returncode, "out": out, "cwd": d}
 
 

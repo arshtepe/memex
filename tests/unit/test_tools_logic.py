@@ -129,6 +129,15 @@ class VolatileSweep(unittest.TestCase):
         r = volatile_sweep.run_check({"scope": "global", "verify": "rm -rf /tmp/x"})
         self.assertEqual((r["ran"], r["reason"]), (False, "not read-only"))
 
+    def test_a_check_this_machine_cannot_ask_is_not_a_failed_claim(self):
+        # 2026-09-16: the only two failures in the whole store were expired gcloud credentials, not stale memories
+        r = volatile_sweep.run_check({"scope": "global", "verify":
+                                      "python3 -c \"import sys; sys.stderr.write('Reauthentication failed'); sys.exit(1)\""})
+        self.assertFalse(r["ran"])
+        self.assertIn("could not ask", r["reason"])
+        r = volatile_sweep.run_check({"scope": "repo:lessons-mem0", "verify": "grep -q NOTHINGLIKETHIS README.md"})
+        self.assertEqual((r["ran"], r["ok"]), (True, False), "a plain non-zero exit is still a failed claim")
+
 
 if __name__ == "__main__":
     unittest.main()
