@@ -787,9 +787,12 @@ def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: 
                       category=category or old["category"], ages=ages or old.get("ages"),
                       breaks_when=breaks_when if breaks_when is not None else (old.get("breaks_when") or ""))
     # A replacement keeps what the old version earned from feedback (never below the starting value): folding a
-    # session's "worth adding" note into d79a1666 on 2026-09-10 otherwise reset its 0.80 to 0.50.
-    carry = {k: old.get(k) for k in ("times_helped", "times_contradicted", "last_verified_at", "pinned", "on", "on_mode", "load",
-                                     "skill")
+    # session's "worth adding" note into d79a1666 on 2026-09-10 otherwise reset its 0.80 to 0.50. Recalls and the
+    # unused/judge counters carry too: on 2026-09-13 five supersedes kept helped but dropped recalls, and the store's
+    # feedback rate rose from 65% to 70% with no new report.
+    carry = {k: old.get(k) for k in ("times_recalled", "times_helped", "times_contradicted", "times_unused",
+                                     "judge_helped", "judge_noise", "judge_contradicted", "judge_misfit", "judge_checked",
+                                     "last_verified_at", "pinned", "on", "on_mode", "load", "skill")
              if old.get(k)}
     carry["confidence"] = max(START_CONF, float(old.get("confidence") or START_CONF))
     fresh = patch(fresh["id"], **carry)

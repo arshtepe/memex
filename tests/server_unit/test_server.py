@@ -224,6 +224,14 @@ class StoreRoundTrip(unittest.TestCase):
         self.assertEqual(new["times_helped"], 1)
         self.assertEqual(server.get_lesson(l["id"])["status"], "superseded")
 
+    def test_supersede_keeps_recalls_so_the_feedback_rate_does_not_jump(self):
+        l = server.do_record("finding", f"unit test recalls {time.time()}", "rule v1", "ev", "repo:test", [], force=True)
+        server.patch(l["id"], times_recalled=4, times_unused=2, judge_misfit=1)
+        server.do_feedback(l["id"], "helped", "used it")
+        new = server.do_supersede(l["id"], "rule v2", None, "test", None)
+        self.assertEqual((new["times_recalled"], new["times_helped"]), (4, 1))
+        self.assertEqual((new["times_unused"], new["judge_misfit"]), (2, 1))
+
     def test_feedback_on_a_superseded_memory_goes_to_its_replacement(self):
         l = server.do_record("finding", f"unit test forward {time.time()}", "old", "ev", "repo:test", [], force=True)
         new = server.do_supersede(l["id"], "new", None, "test", None)

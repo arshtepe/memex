@@ -24,6 +24,9 @@ export COMPOSE_PROJECT_NAME=lessons-mem0
 # REAL repository instead, and set core.bare=true on it: on 2026-09-14 the daily review's worktree commit ran the
 # pre-commit tests and left the main checkout unable to run git status.
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+# Hooks run as subprocesses in several stages and log through hooklog, which defaults to ./logs. Point them
+# somewhere throwaway so a test run never adds rows to the live logs/hooks.jsonl the daily review reads.
+export LESSONS_HOOK_LOG_DIR="${LESSONS_HOOK_LOG_DIR:-$(mktemp -d -t lessons-test-logs)}"
 STAGES=("${@:-static unit server integration}")
 [ "${STAGES[*]}" = "fast" ] && STAGES=(static unit)
 STAGES=(${STAGES[*]})

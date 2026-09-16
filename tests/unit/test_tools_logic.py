@@ -1,6 +1,7 @@
 """Unit tests for the offline tools' logic: daily review parsing, automatic signals, the resource wrapper's CLI."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -41,6 +42,57 @@ class SuggestedEdits(unittest.TestCase):
     def test_old_notes_and_inactive_memories_are_skipped(self):
         self.assertEqual(daily_review.suggested_edits([point("[contradicted 2026-09-01] wrong")], "2026-09-08"), [])
         self.assertEqual(daily_review.suggested_edits([point("[contradicted 2026-09-10] wrong", status="retired")], "2026-09-08"), [])
+
+
+class StopHookPatterns(unittest.TestCase):
+    def test_reads_the_live_stop_hook(self):
+        claim, evid = daily_review.evidence_patterns(os.path.join(ROOT, "hooks", "stop_check.py"))
+        self.assertIsNotNone(claim)
+        self.assertIsNotNone(evid)
+        self.assertTrue(claim.search("I fixed it."))
+        self.assertTrue(evid.search("tests passed"))
+
+    def test_old_done_name_still_reads_and_missing_names_do_not_crash(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
+            fh.write('import re\nDONE = re.compile(r"done")\nEVIDENCE = re.compile(r"ran")\n')
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh2:
+            fh2.write("X = 1\n")
+        try:
+            claim, evid = daily_review.evidence_patterns(fh.name)
+            self.assertTrue(claim.search("done") and evid.search("ran"))
+            self.assertEqual(daily_review.evidence_patterns(fh2.name), (None, None))
+        finally:
+            os.unlink(fh.name)
+            os.unlink(fh2.name)
+
+    def test_merged_fixes_are_not_in_flight(self):
+        self.assertTrue(daily_review.describes_fix_in_flight("Fixed on branch `fix/x` (commit 1cd3881a72)"))
+        self.assertFalse(daily_review.describes_fix_in_flight("#8541 (llm, merged 2026-09-10, commit 67b970c173)"))
+        self.assertFalse(daily_review.describes_fix_in_flight("no fix yet"))
+
+    def test_selector_outage_is_measured(self):
+        import tempfile
+        rows = [{"ts": "2026-09-11T16:06:48+00:00", "event": "selector.call", "ok": True},
+                {"ts": "2026-09-12T03:00:00+00:00", "event": "selector.call", "ok": False, "error": "timed out"},
+                {"ts": "2026-09-12T04:00:00+00:00", "event": "http.prompt", "outage_block": "index"},
+                {"ts": "2026-09-12T05:00:00+00:00", "event": "http.prompt", "outage_block": "reminder"},
+                {"ts": "2026-09-13T01:00:00+00:00", "event": "selector.call", "ok": True}]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
+            fh.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        try:
+            h = daily_review.selector_health("2026-09-12", [fh.name])
+        finally:
+            os.unlink(fh.name)
+        self.assertEqual((h["calls_ok"], h["calls_failed"]), (0, 1))
+        self.assertEqual(h["last_ok"], "2026-09-11T16:06:48+00:00")   # a later day's success does not count
+        self.assertEqual(h["outage_blocks"], {"index": 1, "reminder": 1})
+        self.assertEqual(h["last_error"], "timed out")
+
+    def test_checkins_are_not_counted_as_blocks(self):
+        self.assertEqual(daily_review.stop_message_kind("Stop hook feedback:\nMemory check-in, asked once per memory."), "checkin")
+        self.assertEqual(daily_review.stop_message_kind("Stop hook feedback:\nBefore finishing: your report says"), "block")
+        self.assertIsNone(daily_review.stop_message_kind("please fix the bug"))
 
 
 class AutoSignals(unittest.TestCase):

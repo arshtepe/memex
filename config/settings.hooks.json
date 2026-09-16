@@ -61,6 +61,11 @@
             "type": "command",
             "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/stop_feedback.py\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/stop_gate.py\"",
+            "timeout": 10
           }
         ]
       }
@@ -72,6 +77,23 @@
           {
             "type": "command",
             "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/path_guard.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/phase_recall.py\" pre",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/phase_recall.py\" fail",
             "timeout": 5
           }
         ]

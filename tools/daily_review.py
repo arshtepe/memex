@@ -35,6 +35,15 @@ REPORTS = os.path.join(ROOT, "reports")
 DUP_REVIEW = 0.78          # below the write-time gate of 0.85: these are the ones that slipped through
 NEVER_RECALLED_WARN = 60   # days
 IN_FLIGHT = re.compile(r"fixed on branch|fixed in commit|commit [0-9a-f]{8,}|branch `?fix/|until \d{4}-\d{2}-\d{2}", re.I)
+MERGED = re.compile(r"\bmerged\b", re.I)
+
+
+def describes_fix_in_flight(body: str) -> bool:
+    """A finding naming an unmerged fix. One that says the fix merged is past tense already: 874d5657 was listed on
+    2026-09-12 only because it cites the merge commit of #8541."""
+    return bool(IN_FLIGHT.search(body)) and not MERGED.search(body)
+
+
 MACHINE_TURN = re.compile(r"^\s*<(task-notification|ci-monitor-event|system-reminder|local-command|command-name)", re.I)
 
 
@@ -95,7 +104,7 @@ def store_health(points: list[dict]) -> dict:
         if pl.get("kind") != "finding":
             continue
         body = (pl.get("rule") or "") + " " + (pl.get("evidence") or "")
-        if IN_FLIGHT.search(body):
+        if describes_fix_in_flight(body):
             in_flight.append({"id": p["id"][:8], "age": days_since(pl.get("created_at")),
                               "verify": bool(pl.get("verify")),
                               "what": (pl.get("trigger") or "")[:90]})
@@ -153,13 +162,23 @@ def block_sizes() -> dict:
 
 
 # ---- session behaviour -------------------------------------------------------
-def evidence_patterns():
-    src = open(os.path.join(ROOT, "hooks", "stop_check.py")).read()
+def evidence_patterns(path: str | None = None):
+    """(claim, evidence) regexes read from the Stop hook. The claim pattern was DONE until 2026-09-11 and CLAIM since;
+    that rename crashed the 09-13 run. Either may be None if the hook changes shape again."""
+    src = open(path or os.path.join(ROOT, "hooks", "stop_check.py")).read()
     ns = {"re": re}
     for node in ast.parse(src).body:
-        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("DONE", "EVIDENCE"):
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("CLAIM", "DONE", "EVIDENCE"):
             exec(compile(ast.Module(body=[node], type_ignores=[]), "<x>", "exec"), ns)
-    return ns["DONE"], ns["EVIDENCE"]
+    return ns.get("CLAIM") or ns.get("DONE"), ns.get("EVIDENCE")
+
+
+def stop_message_kind(txt: str) -> str | None:
+    """'checkin' for the stop_feedback memory check-in, 'block' for a stop_check block, None otherwise. Both arrive as
+    "Stop hook feedback"; counting them together mixed 5 check-ins into the 09-10 block count."""
+    if not txt.startswith("Stop hook feedback"):
+        return None
+    return "checkin" if "Memory check-in" in txt else "block"
 
 
 def session_behaviour(day: str) -> dict:
@@ -168,7 +187,7 @@ def session_behaviour(day: str) -> dict:
     inj_ids = collections.Counter()
     per_session_repeat = collections.Counter()
     tools = collections.Counter()
-    stop_blocks, stop_would_block = 0, 0
+    stop_blocks, stop_would_block, checkins = 0, 0, 0
     sessions = set()
     inj_bytes = 0
 
@@ -211,10 +230,13 @@ def session_behaviour(day: str) -> dict:
             if ts != day:
                 continue
             sessions.add(sid)
-            if d.get("type") == "user" and txt.startswith("Stop hook feedback"):
+            kind = stop_message_kind(txt) if d.get("type") == "user" else None
+            if kind == "checkin":
+                checkins += 1
+            elif kind == "block":
                 stop_blocks += 1
                 p = prev_assistant or ""
-                if DONE.search(p) and not EVID.search(p):
+                if DONE and EVID and DONE.search(p) and not EVID.search(p):
                     stop_would_block += 1
             if "From memory, before you act" in ln:
                 i = ln.find("From memory, before you act")
@@ -233,7 +255,7 @@ def session_behaviour(day: str) -> dict:
             "repeated_within_session": repeats,
             "top_injected": inj_ids.most_common(6),
             "lessons_tool_calls": dict(tools),
-            "stop_blocks": stop_blocks, "stop_blocks_still_valid": stop_would_block}
+            "stop_blocks": stop_blocks, "stop_blocks_still_valid": stop_would_block, "stop_checkins": checkins}
 
 
 # A feedback note that proposes a change. On 2026-09-10 the first check-in answers carried four such corrections
@@ -269,6 +291,33 @@ def suggested_edits(points: list[dict], since: str) -> list[dict]:
                             "account": account or "", "note": note, "when": (l.get("trigger") or "")[:90]})
     out.sort(key=lambda r: (r["outcome"] != "contradicted", r["day"]), reverse=False)
     return out
+
+
+def selector_health(day: str, paths: list[str] | None = None) -> dict:
+    """The prompt-time selector's calls on `day` and its last success up to the end of that day. Its outage block has
+    its own header, so the injection count above cannot show an outage: the box was unreachable from 2026-09-11 16:11Z
+    and the 09-12 report still read 'prompt-time injections: 1'."""
+    ok, failed, last_ok, last_error, outage_blocks = 0, 0, None, None, collections.Counter()
+    for f in paths if paths is not None else glob.glob(os.path.join(ROOT, "logs", "events.jsonl*")):
+        for l in open(f, errors="ignore"):
+            if l[8:18] > day or ('"selector.call"' not in l and '"outage_block"' not in l):
+                continue
+            try:
+                e = json.loads(l)
+            except ValueError:
+                continue
+            ts = str(e.get("ts") or "")
+            if e.get("event") == "selector.call":
+                if e.get("ok") and ts > (last_ok or ""):
+                    last_ok = ts
+                if ts[:10] == day:
+                    ok, failed = ok + bool(e.get("ok")), failed + (not e.get("ok"))
+                    if not e.get("ok"):
+                        last_error = e.get("error")
+            elif ts[:10] == day and e.get("outage_block"):
+                outage_blocks[e["outage_block"]] += 1
+    return {"calls_ok": ok, "calls_failed": failed, "last_ok": last_ok, "last_error": last_error,
+            "outage_blocks": dict(outage_blocks)}
 
 
 def feedback_signals(day: str, points: list[dict]) -> dict:
@@ -348,7 +397,13 @@ def render(day: str, store: dict, sess: dict, blocks: dict, verdict: str, fbs: d
           f"({sess['injections_by_trigger']}) ~{sess['injection_tokens']} tok",
           f"- lessons tool calls: {sess['lessons_tool_calls'] or 'none'}",
           f"- Stop-hook blocks: {sess['stop_blocks']} (of which the current pattern still judges "
-          f"correct: {sess['stop_blocks_still_valid']})"]
+          f"correct: {sess['stop_blocks_still_valid']}); memory check-in asks: {sess.get('stop_checkins', 0)}"]
+    sel = sess.get("selector")
+    if sel:
+        down = sel["calls_failed"] and not sel["calls_ok"]
+        L.append(f"- {'**' if down else ''}selector calls: {sel['calls_ok']} ok, {sel['calls_failed']} failed"
+                 f"{'**' if down else ''}; last success {sel['last_ok'] or 'never'}; outage blocks sent: "
+                 f"{sel['outage_blocks'] or 'none'}" + (f"; last error: {sel['last_error']}" if sel["last_error"] else ""))
     if sess["repeated_within_session"]:
         L.append(f"- **same memory injected twice in one session: {len(sess['repeated_within_session'])}** "
                  f"{list(sess['repeated_within_session'].items())[:5]}")
@@ -399,6 +454,7 @@ def main() -> int:
     store = store_health(points)
     sess = session_behaviour(a.date)
     blocks = block_sizes()
+    sess["selector"] = selector_health(a.date)
     fbs = feedback_signals(a.date, points)
     fbs["suggested_edits"] = suggested_edits(points, (dt.date.fromisoformat(a.date) - dt.timedelta(days=2)).isoformat())
     payload = {"feedback": fbs, "store": {k: v for k, v in store.items() if k != "duplicate_pairs"} |

@@ -16,6 +16,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 HOOKS = os.path.join(ROOT, "hooks")
 sys.path.insert(0, HOOKS)
 os.environ.setdefault("LESSONS_SERVER", "http://127.0.0.1:9")      # nothing listens: hooks must fail open
+# Every hook this file runs is a subprocess that logs through hooklog. Without this it writes into the LIVE
+# logs/hooks.jsonl, and the daily review reads those rows as real sessions (2026-09-11: 75 of 88 recorded
+# stop_check blocks were this file's TSTUNIT-SC01/SC02 fixtures).
+os.environ.setdefault("LESSONS_HOOK_LOG_DIR", tempfile.mkdtemp(prefix="lessons-test-logs-"))
 
 import account  # noqa: E402
 import path_guard  # noqa: E402
@@ -154,8 +158,20 @@ class StopCheck(unittest.TestCase):
         if payload_text is not None:
             payload["last_assistant_message"] = payload_text
         p = subprocess.run([sys.executable, os.path.join(HOOKS, "stop_check.py")], capture_output=True, text=True,
-                           input=json.dumps(payload), timeout=10)
+                           input=json.dumps(payload), timeout=10, env=dict(os.environ))
         return json.loads(p.stdout).get("decision") if p.stdout.strip() else None
+
+    def test_the_hook_log_goes_to_a_throwaway_dir_not_the_live_one(self):
+        # 2026-09-11: this class's fixtures wrote 75 rows into the live logs/hooks.jsonl and the daily review
+        # counted them as real stop_check blocks (88 recorded, 13 from actual sessions).
+        live = os.path.join(ROOT, "logs", "hooks.jsonl")
+        before = os.path.getsize(live) if os.path.exists(live) else 0
+        self.run_hook("All done, the fix is complete.")
+        after = os.path.getsize(live) if os.path.exists(live) else 0
+        self.assertEqual(before, after, "the test hook wrote into the live hook log")
+        rows = os.path.join(os.environ["LESSONS_HOOK_LOG_DIR"], "hooks.jsonl")
+        self.assertTrue(os.path.exists(rows), "the hook logged nowhere at all")
+        self.assertIn("TSTUNIT-SC01", open(rows).read())
 
     def test_claim_without_evidence_is_blocked(self):
         self.assertEqual(self.run_hook("All done, the fix is complete."), "block")
@@ -173,6 +189,7 @@ class StopCheck(unittest.TestCase):
         with open(tr, "w") as fh:
             fh.write("\n".join(json.dumps(r) for r in rows))
         p = subprocess.run([sys.executable, os.path.join(HOOKS, "stop_check.py")], capture_output=True, text=True, timeout=10,
+                           env=dict(os.environ),
                            input=json.dumps({"session_id": "TSTUNIT-SC02", "transcript_path": tr, "cwd": "/tmp",
                                              "last_assistant_message": payload_text}))
         return json.loads(p.stdout).get("decision") if p.stdout.strip() else None

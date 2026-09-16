@@ -32,15 +32,16 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
 
 1. **Role.** Is this machine the host that runs the server, or a client that connects to an existing host? If a
    client: the host's LAN address, and the device name to use (e.g. `macbook-air`).
-2. **Where the repo comes from.** It has no git remote by default: a path on this machine, a git URL, or a copy to
-   make from the host (e.g. `rsync`/AirDrop of `~/.claude/lessons-mem0` without `logs/ state/ secrets/ .venv/`).
+2. **Where the repo comes from.** Usually a clone of the private GitHub repo [`git@github.com:arshtepe/memex.git`,
+   which needs that account's access], or a copy from the host (e.g. `rsync`/AirDrop of `~/.claude/lessons-mem0`
+   without `logs/ state/ secrets/ .venv/`).
 3. **Existing memories.** Start empty, or migrate the store from an old host? If migrating: can the user run a
    command on the old host (to export the Qdrant volume), and should the memory owner id stay the same [`artem`]?
 4. **A model to pick memories** *(host)*. Recommend yes: without one every prompt gets embedding matches only, which
    bring loosely related memories and miss ones worded differently. Then ask which kind:
    - **Local** (no data leaves the machine, no per-call cost): LM Studio, Ollama or vLLM on this machine or the LAN.
      Its address [`http://127.0.0.1:1234/v1`] and the loaded model id [`swift-qwen3.8-27b`]. Needs a model that
-     holds the whole memory index in context (about 17k tokens for ~140 memories, growing with the store).
+     holds the whole memory index in context (about 25k tokens for ~190 memories in 2026-09, growing with the store).
    - **API** (no hardware, but every prompt sends the memory index and the task text to that provider):
      - any **OpenAI-compatible Chat Completions** API (OpenAI, OpenRouter, CoreWeave, a hosted vLLM): its base URL
        (e.g. `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.inference.wandb.ai/v1`) and
@@ -109,7 +110,10 @@ Edit only what the answers require.
 - Model for picking memories (answer 4):
   - **One local model:** `.env` `LM_STUDIO_URL=<address>` and, in `docker-compose.yml`, `LESSONS_SELECTOR_MODEL=<model
     id>`. If the server runs on this same Mac, use `http://host.docker.internal:1234/v1` (the memory server runs in
-    Docker, where 127.0.0.1 is the container).
+    Docker, where 127.0.0.1 is the container). For a model on another machine, use an address that does not move:
+    its Tailscale address (`tailscale status`) if both machines are on a tailnet, otherwise a DHCP reservation. A plain
+    LAN address is not enough: on 2026-09-15 the router gave the model box a new one and every session ran without
+    memory selection for 14 hours. Tailscale must then stay running on the host.
   - **An API, or more than one model:** copy `config/selector/models.example.json` to `config/selector/models.json`
     and list the models in order of preference; the first that is up serves, the next ones are fallbacks, and the
     server moves back up when a higher one returns (checked every 15 min). Each entry: `provider` (`openai` for any
@@ -173,8 +177,17 @@ On a *client*, edit `.claude.json` directly so no token is written into it (the 
 memory reaches it and how to record. Replace the user's name throughout. If the user keeps their own rules there,
 append this file's sections instead of replacing theirs.
 
+**Skills** *(host)*. Give every installed skill a reference memory, so memory selection can suggest it and a rule
+that names a skill can require it:
+
+    python3 tools/sync_skills.py            # dry run: what it would record, adopt, refresh or retire
+    python3 tools/sync_skills.py --apply
+
 Check: in a NEW Claude Code session, the start shows `# Memories from past sessions` and `**Your session id:`; run
-`claude mcp list` (with the right `CLAUDE_CONFIG_DIR`) and see `lessons` connected.
+`claude mcp list` (with the right `CLAUDE_CONFIG_DIR`) and see `lessons` connected. The start block is saved to a file
+and only its first 2 KB shown when it is large; that is a known limit, not a failed install. Also check the hooks
+merged in full: `settings.json` must hold every command in `config/settings.hooks.json` (11 entries across
+SessionStart, UserPromptSubmit, PreCompact, SessionEnd, Stop, PreToolUse and PostToolUseFailure).
 
 ## 7. Client devices
 
@@ -207,6 +220,8 @@ Only with answer 14:
 
 The suite starts its own test server (port 18765/18766, collection `lessons_test`, a fake LLM on 127.0.0.1:18799)
 and never touches the live store. Always deploy later changes through `tools/deploy.sh`, which runs the suite first.
+Both take the `test-server` resource themselves (`tools/hold.sh`) and wait in line if another session is running
+them, so keep `test-server` and `lan-llm` in `resources.json` when you edit it.
 
 Check: the last line is `ALL STAGES PASSED`.
 
@@ -214,7 +229,14 @@ Check: the last line is `ALL STAGES PASSED`.
 
 With answer 12, create a scheduled task in the Claude desktop app (the scheduled-tasks tool) named
 `memory-daily-review`, with the prompt from `config/memory-daily-review.SKILL.md` and the chosen time. It reports on
-yesterday, applies safe memory edits and prepares code fixes on a `review/<date>` branch without merging.
+yesterday, syncs skill memories, runs the stale-memory sweep (`tools/volatile_sweep.py`), applies safe memory edits and
+prepares code fixes on a `review/<date>` branch without merging.
+
+The task keeps its own copy of the prompt. After pulling changes to that file, copy it again, or the task runs the old
+steps (on 2026-09-16 it was two steps behind): `cp config/memory-daily-review.SKILL.md
+~/.claude/scheduled-tasks/memory-daily-review/SKILL.md`.
+
+Check: `diff config/memory-daily-review.SKILL.md ~/.claude/scheduled-tasks/memory-daily-review/SKILL.md` prints nothing.
 
 ## Final report to the user
 
