@@ -49,13 +49,18 @@ def index_has(mid, timeout=15.0):
 
 
 def breaker_closed(timeout=25.0):
-    """Wait until the server will really call the selector again: breaker shut AND the box probed back up.
+    """Put the fake back to normal, then wait until the server will really call it again: breaker shut and the box
+    probed back up.
 
-    2026-09-16: this slept 2.5s and assumed. The outage tests leave the box marked down until its next probe, so a
-    later test's first /prompt took the outage path, no request reached the fake, and a test that had nothing to do
-    with outages failed instead (index_has False, or a shortlist where a delivered memory was expected). One failure
-    per suite run, a different one each time, every one passing when run alone.
+    2026-09-16: this slept 2.5s and assumed both. A test that had broken the selector left the fake in its broken mode
+    and the box marked down until the server's next probe, so the next test's first /prompt took the outage path, no
+    request reached the fake, and the failure landed on a test that has nothing to do with outages (index_has False, a
+    shortlist where a delivered memory was expected). One failure per suite run, a different one each time, each
+    passing when run alone. Resetting without waiting is just as wrong in the other direction: the wait is only
+    meaningful once the fake answers normally again.
     """
+    fake_llm.start()
+    fake_llm.control(reset=True)
     end = time.time() + timeout
     while True:
         _, h = api.get("/health")
