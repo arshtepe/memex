@@ -153,6 +153,65 @@ class SkillSync(unittest.TestCase):
         self.assertEqual(self.mine()[0]["id"], ref["id"], "a hand-written memory is never retired by the sync")
 
 
+class Aging(unittest.TestCase):
+    """How a memory can stop being true (`ages`), and what that does to how long it is trusted unconfirmed."""
+
+    def lesson(self, kind="fact", ages=None, confirmed_days=0, **kw):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - confirmed_days * 86400))
+        return dict({"id": "abcdef12-0000", "kind": kind, "scope": "repo:x", "trigger": "when", "rule": "do",
+                     "confidence": 0.8, "provenance": "observed", "created_at": ts, "last_verified_at": ts,
+                     "ages": ages, "tags": []}, **kw)
+
+    def test_the_kind_supplies_a_class_when_the_session_does_not(self):
+        self.assertEqual(server.ages_of("fact", None), "snapshot")
+        self.assertEqual(server.ages_of("lesson", None), "durable")
+        self.assertEqual(server.ages_of("finding", None), "source-bound")
+        self.assertEqual(server.ages_of("fact", "durable"), "durable", "what the session says wins over the prior")
+        self.assertEqual(server.ages_of("fact", " Snapshot "), "snapshot")
+        with self.assertRaises(ValueError):
+            server.ages_of("fact", "volatile")
+
+    def test_only_a_class_with_a_window_can_fall_out_of_date(self):
+        self.assertIsNone(server.unconfirmed_days(self.lesson("lesson", "durable", confirmed_days=900)))
+        self.assertIsNone(server.unconfirmed_days(self.lesson("finding", "historical", confirmed_days=900)),
+                          "a measurement from a date cannot stop being true")
+        self.assertIsNone(server.unconfirmed_days(self.lesson("fact", "snapshot", confirmed_days=3)),
+                          "inside its window it is simply trusted")
+        self.assertEqual(server.unconfirmed_days(self.lesson("fact", "snapshot", confirmed_days=20)),
+                         20 - server.RECHECK_DAYS["snapshot"])
+        self.assertIsNone(server.unconfirmed_days(self.lesson("finding", "source-bound", confirmed_days=20)),
+                          "source-bound memories get the longer window")
+
+    def test_a_memory_past_its_window_says_so_where_it_is_read(self):
+        text = server.fmt(self.lesson("fact", "snapshot", confirmed_days=40))
+        self.assertIn("snapshot, unconfirmed for 40d: re-check before relying on it", text)
+        self.assertNotIn("re-check", server.fmt(self.lesson("fact", "snapshot", confirmed_days=2)))
+        self.assertIn("a dated result", server.fmt(self.lesson("finding", "historical", confirmed_days=400)))
+        self.assertNotIn("None", server.fmt(self.lesson("fact", None, confirmed_days=40)),
+                         "a memory recorded before the field existed still names its class")
+
+    def test_the_class_is_stored_and_survives_a_supersede(self):
+        l = server.do_record("fact", f"aging round trip {time.time()}", "the box answers on port 1234", "unit test",
+                             "repo:test", [], force=True, ages="source-bound", breaks_when="the box is re-addressed")
+        self.assertEqual((l["ages"], l["breaks_when"]), ("source-bound", "the box is re-addressed"))
+        l2 = server.do_supersede(l["id"], "the box answers on port 4321", None, "moved", None, ages="snapshot")
+        self.assertEqual(l2["ages"], "snapshot")
+        self.assertEqual(l2["breaks_when"], "the box is re-addressed", "what was not restated is carried over")
+        l3 = server.do_supersede(l2["id"], "the box answers on port 4322", None, "no class given", None)
+        self.assertEqual(l3["ages"], "snapshot", "a supersede that says nothing does not silently reclassify")
+
+    def test_the_aging_list_holds_what_a_sweep_should_look_at(self):
+        old = server.do_record("fact", f"aging sweep {time.time()}", "some drifting fact", "unit test", "repo:test", [],
+                               force=True, ages="snapshot")
+        server.patch(old["id"], last_verified_at=time.strftime("%Y-%m-%dT%H:%M:%S",
+                                                               time.gmtime(time.time() - 90 * 86400)))
+        rows = [l for l in server.all_lessons(None, "active", None)
+                if server.ages_of(l["kind"], l.get("ages")) not in ("durable", "historical")]
+        mine = [l for l in rows if l["id"] == old["id"]]
+        self.assertTrue(mine, "a snapshot memory is in the sweep's population")
+        self.assertGreater(server.unconfirmed_days(mine[0]), 60)
+
+
 class StoreRoundTrip(unittest.TestCase):
     """Against the real test collection: record, feedback, supersede."""
 

@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import auto_signals  # noqa: E402
 import daily_review  # noqa: E402
 import sync_skills  # noqa: E402
+import volatile_sweep  # noqa: E402
 
 
 def point(evidence, created="2026-09-01T00:00:00", status="active"):
@@ -98,6 +99,35 @@ class SkillFrontmatter(unittest.TestCase):
         fm = sync_skills.frontmatter(self.write("---\nname: c\ndescription: >\n  Folded over\n  two lines.\nother: x\n---\n"))
         self.assertEqual((fm["description"], fm["other"]), ("Folded over two lines.", "x"))
         self.assertEqual(sync_skills.frontmatter(self.write("no header")), {})
+
+
+class VolatileSweep(unittest.TestCase):
+    """The sweep runs stored CHECK lines. Two things have to hold: it never runs one that writes, and it runs each in
+    the repo the memory's scope names (2026-09-16: half the store 'fails' when checked from the wrong directory)."""
+
+    def test_it_refuses_anything_that_is_not_a_read(self):
+        for bad in ("rm -rf build", "git push origin main", "curl -s -X POST http://localhost:8765/lessons",
+                    "docker compose up -d", "npm run deploy", "", "   "):
+            self.assertTrue(volatile_sweep.runnable(bad), f"should be refused: {bad!r}")
+        for ok in ("test -f docker-compose.yml", "grep -q LESSONS_SERVER hooks/server_auth.py",
+                   "git rev-parse --abbrev-ref HEAD", "curl -s http://localhost:8765/health",
+                   "python3 -c 'import sys; sys.exit(0)'", "docker ps --filter name=lessons"):
+            self.assertEqual(volatile_sweep.runnable(ok), "", f"should be allowed: {ok!r}")
+
+    def test_a_check_runs_in_the_repo_its_scope_names(self):
+        d = volatile_sweep.scope_dir("repo:lessons-mem0")
+        self.assertTrue(os.path.exists(os.path.join(d, "server.py")), "repo:lessons-mem0 maps to the store's checkout")
+        self.assertTrue(os.path.isdir(volatile_sweep.scope_dir("repo:one-nobody-has")),
+                        "an unknown scope still runs somewhere rather than crashing the sweep")
+
+    def test_the_result_says_where_it_ran_and_what_came_back(self):
+        r = volatile_sweep.run_check({"scope": "repo:lessons-mem0", "verify": "test -f server.py"})
+        self.assertEqual((r["ran"], r["ok"]), (True, True))
+        self.assertTrue(r["cwd"].endswith("lessons-mem0"))
+        r = volatile_sweep.run_check({"scope": "repo:lessons-mem0", "verify": "test -f no-such-file-here"})
+        self.assertEqual((r["ran"], r["ok"]), (True, False))
+        r = volatile_sweep.run_check({"scope": "global", "verify": "rm -rf /tmp/x"})
+        self.assertEqual((r["ran"], r["reason"]), (False, "not read-only"))
 
 
 if __name__ == "__main__":

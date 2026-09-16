@@ -118,6 +118,36 @@ RETIRE_BELOW = 0.15
 INJECT_MIN_CONF = 0.30
 STALE_DAYS = 120           # never recalled for this long -> review candidate
 UNVERIFIED_WARN_DAYS = 30  # facts not confirmed for this long get flagged in output
+# How a memory ages. Measured 2026-09-16 on 50 memories, blind-labelled first: this four-way split beats guessing
+# from the kind alone (22/25 against 16/25 on memories the rubric had never seen). The test that decides the hard
+# cases is the counterfactual, not whether a file is named: see AGES_RUBRIC.
+AGES = ("durable", "source-bound", "snapshot", "historical")
+AGES_BY_KIND = {"fact": "snapshot", "finding": "source-bound", "procedure": "source-bound", "reference": "source-bound",
+                "lesson": "durable", "preference": "durable", "note": "snapshot"}
+# days after the last confirmation before a memory of this class is treated as unconfirmed (0 = never)
+RECHECK_DAYS = {"snapshot": float(os.environ.get("LESSONS_RECHECK_SNAPSHOT", "14")),
+                "source-bound": float(os.environ.get("LESSONS_RECHECK_SOURCE", "45")),
+                "durable": 0.0, "historical": 0.0}
+AGES_RUBRIC = """How this memory ages (`ages`), decided by one question: what would have to change in the world for this
+advice to become WRONG?
+  durable       only you changing your mind, or a general engineering truth changing. Working practices, conventions,
+                review habits, standing permissions, ways of testing or proving something.
+  source-bound  a specific file, function, config, schema, API or tool version changing would make the ADVICE wrong.
+                Third-party tools and vendor APIs count: their behaviour is someone else's code.
+  snapshot      a statement about a moment that goes out of date with nobody touching any code: something in progress,
+                not created or not enabled yet, what is installed or running right now.
+  historical    a measurement or experiment result tied to a date. It cannot become false, only less relevant.
+Naming a file, path, command or tool does NOT make a memory source-bound. Apply the counterfactual literally: if that
+thing changed tomorrow, would the advice be wrong, or merely described in different words?
+  - a rule that says where it is enforced ("the pre-commit hook blocks it") is durable
+  - a rule naming an example target ("run the suite for the area you touched, e.g. tests/api") is durable
+  - a memory about what you SHOULD DO is durable even when it names the command to run; only a memory about what
+    something DOES is source-bound
+  - what a named function, endpoint or flag does, or anything tied to version numbers, is source-bound
+  - a pending step ("not deployed yet", "the token was never created") is a snapshot
+  - a number from a run on a date is historical
+  - a memory mixing a rule with the mechanism behind it takes the class of the RULE, which is what a session acts on
+`breaks_when` is that answer in a few words ("if Greptile re-runs itself on push", "nothing, it happened")."""
 DUPLICATE_SCORE = 0.85
 RECALL_MIN_SCORE = 0.55    # nomic-embed-text: real matches 0.62-0.80; unrelated text reaches 0.55-0.60
 RECALL_MAX_GAP = 0.10      # also drop hits more than this far below the best hit
@@ -150,7 +180,8 @@ FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "pro
           "confidence", "times_recalled", "times_helped", "times_contradicted", "status", "superseded_by",
           "created_at", "last_verified_at", "expires_at", "updated_at",
           "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
-          "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load", "category", "skill")
+          "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load", "category", "skill",
+          "ages", "breaks_when")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -178,12 +209,15 @@ def now() -> str:
 
 
 def parse_iso(iso: str | None) -> dt.datetime | None:
+    """Everything we write is UTC, but a hand-edited or imported payload can arrive without a zone, and a naive one
+    subtracted from now() raises, which would take down every read that formats it."""
     if not iso:
         return None
     try:
-        return dt.datetime.fromisoformat(iso)
+        d = dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
     except ValueError:
         return None
+    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
 
 
 def days_ago(iso: str | None) -> int | None:
@@ -316,8 +350,13 @@ def fmt(l: dict, brief: bool = False) -> str:
         meta.append(f"recorded {age}d ago")
     if ver is not None and ver != age:
         meta.append(f"confirmed {ver}d ago")
-    if l["kind"] == "fact" and ver is not None and ver >= UNVERIFIED_WARN_DAYS:
+    over = unconfirmed_days(l)
+    if over is not None:  # the class, not the kind default: a rule wrongly filed as snapshot should read as one
+        meta.append(f"{ages_of(l['kind'], l.get('ages'))}, unconfirmed for {ver}d: re-check before relying on it")
+    elif l["kind"] == "fact" and ver is not None and ver >= UNVERIFIED_WARN_DAYS:
         meta.append("STALE, check before relying on it")
+    elif ages_of(l["kind"], l.get("ages")) == "historical":
+        meta.append("a dated result: still true, may no longer be relevant")
     if l.get("status") and l["status"] != "active":
         meta.append(l["status"])
     label = KINDS.get(l["kind"], KINDS["lesson"])[0]
@@ -429,10 +468,27 @@ def near_duplicates(kind: str, trigger: str, rule: str, exclude: str | None = No
 
 
 # ---- core operations ---------------------------------------------------------
+def ages_of(kind: str, ages: str | None) -> str:
+    """The class given, else the kind's prior (right about two thirds of the time; the session is asked to say)."""
+    a = (ages or "").strip().lower()
+    if a and a not in AGES:
+        raise ValueError(f"ages must be one of: {', '.join(AGES)}")
+    return a or AGES_BY_KIND.get(kind, "durable")
+
+
+def unconfirmed_days(l: dict) -> float | None:
+    """Days past this memory's recheck window, or None while it is inside it (or never rechecked)."""
+    window = RECHECK_DAYS.get(l.get("ages") or AGES_BY_KIND.get(l.get("kind"), "durable"), 0.0)
+    if not window:
+        return None
+    since = days_ago(l.get("last_verified_at"))
+    return since - window if since is not None and since > window else None
+
+
 def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tags: list[str],
               verify: str = "", force: bool = False, expires_at: str | None = None,
               provenance: str = "observed", wrong_prior: str = "", status: str = "active",
-              category: str | None = None) -> dict | list[dict]:
+              category: str | None = None, ages: str | None = None, breaks_when: str = "") -> dict | list[dict]:
     if kind not in KINDS:
         raise ValueError(f"kind must be one of: {', '.join(KINDS)}")
     category = check_category(category, canonical_scope(scope))
@@ -460,7 +516,7 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
         "verify": verify, "provenance": provenance, "wrong_prior": wrong_prior, "confidence": START_CONF,
         "times_recalled": 0, "times_helped": 0, "times_contradicted": 0, "status": status,
         "superseded_by": "", "created_at": ts, "last_verified_at": ts, "expires_at": expires_at or "",
-        "category": category,
+        "category": category, "ages": ages_of(kind, ages), "breaks_when": breaks_when.strip(),
     }
     res = memory.add([{"role": "user", "content": memory_text(kind, trigger, rule)}],
                      user_id=USER, metadata=md, infer=False)
@@ -468,7 +524,8 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
     if not results:
         raise RuntimeError(f"mem0 stored nothing: {res}")
     events.note(written=True, id=results[0]["id"][:8], kind=kind, scope=scope, category=category, provenance=provenance,
-                has_verify=bool(verify), has_wrong_prior=bool(wrong_prior), forced=force)
+                has_verify=bool(verify), has_wrong_prior=bool(wrong_prior), forced=force, ages=md["ages"],
+                has_breaks_when=bool(md["breaks_when"]))
     selector.mark_stale()
     return get_lesson(results[0]["id"])
 
@@ -716,7 +773,8 @@ def delivery_fields(on: list[str] | None, mode: str | None, load: str | None) ->
 
 def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: str | None,
                  kind: str | None = None, scope: str | None = None, provenance: str | None = None,
-                 wrong_prior: str | None = None, category: str | None = None) -> dict:
+                 wrong_prior: str | None = None, category: str | None = None, ages: str | None = None,
+                 breaks_when: str | None = None) -> dict:
     mid = resolve_id(mid)
     old = get_lesson(mid)
     new_kind = kind or old["kind"]
@@ -726,7 +784,8 @@ def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: 
                       expires_at=old["expires_at"] if new_kind == "note" else None,
                       provenance=provenance or old["provenance"],
                       wrong_prior=wrong_prior if wrong_prior is not None else (old["wrong_prior"] or ""),
-                      category=category or old["category"])
+                      category=category or old["category"], ages=ages or old.get("ages"),
+                      breaks_when=breaks_when if breaks_when is not None else (old.get("breaks_when") or ""))
     # A replacement keeps what the old version earned from feedback (never below the starting value): folding a
     # session's "worth adding" note into d79a1666 on 2026-09-10 otherwise reset its 0.80 to 0.50.
     carry = {k: old.get(k) for k in ("times_helped", "times_contradicted", "last_verified_at", "pinned", "on", "on_mode", "load",
@@ -898,7 +957,7 @@ def lessons_recall(situation: str, scope: str = "global", limit: int = 8, kind: 
 def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", scope: str = "global",
                   tags: list[str] | None = None, verify: str = "", provenance: str = "observed",
                   wrong_prior: str = "", force: bool = False, on: list[str] | None = None, on_mode: str = "after",
-                  load: str = "", category: str = "") -> str:
+                  load: str = "", category: str = "", ages: str = "", breaks_when: str = "") -> str:
     """Store a durable memory.
 
     Choosing kind, hardest call first. THE TEST FOR `lesson` vs `finding`: would this still change what I
@@ -939,11 +998,16 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     record that and leave the family event out. Left empty, it follows the scope: project for side-project scopes
     (scopes.json `categories`), work otherwise. Personal is refused while personal memories are off (the default).
     Never record credentials, identity documents or special categories (health, religion, politics, sexuality)
-    under any category."""
+    under any category.
+
+    """ + AGES_RUBRIC + """
+    Left empty, `ages` follows the kind (fact -> snapshot, finding/procedure/reference -> source-bound, lesson/
+    preference -> durable), which is wrong about a third of the time: answer it yourself."""
     extra = delivery_fields(on, on_mode if on else None, load or None) if (on or load) else {}
     try:
         res = do_record(kind, trigger, rule, evidence, scope, tags or [], verify, force,
-                        provenance=provenance, wrong_prior=wrong_prior, category=category)
+                        provenance=provenance, wrong_prior=wrong_prior, category=category,
+                        ages=ages or None, breaks_when=breaks_when)
     except PersonalOff as e:
         return str(e)
     if not isinstance(res, list) and extra:
@@ -952,7 +1016,12 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
         return ("Not written: similar active memory(ies) exist. Use lesson_supersede on one of them, "
                 "lesson_feedback if it is simply still valid, or force=true if this is genuinely different.\n\n"
                 + "\n\n".join(fmt(d) for d in res))
-    return f"Recorded {res['id']} ({res['kind']}, scope {res['scope']}, {prov_label(res)}).\n\n{fmt(res)}"
+    tail = ""
+    if not ages:
+        tail = (f"\n\nAges as `{res['ages']}` (from the kind, not from you). If that is wrong, or you can say what "
+                f"would make it wrong, supersede it with ages/breaks_when: {RECHECK_DAYS.get(res['ages']) or 'never'}"
+                f" days of not being confirmed is when it starts arriving with a re-check warning.")
+    return f"Recorded {res['id']} ({res['kind']}, scope {res['scope']}, {prov_label(res)}).\n\n{fmt(res)}{tail}"
 
 
 @mcp.tool()
@@ -1073,14 +1142,15 @@ def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "", ses
 @safe
 def lesson_supersede(id: str, rule: str, trigger: str | None = None, reason: str = "",
                      verify: str | None = None, scope: str | None = None, provenance: str | None = None,
-                     wrong_prior: str | None = None, category: str | None = None) -> str:
+                     wrong_prior: str | None = None, category: str | None = None, ages: str | None = None,
+                     breaks_when: str | None = None) -> str:
     """Replace a memory with a corrected one, keeping history. Use when the world moved on (a fact changed,
     a tool was upgraded), the old wording was wrong, or the scope was too broad. When the old content was
     an inference that turned out wrong, pass it as wrong_prior on the replacement. category (work, project,
     personal) defaults to the old memory's; personal is refused while personal memories are off."""
     try:
         l = do_supersede(id, rule, trigger, reason, verify, scope=scope, provenance=provenance,
-                         wrong_prior=wrong_prior, category=category)
+                         wrong_prior=wrong_prior, category=category, ages=ages, breaks_when=breaks_when)
     except PersonalOff as e:
         return str(e)
     return f"Superseded {id} with {l['id']}.\n\n{fmt(l)}"
@@ -1920,6 +1990,25 @@ async def skills_sync_route(request: Request) -> Response:
         plan = await asyncio.to_thread(do_skill_sync, b.get("skills") or [], bool(b.get("apply")))
         events.note(**{k: len(v) for k, v in plan.items()})
         return JSONResponse(plan)
+
+
+@mcp.custom_route("/lessons/aging", methods=["GET"])
+async def lessons_aging(request: Request) -> Response:
+    """tools/volatile_sweep.py: memories whose class means they can go stale, and whether they are past their window."""
+    want = request.query_params.get("ages") or ""
+    with events.span("http.lessons_aging", ages=want or None):
+        rows = await asyncio.to_thread(all_lessons, None, "active", None)
+        out = []
+        for l in rows:
+            ages = l.get("ages") or AGES_BY_KIND.get(l["kind"], "durable")
+            if ages in ("durable", "historical") or (want and ages != want):
+                continue
+            out.append({"id": l["id"], "kind": l["kind"], "scope": l["scope"], "ages": ages,
+                        "breaks_when": l.get("breaks_when") or "", "verify": l.get("verify") or "",
+                        "trigger": (l.get("trigger") or "")[:150], "confirmed_days_ago": days_ago(l["last_verified_at"]),
+                        "over_window_days": unconfirmed_days(l), "window_days": RECHECK_DAYS.get(ages, 0)})
+        events.note(n=len(out), due=sum(1 for r in out if r["over_window_days"] is not None))
+        return JSONResponse(out)
 
 
 @mcp.custom_route("/actions/rules", methods=["GET"])

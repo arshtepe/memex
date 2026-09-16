@@ -53,6 +53,24 @@ plus its own org and repo. Derived from the path (`~/Projects/speechify/**` → 
 pulls that scope in at prompt time, because desktop sessions routinely run in one folder while the work
 is in another.
 
+## How a memory can stop being true (`ages`)
+
+Kind says what a memory is; `ages` says what could make it false. A session sets it when recording; the kind supplies a
+default (right about two thirds of the time, measured on 25 unseen memories), and a record without it gets a nudge back.
+
+| class | what could falsify it | re-checked after |
+|---|---|---|
+| `durable` | nothing but Artem changing his mind: a practice, a rule, a preference | never |
+| `source-bound` | some code, config or tool version moving: true while that stays put | 45d |
+| `snapshot` | time alone: where a thing lives now, what is pending, which model is best | 14d |
+| `historical` | nothing: a measurement from a date. Still true, may no longer be relevant | never |
+
+The test is counterfactual, not grammatical: a rule that names the command to run is still `durable`, because the rule
+is about what you should do; a memory about what that command *does* is `source-bound`. `breaks_when` says in words what
+would falsify it. Past its window a memory still comes back, carrying "unconfirmed for Nd: re-check before relying on
+it" where it is read; `tools/volatile_sweep.py` runs those memories' CHECK lines in each one's own repo, and the daily
+review supersedes what actually failed.
+
 ## Provenance
 
 Every durable memory says where it came from: `verified:<doc URL or command>`, `observed`, or

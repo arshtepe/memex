@@ -61,10 +61,33 @@ For each correction, decide in this order:
 4. **A standing instruction from Artem** ("always", "never", "save to memory", "don't ask me"): make sure memory holds it
    in his words.
 
+## Step 3b: check the memories that can have stopped being true
+
+    python3 ~/.claude/lessons-mem0/tools/volatile_sweep.py
+
+Every memory carries a class (`ages`) saying how it can stop being true: `durable` (a practice, does not rot),
+`source-bound` (true while some code, config or version stays put), `snapshot` (a moment that drifts on its own),
+`historical` (a dated result, still true but maybe no longer relevant). The sweep takes the non-durable ones past their
+window, runs each one's CHECK read-only in the repo its scope names, and prints three groups. Note that it reads the
+live store: it changes nothing by itself.
+
+- **CHECK FAILED**: the memory claims something that is not true here any more. Read it, confirm the failure yourself
+  (the sweep only runs one command), and in Step 4 supersede it with what is true now, or retire it if it no longer has
+  a subject. A failure is not proof on its own: a missing checkout or a stopped container fails a CHECK that is still
+  correct, and those are worth a line in "Left open", not a rewrite.
+- **still true**: nothing to do. It has been re-confirmed by the run itself.
+- **cannot be checked**: no CHECK line, or one this sweep will not run. If the claim is easy to check another way, do
+  it and fold the result in; if the memory would be checkable with a one-line CHECK, add it with the supersede. Do not
+  invent a CHECK you have not run.
+
+Also look at memories whose class looks wrong (a standing rule marked `snapshot`, a one-off measurement marked
+`durable`): the class is part of the memory, so fix it in the same supersede.
+
 ## Step 4: update the memory store (apply, do not wait)
 
 Apply at most 20 changes per run: `lesson_supersede` for changes, `lesson_record` for new memories. Never delete: a
 supersede keeps the old version and its history, so any change can be undone. Also fold in:
+- **What the sweep found** in Step 3b, once you have confirmed the failure yourself.
 - **Suggested edits** from the report's "Feedback that asks for an edit" section.
 - **Stale findings:** a defect whose fix has merged, a number that has moved.
 - **Genuine duplicates:** supersede the weaker into the stronger, keeping both contents.
@@ -100,6 +123,8 @@ Replace the `## What to improve` section at the end of `reports/<yesterday>.md` 
 - `## Corrections yesterday`: one line each: session, what Artem corrected, and what you did (updated <id>, recorded
   <id>, already covered and in context).
 - `## Changes made`: one line per change: old id -> new id (or new id), what changed, the source you checked.
+- `## Aged out`: the sweep's counts (looked at / still true / failed / cannot check), and one line per memory whose
+  CHECK failed saying what you did about it.
 - `## Ready to merge`: branch, what it fixes, the last line of `tests/run.sh` (or "nothing prepared").
 - `## Left open`: only conflicts with no instruction to settle them, and anything a rule above forbade.
 
@@ -109,7 +134,8 @@ broken, what is ready to merge. A few sentences plus a short list.
 ## Constraints
 
 - Allowed writes: the two report files, `tools/sync_skills.py --apply` in Step 1, `lesson_supersede` and `lesson_record` within Step 4, the review worktree and its
-  branch, and the test server that `tests/run.sh` starts. Nothing else.
+  branch, and the test server that `tests/run.sh` starts. Nothing else. (`tools/volatile_sweep.py` in Step 3b writes
+  nothing and runs only read-only commands.)
 - Never edit `~/.claude/lessons-mem0` directly, `CLAUDE.md`, settings, or the live Docker stack; never deploy or merge.
 - Do not run `claude` or any nested Claude CLI invocation, and do not set `CLAUDE_CONFIG_DIR`.
 - Do not read credentials, keys, tokens or `.env` values into the output. Redact any that would appear.
