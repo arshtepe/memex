@@ -2047,9 +2047,41 @@ def _auth_failed(ip: str) -> None:
     auth.failed(ip)
 
 
+SELECT_PURPOSES = {"prompt", "recall", "phase"}
+
+
+def select_for_peer(b: dict) -> dict:
+    """/sync/select: the same selection a local session gets, for a paired peer's session (selector.VIA on that side).
+    Never passed on again, so two servers pointing at each other cannot loop. Picks of a line replaced since the last
+    compaction are resolved here, where that line lives."""
+    purpose = b.get("purpose") if b.get("purpose") in SELECT_PURPOSES else "recall"
+    limit = b.get("limit") if isinstance(b.get("limit"), int) and 0 < b["limit"] <= 10 else None
+    try:
+        timeout = min(float(b.get("timeout") or selector.PROMPT_TIMEOUT), selector.PROMPT_TIMEOUT)
+    except (TypeError, ValueError):
+        timeout = selector.PROMPT_TIMEOUT
+    kind = b.get("kind") if b.get("kind") in KINDS else None
+    context = str(b["context"])[:4000] if b.get("context") else None
+    picked = selector.select(str(b.get("situation") or "")[:2000], [], lambda: all_lessons(None, "active", None), limit,
+                             context=context, timeout=timeout, kind=kind, purpose=purpose, delegate=False)
+    if picked:
+        picked = selector.resolve_picks(picked, current_version)
+    return {"ids": picked}
+
+
+def _select_via_peer(body: dict) -> dict:
+    from sync import transport
+    peer = next((p for p in transport.peers() if p["name"] == selector.VIA), None)
+    if not peer:
+        raise RuntimeError(f"no paired peer named {selector.VIA!r}")
+    return transport.call(peer, "POST", "/sync/select", body, timeout=float(body.get("timeout") or selector.TIMEOUT) + 5)
+
+
 memory_sync.setup(mcp, _real_memory, user=USER, collection=COLLECTION, on_change=selector.mark_stale,
                   trusted=_trusted, failed=_auth_failed, emit=events.emit,
-                  accept=lambda fields: PERSONAL_ENABLED or fields.get("category") != "personal")
+                  accept=lambda fields: PERSONAL_ENABLED or fields.get("category") != "personal",
+                  select=select_for_peer)
+selector.set_remote(_select_via_peer)
 
 
 @mcp.custom_route("/health", methods=["GET"])

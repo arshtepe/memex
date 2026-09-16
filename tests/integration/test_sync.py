@@ -206,6 +206,44 @@ class Security(unittest.TestCase):
             self.assertEqual(code, 404, path)
 
 
+class SelectForPeer(unittest.TestCase):
+    """selector.VIA: a server asks its paired peer to select memories, so two servers sharing one model box share one
+    cached index (2026-09-16: two differently ordered indexes evicted each other on every switch). B signs, A selects."""
+
+    def from_b(self, body):
+        code = ("import json, sys\nfrom sync import transport\n"
+                "p = next(p for p in transport.peers() if p['name'] == 'test-a')\n"
+                "print(json.dumps(transport.call(p, 'POST', '/sync/select', json.loads(sys.argv[1]), timeout=40)))")
+        r = subprocess.run(["docker", "exec", "-w", "/app", api.CONTAINER_B, "python", "-c", code, json.dumps(body)],
+                           capture_output=True, text=True, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        return json.loads(r.stdout.strip().splitlines()[-1])
+
+    def selector_ready(self):
+        fake_llm.start()
+        fake_llm.control(reset=True)
+        ok = until(lambda: (lambda s: s["box_up"] and not s["breaker_open_for_s"])(api.get("/health", base=A)[1]["selector"]), 30)
+        self.assertTrue(ok, "A's selector never came back")
+
+    def test_a_signed_peer_gets_the_selection_from_this_servers_model(self):
+        self.selector_ready()
+        mid = record(A, f"Select for peer test {time.time()}", "the peer's session gets this one")
+        fake_llm.control(mode="ids", ids=[mid[:8]])
+        before = len(fake_llm.requests())
+        out = self.from_b({"situation": "select for peer test task", "context": None, "limit": 3, "timeout": 20,
+                           "kind": None, "purpose": "prompt"})
+        self.assertEqual(out, {"ids": [mid[:8]]})
+        sent = fake_llm.requests()[before:]
+        self.assertTrue(any("TASK: select for peer test task" in r["messages"][1]["content"] for r in sent),
+                        "A's own model call carried B's task")
+
+    def test_unsigned_select_is_refused_and_it_is_not_on_the_lan_port(self):
+        self.assertEqual(raw_https(SYNC_A, "POST", "/sync/select", {"situation": "x"}), 401)
+        time.sleep(3.5)                              # one failure toward the address block; let it pass
+        code, _ = api.http("POST", "/sync/select", {"situation": "x"}, base=api.LAN)
+        self.assertEqual(code, 404)
+
+
 class WrongCodes(unittest.TestCase):
     def test_wrong_codes_lock_pairing(self):
         time.sleep(3.5)

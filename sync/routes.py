@@ -1,6 +1,6 @@
 """The /sync/* HTTP routes. Pairing codes, status and peer management answer only on the trusted (loopback) port;
-a peer reaches /sync/pair/hello, /sync/pair and signed /sync/ops on the sync port (which routes a port serves is the
-application's auth middleware's job)."""
+a peer reaches /sync/pair/hello, /sync/pair, signed /sync/ops and signed /sync/select on the sync port (which routes a
+port serves is the application's auth middleware's job)."""
 from __future__ import annotations
 
 import asyncio
@@ -12,9 +12,25 @@ from starlette.responses import JSONResponse, Response
 from . import engine, transport, worker
 
 
-def register(mcp, materialize, *, trusted, failed, emit) -> None:
+def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
     """mcp: the app to add routes to (FastMCP.custom_route). trusted(request) -> bool: came in on the loopback port.
-    failed(ip): count a failed attempt toward blocking the address. emit(event, **fields): the event log."""
+    failed(ip): count a failed attempt toward blocking the address. emit(event, **fields): the event log.
+    select(body) -> {"ids": [...] or None}: memory selection for a paired peer that shares this server's model box."""
+
+    async def signed_sender(request: Request, body: bytes) -> str | Response:
+        """The paired peer that signed this request, "local" on the loopback port, or the 401 to return."""
+        if trusted(request):
+            return "local"
+        ip = request.client.host if request.client else "?"
+        headers = {k.decode().lower(): v.decode() for k, v in request.scope.get("headers") or []}
+        qs = request.scope.get("query_string") or b""
+        path = request.scope["path"] + ("?" + qs.decode() if qs else "")
+        try:
+            return await asyncio.to_thread(transport.verify_request, request.method, path, headers, body)
+        except transport.AuthError as e:
+            failed(ip)
+            emit("sync.refused", ip=ip, reason=str(e))
+            return JSONResponse({"error": str(e)}, status_code=401)
 
     def local_only() -> Response:
         return JSONResponse({"error": "only from this machine (the loopback port)"}, status_code=403)
@@ -75,18 +91,9 @@ def register(mcp, materialize, *, trusted, failed, emit) -> None:
     async def sync_ops(request: Request) -> Response:
         """Operations for a paired peer (signed request), or for this machine on the loopback port."""
         body = await request.body()
-        ip = request.client.host if request.client else "?"
-        sender = "local"
-        if not trusted(request):
-            headers = {k.decode().lower(): v.decode() for k, v in request.scope.get("headers") or []}
-            qs = request.scope.get("query_string") or b""
-            path = request.scope["path"] + ("?" + qs.decode() if qs else "")
-            try:
-                sender = await asyncio.to_thread(transport.verify_request, request.method, path, headers, body)
-            except transport.AuthError as e:
-                failed(ip)
-                emit("sync.refused", ip=ip, reason=str(e))
-                return JSONResponse({"error": str(e)}, status_code=401)
+        sender = await signed_sender(request, body)
+        if isinstance(sender, Response):
+            return sender
         if request.method == "GET":
             q = request.query_params
             ops = await asyncio.to_thread(engine.ops_after, int(q.get("after") or 0), min(int(q.get("limit") or 500), 500))
@@ -101,6 +108,22 @@ def register(mcp, materialize, *, trusted, failed, emit) -> None:
         if r["applied"] or r["refused"]:
             emit("sync.received", sender=sender, **r)
         return JSONResponse(r)
+
+    @mcp.custom_route("/sync/select", methods=["POST"])
+    async def sync_select(request: Request) -> Response:
+        """Pick memories for a paired peer's session with this server's selector, so two servers that share one model
+        box share one cached index (selector.VIA). Signed like /sync/ops; the text arrives already redacted."""
+        body = await request.body()
+        sender = await signed_sender(request, body)
+        if isinstance(sender, Response):
+            return sender
+        if select is None:
+            return JSONResponse({"error": "selection is not served here"}, status_code=404)
+        try:
+            b = json.loads(body or b"{}")
+        except ValueError:
+            return JSONResponse({"error": "bad json"}, status_code=400)
+        return JSONResponse(await asyncio.to_thread(select, b if isinstance(b, dict) else {}))
 
     @mcp.custom_route("/sync/status", methods=["GET"])
     async def sync_status(request: Request) -> Response:

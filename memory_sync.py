@@ -142,13 +142,13 @@ class Store:
 _store: Store | None = None
 
 
-def setup(mcp, real, *, user: str, collection: str, on_change, trusted, failed, emit, accept=None) -> None:
+def setup(mcp, real, *, user: str, collection: str, on_change, trusted, failed, emit, accept=None, select=None) -> None:
     """Register the /sync/* routes. The worker and baseline start with start(), once the server is about to serve.
     accept(fields) -> bool decides whether a peer's memory may be stored here at all."""
     global _store
     from sync import routes
     _store = Store(real, user, collection, on_change, accept)
-    routes.register(mcp, _store.materialize, trusted=trusted, failed=failed, emit=emit)
+    routes.register(mcp, _store.materialize, trusted=trusted, failed=failed, emit=emit, select=select)
 
 
 def start(emit) -> dict:

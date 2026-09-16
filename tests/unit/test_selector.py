@@ -239,6 +239,86 @@ class Select(unittest.TestCase):
         self.assertIn("ignored", err)
 
 
+class ViaPeer(unittest.TestCase):
+    """selector.VIA: a paired peer on the model box selects for this server, so the two share one cached index
+    (2026-09-16: two servers with differently ordered indexes evicted each other's prefix on every switch)."""
+
+    @classmethod
+    def setUpClass(cls):
+        fake_llm.start()
+
+    def setUp(self):
+        fake_llm.control(reset=True)
+        selector._breaker.update({"fails": 0, "open_until": 0.0})
+        selector._via.update(ok=0, failed=0, last_error="", down_until=0.0)
+        selector.invalidate()
+        self.sent = []
+        self.addCleanup(setattr, selector, "VIA", selector.VIA)
+        self.addCleanup(selector.set_remote, selector._remote)
+        selector.VIA = "pc"
+
+    def peer(self, answer=None, raises=None):
+        def fn(body):
+            self.sent.append(body)
+            if raises:
+                raise raises
+            return answer
+        selector.set_remote(fn)
+
+    def ask(self, **kw):
+        return selector.select("about to push the branch", ["repo:test"], lambda: ROWS, **kw)
+
+    def test_the_peer_selects_and_the_box_is_not_called(self):
+        self.peer({"ids": ["aaaa1111", "ffff6666", "eeee5555", "abcdef12"]})
+        self.assertEqual(self.ask(limit=2, context="ctx", purpose="prompt", timeout=20), ["aaaa1111", "ffff6666"])
+        self.assertEqual(fake_llm.requests(), [], "a delegated selection must not touch the box from here")
+        self.assertEqual(self.sent[-1], {"situation": "about to push the branch", "limit": 2, "context": "ctx",
+                                         "timeout": 20, "kind": None, "purpose": "prompt"})
+
+    def test_the_peers_none_and_empty_are_answers(self):
+        self.peer({"ids": None})
+        self.assertIsNone(self.ask(), "the peer's box could not decide: the same box, so no second try here")
+        self.peer({"ids": []})
+        self.assertEqual(self.ask(), [])
+        self.assertEqual(fake_llm.requests(), [])
+
+    def test_an_unreachable_peer_falls_back_to_the_box_and_is_skipped_for_a_while(self):
+        self.peer(raises=ConnectionRefusedError("peer down"))
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        self.assertEqual(self.ask(), ["aaaa1111"])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.ask(), ["aaaa1111"])
+        self.assertEqual(len(self.sent), 1, "no second attempt at a peer that just failed")
+        self.assertIn("peer down", selector.index_status()["via"]["last_error"])
+
+    def test_the_peer_is_tried_again_after_the_retry_window(self):
+        self.peer(raises=ConnectionRefusedError("peer down"))
+        fake_llm.control(mode="none")
+        self.ask()
+        selector._via["down_until"] = time.time() - 1
+        self.peer({"ids": ["ffff6666"]})
+        self.assertEqual(self.ask(), ["ffff6666"])
+
+    def test_serving_a_peer_never_passes_the_request_on(self):
+        self.peer({"ids": ["ffff6666"]})
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        self.assertEqual(self.ask(delegate=False), ["aaaa1111"])
+        self.assertEqual(self.sent, [])
+
+    def test_no_warm_up_from_here_while_the_peer_serves(self):
+        self.peer({"ids": []})
+        fake_llm.control(mode="none")
+        selector.warm(lambda: ROWS)
+        self.assertEqual(fake_llm.requests(), [], "a warm-up from here would evict the peer's cached index")
+
+    def test_without_a_peer_nothing_changes(self):
+        selector.VIA = ""
+        self.peer({"ids": ["ffff6666"]})
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        self.assertEqual(self.ask(), ["aaaa1111"])
+        self.assertEqual(self.sent, [])
+
+
 class models:
     """Run a block with a given model list on a selector module, then put the old list back."""
 

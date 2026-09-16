@@ -164,11 +164,17 @@ class StopCheck(unittest.TestCase):
     def test_the_hook_log_goes_to_a_throwaway_dir_not_the_live_one(self):
         # 2026-09-11: this class's fixtures wrote 75 rows into the live logs/hooks.jsonl and the daily review
         # counted them as real stop_check blocks (88 recorded, 13 from actual sessions).
+        # Look for this test's own session id in what the live log gained, not at its size: live sessions keep writing
+        # to it while the suite runs (2026-09-16: a background suite failed here on a session's own tool calls).
         live = os.path.join(ROOT, "logs", "hooks.jsonl")
         before = os.path.getsize(live) if os.path.exists(live) else 0
         self.run_hook("All done, the fix is complete.")
-        after = os.path.getsize(live) if os.path.exists(live) else 0
-        self.assertEqual(before, after, "the test hook wrote into the live hook log")
+        added = ""
+        if os.path.exists(live):
+            with open(live, errors="ignore") as fh:
+                fh.seek(before)
+                added = fh.read()
+        self.assertNotIn("TSTUNIT-SC01", added, "the test hook wrote into the live hook log")
         rows = os.path.join(os.environ["LESSONS_HOOK_LOG_DIR"], "hooks.jsonl")
         self.assertTrue(os.path.exists(rows), "the hook logged nowhere at all")
         self.assertIn("TSTUNIT-SC01", open(rows).read())

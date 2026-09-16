@@ -278,5 +278,5 @@ def https(url: str, fingerprint: str | None, method: str, path: str, body: dict 
         conn.close()
 
 
-def call(peer: dict, method: str, path: str, body: dict | None = None) -> dict:
-    return https(peer["url"], peer["fingerprint"], method, path, body, sign=True)[0]
+def call(peer: dict, method: str, path: str, body: dict | None = None, timeout: float = 30) -> dict:
+    return https(peer["url"], peer["fingerprint"], method, path, body, sign=True, timeout=timeout)[0]

@@ -42,6 +42,7 @@ services:
       - MEM0_TELEMETRY=false
       - LESSONS_SELECTOR=1
       - LESSONS_SELECTOR_URL=${LM_STUDIO_URL}          # set in .env, the one place the LM Studio address lives
+      - LESSONS_SELECTOR_VIA=${LESSONS_SELECTOR_VIA:-}  # .env: a paired peer on the model box selects for this server
       - LESSONS_SELECTOR_MODEL=swift-qwen3.8-27b       # 2026-09-15: switched from qwen/qwen3.8-27b (eval/results-swift-qwen3.8-27b-2026-09-15.json)
       - LESSONS_SELECTOR_KEY_FILE=/run/secrets/llm_key
       # The ordered list of models to pick memories with (config/selector/models.json, see models.example.json):

@@ -192,6 +192,50 @@ _last_error: str = ""
 _breaker = {"fails": 0, "open_until": 0.0}
 BACKGROUND = {"phase"}     # lookups no session waits on: their failures must not touch the box state or the breaker
 
+# Two synced servers, one model box (docs/two-servers.md). Each server kept its own index, with lines in the order
+# memories reached it, so LM Studio's cache held only one of the two at a time: on 2026-09-16, a minute after the Mac
+# and the PC paired, every switch between them re-prefilled ~25k tokens (~38 s, past the 20 s timeout) and both
+# selectors went down. With VIA naming a paired peer, this server asks that peer to select: one index and one cached
+# prefix, and the same code, prompt and model as before, so what gets picked does not change. It warms nothing on the
+# box itself while the peer answers, and calls the box directly only when the peer cannot be reached.
+VIA = os.environ.get("LESSONS_SELECTOR_VIA", "").strip()
+VIA_RETRY_S = float(os.environ.get("LESSONS_SELECTOR_VIA_RETRY", "60"))   # after a failed peer, go direct this long
+_remote = None                  # set_remote(fn): fn(body) -> {"ids": [...] or None}; raises when the peer is unreachable
+_via = {"ok": 0, "failed": 0, "last_error": "", "down_until": 0.0}
+
+
+def set_remote(fn) -> None:
+    global _remote
+    _remote = fn
+
+
+def delegating() -> bool:
+    """True while selection goes to the VIA peer; False with no peer, or for a while after the peer failed."""
+    return bool(VIA and _remote) and time.time() >= _via["down_until"]
+
+
+def _delegate(situation: str, limit: int | None, context: str | None, timeout: float | None, kind: str | None,
+              purpose: str) -> tuple[bool, list[str] | None]:
+    """(True, ids) when the peer answered; ids None means its box could not decide, which is an answer here too
+    (the box is the same one). (False, None) when the peer could not be reached: select on this server instead."""
+    t0 = time.perf_counter()
+    try:
+        r = _remote({"situation": situation, "limit": limit, "context": context, "timeout": timeout, "kind": kind,
+                     "purpose": purpose})
+    except Exception as e:  # noqa: BLE001
+        _via.update(failed=_via["failed"] + 1, last_error=f"{type(e).__name__}: {e}"[:200],
+                    down_until=time.time() + VIA_RETRY_S)
+        if events:
+            events.emit("selector.via", ok=False, peer=VIA, purpose=purpose, error=_via["last_error"], fallback="direct",
+                        ms=round((time.perf_counter() - t0) * 1000))
+        return False, None
+    ids = r.get("ids") if isinstance(r, dict) else None
+    ids = None if ids is None else [str(i)[:8] for i in ids][:(limit or MAX_PICKS)]
+    _via.update(ok=_via["ok"] + 1, down_until=0.0)
+    if events:
+        events.emit("selector.via", ok=True, peer=VIA, purpose=purpose, ids=ids, ms=round((time.perf_counter() - t0) * 1000))
+    return True, ids
+
 
 def _key(m: dict | None = None) -> str:
     try:
@@ -481,6 +525,8 @@ def index_status() -> dict:
             "ttl_s": INDEX_TTL, "last_error": _last_error, "prompt_timeout_s": PROMPT_TIMEOUT,
             "breaker_open_for_s": max(0, round(_breaker["open_until"] - time.time())),
             "consecutive_failures": _breaker["fails"], "box_up": _box["up"], "box_reason": _box["reason"],
+            "via": {"peer": VIA, "delegating": delegating(), "ok": _via["ok"], "failed": _via["failed"],
+                    "last_error": _via["last_error"]} if VIA else None,
             "box_since_s": round(time.time() - _box["since"])}
 
 
@@ -548,7 +594,7 @@ def _rebuild_now(loader) -> None:
             return
     import hashlib
     t0 = time.perf_counter()
-    warmed = _post(text, "warmup: reply NONE", 60) is not None
+    warmed = False if delegating() else _post(text, "warmup: reply NONE", 60) is not None
     with _lock:
         _cache.update({"text": text, "built": time.time(), "n": index.count("\n[") + 1,
                        "sha1": hashlib.sha1(text.encode()).hexdigest()[:12]})
@@ -687,13 +733,18 @@ def user_message(task: str, context: str | None = None, kind: str | None = None)
 
 
 def select(situation: str, scopes: list[str], loader, limit: int | None = None, context: str | None = None,
-           timeout: float | None = None, kind: str | None = None, purpose: str = "recall") -> list[str] | None:
+           timeout: float | None = None, kind: str | None = None, purpose: str = "recall",
+           delegate: bool = True) -> list[str] | None:
     """Return chosen 8-char id prefixes, [] for 'nothing relevant', or None meaning 'could not decide',
     which the caller must treat as a signal to fall back to cosine. The distinction matters: [] is an
     answer, None is an outage."""
     global _last_error
     if not ENABLED or not situation.strip():
         return None
+    if delegate and purpose != "warm" and delegating():
+        answered, ids = _delegate(situation, limit, context, timeout, kind, purpose)
+        if answered:
+            return ids
     if purpose != "warm" and not _box["up"]:
         if events:
             events.emit("selector.call", ok=False, purpose=purpose, skipped="box_down", error=f"box down: {_box['reason']}")
@@ -775,6 +826,8 @@ def warm(loader) -> None:
     """One tiny request with the real system prompt, so the serving model holds the prefix. Rebuilds the
     index first if it is due. Runs in the background; its whole purpose is that no user prompt ever pays the
     ~11s cold prefill."""
+    if delegating():
+        return                             # the peer keeps the one index warm; a warm-up from here would evict it
     with _lock:
         due = not _cache["text"] or (time.time() - _cache["built"]) >= INDEX_TTL
     if due:
