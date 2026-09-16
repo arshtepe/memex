@@ -334,7 +334,7 @@ class ContextAdmission(unittest.TestCase):
         self.addCleanup(selector._ctx.update, dict(selector._ctx))
         self.addCleanup(setattr, selector, "VIA", selector.VIA)
         selector.VIA = ""
-        selector._ctx.update(loaded=0, in_flight=0, waiting=0, refused=0)
+        selector._ctx.update(loaded=0, in_flight=0, calls=0, urgent=0, waiting=0, refused=0)
 
     def ask(self, **kw):
         return selector.select("about to push the branch", ["repo:test"], lambda: ROWS, **kw)
@@ -345,7 +345,7 @@ class ContextAdmission(unittest.TestCase):
         self.assertEqual(selector.context_budget(), 32768)
 
     def test_a_background_lookup_steps_aside_when_the_context_is_full(self):
-        selector._ctx.update(loaded=1000, in_flight=900)
+        selector._ctx.update(loaded=1000, in_flight=900, calls=1)
         fake_llm.control(mode="ids", ids=["aaaa1111"])
         self.assertIsNone(self.ask(purpose="phase"))
         self.assertEqual(fake_llm.requests(), [], "it must not even reach the box")
@@ -353,21 +353,45 @@ class ContextAdmission(unittest.TestCase):
 
     def test_a_prompt_waits_for_room_and_then_runs(self):
         fake_llm.control(mode="ids", ids=["aaaa1111"])
-        selector._ctx.update(loaded=1000, in_flight=900)
+        selector._ctx.update(loaded=1000, in_flight=900, calls=1, urgent=1)
         import threading
-        threading.Timer(0.4, selector._release, args=(900,)).start()
+        threading.Timer(0.4, selector._release, args=(900, "prompt")).start()
         t0 = time.time()
         self.assertEqual(self.ask(purpose="prompt", timeout=10), ["aaaa1111"])
         self.assertGreaterEqual(time.time() - t0, 0.35)
         self.assertEqual(selector._ctx["in_flight"], 0, "its own reservation is released afterwards")
 
     def test_a_prompt_that_never_gets_room_gives_up_without_opening_the_breaker(self):
-        selector._ctx.update(loaded=1000, in_flight=900)
+        selector._ctx.update(loaded=1000, in_flight=900, calls=1, urgent=1)
         self.addCleanup(setattr, selector, "CTX_WAIT", selector.CTX_WAIT)
         selector.CTX_WAIT = 0.3
         self.assertIsNone(self.ask(purpose="prompt", timeout=10))
         self.assertIsNone(self.ask(purpose="prompt", timeout=10))
         self.assertEqual(selector._breaker["open_until"], 0.0)
+
+    def test_one_prompt_at_a_time_even_when_two_would_fit(self):
+        selector._ctx.update(loaded=10 ** 6, in_flight=100, calls=1, urgent=1)
+        self.assertFalse(selector._admit(100, "phase", 0), "a background lookup never starts beside a live call")
+        self.assertFalse(selector._admit(100, "prompt", 0.1), "only one slot holds the warm index")
+        selector._release(100, "prompt")
+        self.assertTrue(selector._admit(100, "prompt", 0))
+        selector._release(100, "prompt")
+
+    def test_a_warm_up_in_flight_never_blocks_a_prompt(self):
+        # 2026-09-16: a warm-up hung against a stopped model held the only lane and a prompt went to the fallback
+        selector._ctx.update(loaded=10 ** 6)
+        self.assertTrue(selector._admit(500, "rebuild", 0))
+        self.assertTrue(selector._admit(500, "prompt", 0))
+        self.assertFalse(selector._admit(500, "phase", 0))
+        selector._release(500, "prompt")
+        selector._release(500, "rebuild")
+        self.assertEqual((selector._ctx["calls"], selector._ctx["urgent"], selector._ctx["in_flight"]), (0, 0, 0))
+
+    def test_a_prompt_still_waits_when_a_warm_up_leaves_no_context_room(self):
+        selector._ctx.update(loaded=1000)
+        self.assertTrue(selector._admit(900, "rebuild", 0))
+        self.assertFalse(selector._admit(900, "prompt", 0.1), "overflowing the context would fail both calls")
+        selector._release(900, "rebuild")
 
     def test_a_lone_call_is_admitted_even_when_it_is_bigger_than_the_budget(self):
         selector._ctx.update(loaded=10)
@@ -381,7 +405,7 @@ class ContextAdmission(unittest.TestCase):
         self.assertEqual(selector._ctx["in_flight"], 0)
 
     def test_a_write_warm_up_yields_to_live_calls_and_is_retried(self):
-        selector._ctx.update(loaded=1000, in_flight=900)
+        selector._ctx.update(loaded=1000, in_flight=900, calls=1)
         selector._stale.clear()
         selector._rebuild_since.clear()
         self.addCleanup(selector._rebuild_since.clear)
@@ -390,7 +414,7 @@ class ContextAdmission(unittest.TestCase):
         self.assertEqual(fake_llm.requests(), [], "no warm-up while a live call holds the context")
         self.assertTrue(selector._stale.is_set(), "the keeper is asked to try again")
         self.assertIsNone(selector._cache["text"], "the old index stays live until the new one is warmed")
-        selector._release(900)
+        selector._release(900, "phase")
         selector._stale.clear()
         selector._rebuild_now(lambda: ROWS)
         self.assertEqual(len(fake_llm.requests()), 1)

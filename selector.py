@@ -210,11 +210,15 @@ _via = {"ok": 0, "failed": 0, "last_error": "", "down_until": 0.0}
 # been exceeded" to all three, opening the breaker. So a call is admitted only while what is in flight plus itself fits
 # the loaded context (read from LM Studio's model list on every probe; LESSONS_SELECTOR_CONTEXT overrides). Prompts
 # and recalls wait a little for room; warm-ups and phase lookups, which nobody waits on, step aside instead.
+# Fitting the context is not enough: only one slot holds the warm index, so a second call at the same time re-prefills
+# ~25k tokens in another slot and both miss the 20 s timeout (measured the same afternoon: 4 overlapping selections,
+# the 2 admitted together both timed out). One call at a time costs a warm call's ~1 s per queued call instead.
+CONCURRENCY = int(os.environ.get("LESSONS_SELECTOR_CONCURRENCY", "1"))
 CTX_OVERRIDE = int(os.environ.get("LESSONS_SELECTOR_CONTEXT", "0"))
 CTX_WAIT = float(os.environ.get("LESSONS_SELECTOR_CONTEXT_WAIT", "8"))
 CTX_MARGIN = 1024                  # the user turn, the answer, and slack for the estimate
 YIELDING = {"warm", "phase", "rebuild"}
-_ctx = {"loaded": 0, "in_flight": 0, "waiting": 0, "ratio": 3.2, "refused": 0}
+_ctx = {"loaded": 0, "in_flight": 0, "calls": 0, "urgent": 0, "waiting": 0, "ratio": 3.2, "refused": 0}
 _ctx_cond = threading.Condition()
 
 
@@ -227,23 +231,32 @@ def _estimate(system: str, umsg: str) -> int:
 
 
 def _admit(tokens: int, purpose: str, wait: float) -> bool:
-    """Reserve room for a call of about `tokens`. False when a yielding call would crowd a waiting or running one, or
-    an urgent call found no room within `wait` seconds. Nothing in flight always admits: a lone call too big for the
-    budget still gets its own try."""
+    """Reserve room for a call of about `tokens`. A yielding call (warm-up, phase lookup) starts only when nothing else
+    runs or waits. An urgent call (prompt, recall) waits up to `wait` seconds for the other urgent calls (CONCURRENCY)
+    and for context room, but never for a yielding call: a 24 s write warm-up must not push a prompt to the fallback.
+    Nothing in flight always admits: a lone call too big for the budget still gets its own try."""
     budget = context_budget()
     urgent = purpose not in YIELDING
     deadline = time.time() + wait
     with _ctx_cond:
         if not budget:
             _ctx["in_flight"] += tokens
+            _ctx["calls"] += 1
+            _ctx["urgent"] += urgent
             return True
         if urgent:
             _ctx["waiting"] += 1
         try:
             while True:
-                fits = _ctx["in_flight"] == 0 or _ctx["in_flight"] + tokens <= budget
-                if fits and (urgent or _ctx["waiting"] == 0):
+                room = _ctx["calls"] == 0 or _ctx["in_flight"] + tokens <= budget
+                if urgent:
+                    fits = room and _ctx["urgent"] < CONCURRENCY
+                else:
+                    fits = _ctx["calls"] == 0 and _ctx["waiting"] == 0
+                if fits:
                     _ctx["in_flight"] += tokens
+                    _ctx["calls"] += 1
+                    _ctx["urgent"] += urgent
                     return True
                 left = deadline - time.time()
                 if not urgent or left <= 0:
@@ -255,9 +268,12 @@ def _admit(tokens: int, purpose: str, wait: float) -> bool:
                 _ctx["waiting"] -= 1
 
 
-def _release(tokens: int) -> None:
+def _release(tokens: int, purpose: str) -> None:
     with _ctx_cond:
         _ctx["in_flight"] = max(0, _ctx["in_flight"] - tokens)
+        _ctx["calls"] = max(0, _ctx["calls"] - 1)
+        if purpose not in YIELDING:
+            _ctx["urgent"] = max(0, _ctx["urgent"] - 1)
         _ctx_cond.notify_all()
 
 
@@ -593,7 +609,8 @@ def index_status() -> dict:
             "ttl_s": INDEX_TTL, "last_error": _last_error, "prompt_timeout_s": PROMPT_TIMEOUT,
             "breaker_open_for_s": max(0, round(_breaker["open_until"] - time.time())),
             "consecutive_failures": _breaker["fails"], "box_up": _box["up"], "box_reason": _box["reason"],
-            "context": {"budget": context_budget(), "in_flight": _ctx["in_flight"], "waiting": _ctx["waiting"],
+            "context": {"budget": context_budget(), "in_flight": _ctx["in_flight"], "calls": _ctx["calls"], "urgent": _ctx["urgent"],
+                        "concurrency": CONCURRENCY, "waiting": _ctx["waiting"],
                         "refused": _ctx["refused"], "chars_per_token": round(_ctx["ratio"], 2)},
             "via": {"peer": VIA, "delegating": delegating(), "ok": _via["ok"], "failed": _via["failed"],
                     "last_error": _via["last_error"]} if VIA else None,
@@ -669,7 +686,8 @@ def _rebuild_now(loader) -> None:
     if not delegating():
         tokens = _estimate(text, "warmup: reply NONE")
         waited = time.time() - _rebuild_since.get("t", time.time())
-        if not _admit(tokens, "rebuild" if waited < 60 else "prompt", 0 if waited < 60 else CTX_WAIT):
+        lane = "rebuild" if waited < 60 else "prompt"
+        if not _admit(tokens, lane, 0 if waited < 60 else CTX_WAIT):
             _rebuild_since.setdefault("t", time.time())
             mark_stale()                   # retried by the keeper after REBUILD_DELAY
             if events:
@@ -679,7 +697,7 @@ def _rebuild_now(loader) -> None:
         try:
             warmed = _post(text, "warmup: reply NONE", 60) is not None
         finally:
-            _release(tokens)
+            _release(tokens, lane)
     with _lock:
         _cache.update({"text": text, "built": time.time(), "n": index.count("\n[") + 1,
                        "sha1": hashlib.sha1(text.encode()).hexdigest()[:12]})
@@ -871,7 +889,7 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
         detail = getattr(e, "detail", "")
         err = f"{e}" if isinstance(e, ChatError) else f"{type(e).__name__}: {e}"
         err += f" | {detail}" if detail else ""
-        _release(tokens)
+        _release(tokens, purpose)
         if purpose in BACKGROUND:
             # a background lookup (phase recall) never marks the box down or opens the breaker: on 2026-09-14 two
             # phase lookups timing out on a busy box opened the breaker and put every live session on the fallback
@@ -894,7 +912,7 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
                         ms=round((time.perf_counter() - t0) * 1000), timeout_s=timeout or TIMEOUT,
                         index_age_s=index_age)
         return None
-    _release(tokens)
+    _release(tokens, purpose)
     if purpose not in BACKGROUND:              # a background success says nothing about the prompt path either
         _last_error = ""
         if _breaker["open_until"] and events:
