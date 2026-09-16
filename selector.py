@@ -204,6 +204,69 @@ _remote = None                  # set_remote(fn): fn(body) -> {"ids": [...] or N
 _via = {"ok": 0, "failed": 0, "last_error": "", "down_until": 0.0}
 
 
+# One loaded context is shared by all of LM Studio's parallel slots, and every selection carries the whole index. On
+# 2026-09-16 the model was loaded with 60,160 tokens and the index was ~25k: once one server selected for two machines,
+# a prompt, a background phase lookup and a write warm-up overlapped (~75k) and LM Studio answered "Context size has
+# been exceeded" to all three, opening the breaker. So a call is admitted only while what is in flight plus itself fits
+# the loaded context (read from LM Studio's model list on every probe; LESSONS_SELECTOR_CONTEXT overrides). Prompts
+# and recalls wait a little for room; warm-ups and phase lookups, which nobody waits on, step aside instead.
+CTX_OVERRIDE = int(os.environ.get("LESSONS_SELECTOR_CONTEXT", "0"))
+CTX_WAIT = float(os.environ.get("LESSONS_SELECTOR_CONTEXT_WAIT", "8"))
+CTX_MARGIN = 1024                  # the user turn, the answer, and slack for the estimate
+YIELDING = {"warm", "phase", "rebuild"}
+_ctx = {"loaded": 0, "in_flight": 0, "waiting": 0, "ratio": 3.2, "refused": 0}
+_ctx_cond = threading.Condition()
+
+
+def context_budget() -> int:
+    return CTX_OVERRIDE or _ctx["loaded"]
+
+
+def _estimate(system: str, umsg: str) -> int:
+    return int((len(system) + len(umsg)) / _ctx["ratio"]) + CTX_MARGIN
+
+
+def _admit(tokens: int, purpose: str, wait: float) -> bool:
+    """Reserve room for a call of about `tokens`. False when a yielding call would crowd a waiting or running one, or
+    an urgent call found no room within `wait` seconds. Nothing in flight always admits: a lone call too big for the
+    budget still gets its own try."""
+    budget = context_budget()
+    urgent = purpose not in YIELDING
+    deadline = time.time() + wait
+    with _ctx_cond:
+        if not budget:
+            _ctx["in_flight"] += tokens
+            return True
+        if urgent:
+            _ctx["waiting"] += 1
+        try:
+            while True:
+                fits = _ctx["in_flight"] == 0 or _ctx["in_flight"] + tokens <= budget
+                if fits and (urgent or _ctx["waiting"] == 0):
+                    _ctx["in_flight"] += tokens
+                    return True
+                left = deadline - time.time()
+                if not urgent or left <= 0:
+                    _ctx["refused"] += 1
+                    return False
+                _ctx_cond.wait(left)
+        finally:
+            if urgent:
+                _ctx["waiting"] -= 1
+
+
+def _release(tokens: int) -> None:
+    with _ctx_cond:
+        _ctx["in_flight"] = max(0, _ctx["in_flight"] - tokens)
+        _ctx_cond.notify_all()
+
+
+def _learn_ratio(chars: int, prompt_tokens) -> None:
+    """Characters per token from a real call, so the estimate follows the index as it grows."""
+    if prompt_tokens and chars > 1000:
+        _ctx["ratio"] = max(2.0, min(6.0, chars / prompt_tokens))
+
+
 def set_remote(fn) -> None:
     global _remote
     _remote = fn
@@ -405,7 +468,8 @@ def reachable(m: dict | None = None) -> bool:
 
 
 def check_model(m: dict) -> tuple[bool, str]:
-    """Could this model answer now? (up, reason). Touches no state. A cheap GET, never a model call."""
+    """Could this model answer now? (up, reason). A cheap GET, never a model call. Its only state is the loaded context
+    length LM Studio reports, which sizes how many selections may run at once (_admit)."""
     if not reachable(m):
         return False, "unreachable"
     if m["provider"] == "anthropic":
@@ -420,6 +484,10 @@ def check_model(m: dict) -> tuple[bool, str]:
         loaded = [x.get("id") for x in listed if x.get("state") == "loaded"]
         if not loaded:
             return False, "no model loaded"
+        ctx = [x.get("loaded_context_length") for x in listed if x.get("state") == "loaded"
+               and x.get("id") in (m["model"], loaded[0]) and x.get("loaded_context_length")]
+        if ctx and m is current():
+            _ctx["loaded"] = int(ctx[0])
         # With one model configured, any loaded model serves (LM Studio answers under the requested name). With a
         # list, a fallback must be the model named, or the list would switch to a model that isn't what it says.
         if len(MODELS) > 1 and m["model"] not in loaded:
@@ -525,6 +593,8 @@ def index_status() -> dict:
             "ttl_s": INDEX_TTL, "last_error": _last_error, "prompt_timeout_s": PROMPT_TIMEOUT,
             "breaker_open_for_s": max(0, round(_breaker["open_until"] - time.time())),
             "consecutive_failures": _breaker["fails"], "box_up": _box["up"], "box_reason": _box["reason"],
+            "context": {"budget": context_budget(), "in_flight": _ctx["in_flight"], "waiting": _ctx["waiting"],
+                        "refused": _ctx["refused"], "chars_per_token": round(_ctx["ratio"], 2)},
             "via": {"peer": VIA, "delegating": delegating(), "ok": _via["ok"], "failed": _via["failed"],
                     "last_error": _via["last_error"]} if VIA else None,
             "box_since_s": round(time.time() - _box["since"])}
@@ -576,6 +646,7 @@ def invalidate() -> None:
 # could not be selected for up to 15 minutes, and a contradicted one kept being offered for as long. Swapping only
 # after the warm-up keeps the cost off live prompts. An integration test found it (tests/integration/test_api.py).
 _stale = threading.Event()
+_rebuild_since: dict = {}          # when a deferred rebuild first yielded (see _rebuild_now)
 
 
 def mark_stale() -> None:
@@ -594,7 +665,21 @@ def _rebuild_now(loader) -> None:
             return
     import hashlib
     t0 = time.perf_counter()
-    warmed = False if delegating() else _post(text, "warmup: reply NONE", 60) is not None
+    warmed = False
+    if not delegating():
+        tokens = _estimate(text, "warmup: reply NONE")
+        waited = time.time() - _rebuild_since.get("t", time.time())
+        if not _admit(tokens, "rebuild" if waited < 60 else "prompt", 0 if waited < 60 else CTX_WAIT):
+            _rebuild_since.setdefault("t", time.time())
+            mark_stale()                   # retried by the keeper after REBUILD_DELAY
+            if events:
+                events.emit("selector.index_build", ok=False, reason="write", skipped="context_full", deferred_s=round(waited))
+            return
+        _rebuild_since.pop("t", None)
+        try:
+            warmed = _post(text, "warmup: reply NONE", 60) is not None
+        finally:
+            _release(tokens)
     with _lock:
         _cache.update({"text": text, "built": time.time(), "n": index.count("\n[") + 1,
                        "sha1": hashlib.sha1(text.encode()).hexdigest()[:12]})
@@ -769,13 +854,24 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
     t0 = time.perf_counter()
     index_age = round(time.time() - _cache["built"]) if _cache["built"] else None
     m = current()
+    tokens = _estimate(system, umsg)
+    budget = timeout or TIMEOUT
+    if not _admit(tokens, purpose, 0 if purpose in YIELDING else min(CTX_WAIT, budget / 2)):
+        # local congestion, not a failing box: no breaker, no box state
+        if events:
+            events.emit("selector.call", ok=False, purpose=purpose, kind=kind, skipped="context_full",
+                        error=f"no room in the loaded context: {_ctx['in_flight']} of {context_budget()} tokens in flight",
+                        ms=round((time.perf_counter() - t0) * 1000))
+        return None
     try:
-        d = _chat(system, umsg, 48, timeout or TIMEOUT, m)
+        d = _chat(system, umsg, 48, max(1.0, budget - (time.perf_counter() - t0)), m)
         text = d["text"]
+        _learn_ratio(len(system) + len(umsg), d.get("prompt_tokens"))
     except Exception as e:
         detail = getattr(e, "detail", "")
         err = f"{e}" if isinstance(e, ChatError) else f"{type(e).__name__}: {e}"
         err += f" | {detail}" if detail else ""
+        _release(tokens)
         if purpose in BACKGROUND:
             # a background lookup (phase recall) never marks the box down or opens the breaker: on 2026-09-14 two
             # phase lookups timing out on a busy box opened the breaker and put every live session on the fallback
@@ -798,6 +894,7 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
                         ms=round((time.perf_counter() - t0) * 1000), timeout_s=timeout or TIMEOUT,
                         index_age_s=index_age)
         return None
+    _release(tokens)
     if purpose not in BACKGROUND:              # a background success says nothing about the prompt path either
         _last_error = ""
         if _breaker["open_until"] and events:

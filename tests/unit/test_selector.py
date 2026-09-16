@@ -319,6 +319,84 @@ class ViaPeer(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
 
+class ContextAdmission(unittest.TestCase):
+    """One loaded context is shared by LM Studio's slots and every call carries the whole index: calls are admitted only
+    while they fit (2026-09-16: a prompt, a phase lookup and a warm-up overlapped past 60,160 tokens and all failed)."""
+
+    @classmethod
+    def setUpClass(cls):
+        fake_llm.start()
+
+    def setUp(self):
+        fake_llm.control(reset=True)
+        selector._breaker.update({"fails": 0, "open_until": 0.0})
+        selector.invalidate()
+        self.addCleanup(selector._ctx.update, dict(selector._ctx))
+        self.addCleanup(setattr, selector, "VIA", selector.VIA)
+        selector.VIA = ""
+        selector._ctx.update(loaded=0, in_flight=0, waiting=0, refused=0)
+
+    def ask(self, **kw):
+        return selector.select("about to push the branch", ["repo:test"], lambda: ROWS, **kw)
+
+    def test_the_probe_reads_the_loaded_context(self):
+        fake_llm.control(mode="none", context=32768)
+        self.assertEqual(selector.check_model(selector.current())[0], True)
+        self.assertEqual(selector.context_budget(), 32768)
+
+    def test_a_background_lookup_steps_aside_when_the_context_is_full(self):
+        selector._ctx.update(loaded=1000, in_flight=900)
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        self.assertIsNone(self.ask(purpose="phase"))
+        self.assertEqual(fake_llm.requests(), [], "it must not even reach the box")
+        self.assertEqual(selector._breaker["fails"], 0, "congestion is not a failing box")
+
+    def test_a_prompt_waits_for_room_and_then_runs(self):
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        selector._ctx.update(loaded=1000, in_flight=900)
+        import threading
+        threading.Timer(0.4, selector._release, args=(900,)).start()
+        t0 = time.time()
+        self.assertEqual(self.ask(purpose="prompt", timeout=10), ["aaaa1111"])
+        self.assertGreaterEqual(time.time() - t0, 0.35)
+        self.assertEqual(selector._ctx["in_flight"], 0, "its own reservation is released afterwards")
+
+    def test_a_prompt_that_never_gets_room_gives_up_without_opening_the_breaker(self):
+        selector._ctx.update(loaded=1000, in_flight=900)
+        self.addCleanup(setattr, selector, "CTX_WAIT", selector.CTX_WAIT)
+        selector.CTX_WAIT = 0.3
+        self.assertIsNone(self.ask(purpose="prompt", timeout=10))
+        self.assertIsNone(self.ask(purpose="prompt", timeout=10))
+        self.assertEqual(selector._breaker["open_until"], 0.0)
+
+    def test_a_lone_call_is_admitted_even_when_it_is_bigger_than_the_budget(self):
+        selector._ctx.update(loaded=10)
+        fake_llm.control(mode="none")
+        self.assertEqual(self.ask(purpose="prompt"), [])
+
+    def test_a_failed_call_releases_its_room(self):
+        selector._ctx.update(loaded=10 ** 6)
+        fake_llm.control(mode="error", status=500)
+        self.assertIsNone(self.ask(purpose="prompt"))
+        self.assertEqual(selector._ctx["in_flight"], 0)
+
+    def test_a_write_warm_up_yields_to_live_calls_and_is_retried(self):
+        selector._ctx.update(loaded=1000, in_flight=900)
+        selector._stale.clear()
+        selector._rebuild_since.clear()
+        self.addCleanup(selector._rebuild_since.clear)
+        fake_llm.control(mode="none")
+        selector._rebuild_now(lambda: ROWS)
+        self.assertEqual(fake_llm.requests(), [], "no warm-up while a live call holds the context")
+        self.assertTrue(selector._stale.is_set(), "the keeper is asked to try again")
+        self.assertIsNone(selector._cache["text"], "the old index stays live until the new one is warmed")
+        selector._release(900)
+        selector._stale.clear()
+        selector._rebuild_now(lambda: ROWS)
+        self.assertEqual(len(fake_llm.requests()), 1)
+        self.assertIsNotNone(selector._cache["text"])
+
+
 class models:
     """Run a block with a given model list on a selector module, then put the old list back."""
 

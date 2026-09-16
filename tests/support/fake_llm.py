@@ -53,8 +53,9 @@ class Handler(BaseHTTPRequestHandler):
             else:                          # {"loaded": ["a", "b"]} in any mode: which model ids count as loaded
                 loaded = STATE.mode.get("loaded") or ["fake-selector"]
             ids = sorted(set(loaded) | {"fake-selector"})
-            return self._send(200, {"data": [{"id": i, "type": "llm", "state": "loaded" if i in loaded else "not-loaded"}
-                                             for i in ids]})
+            ctx = STATE.mode.get("context") or 60160
+            return self._send(200, {"data": [{"id": i, "type": "llm", "state": "loaded" if i in loaded else "not-loaded",
+                                              "loaded_context_length": ctx} for i in ids]})
         self._send(404, {"error": "no such path"})
 
     def do_POST(self):
