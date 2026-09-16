@@ -48,9 +48,24 @@ def index_has(mid, timeout=15.0):
         time.sleep(0.5)
 
 
-def breaker_closed():
-    """The test server opens its breaker for 2s after two failures; outage tests wait it out."""
-    time.sleep(2.5)
+def breaker_closed(timeout=25.0):
+    """Wait until the server will really call the selector again: breaker shut AND the box probed back up.
+
+    2026-09-16: this slept 2.5s and assumed. The outage tests leave the box marked down until its next probe, so a
+    later test's first /prompt took the outage path, no request reached the fake, and a test that had nothing to do
+    with outages failed instead (index_has False, or a shortlist where a delivered memory was expected). One failure
+    per suite run, a different one each time, every one passing when run alone.
+    """
+    end = time.time() + timeout
+    while True:
+        _, h = api.get("/health")
+        s = (h or {}).get("selector") or {}
+        if not s.get("breaker_open_for_s") and s.get("box_up", True):
+            return
+        if time.time() > end:
+            raise AssertionError(f"the selector never came back: box {s.get('box_reason')!r}, "
+                                 f"breaker open {s.get('breaker_open_for_s')}s")
+        time.sleep(0.25)
 
 
 def hook(name, payload, timeout=40):
