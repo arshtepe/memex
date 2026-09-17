@@ -441,6 +441,15 @@ def render(day: str, store: dict, sess: dict, blocks: dict, verdict: str, fbs: d
     return "\n".join(L)
 
 
+def already_reviewed(report: str) -> bool:
+    """Has a review written into this report? The scheduled review REPLACES the "## What to improve" section with its
+    "## Verdict" and the sections after it, so a finished write-up has no "What to improve" left. Checking only for that
+    section let a manual run on 2026-09-16 overwrite the 09-15 write-up with bare numbers."""
+    if "\n## Verdict" in report:
+        return True
+    return "## What to improve" in report and "_Skipped (--no-llm)._" not in report.split("## What to improve", 1)[1]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", default=(dt.date.today() - dt.timedelta(days=1)).isoformat())
@@ -469,7 +478,7 @@ def main() -> int:
     # for yesterday becomes latest.md (what session start points at). On 2026-09-11 manual runs for a partial day
     # replaced latest.md and dropped that morning's verdict.
     old = open(path).read() if os.path.exists(path) else ""
-    reviewed = "## What to improve" in old and "_Skipped (--no-llm)._" not in old.split("## What to improve", 1)[1]
+    reviewed = already_reviewed(old)
     if a.dry or (reviewed and not a.force):
         if reviewed and not a.dry:
             print(f"(not written: {path} already carries a review verdict; --force to replace it)", file=sys.stderr)

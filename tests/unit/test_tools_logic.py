@@ -153,6 +153,20 @@ class SkillFrontmatter(unittest.TestCase):
         self.assertEqual(sync_skills.frontmatter(self.write("no header")), {})
 
 
+class ReportGuard(unittest.TestCase):
+    """daily_review.py must never replace a report a review has written into (2026-09-16: it replaced 09-15's)."""
+
+    def test_the_reviews_own_write_up_counts_as_reviewed(self):
+        self.assertTrue(daily_review.already_reviewed("# Memory review\n\n## Store\n...\n\n## Verdict\n\nThe number that matters"))
+
+    def test_a_judged_what_to_improve_section_counts_as_reviewed(self):
+        self.assertTrue(daily_review.already_reviewed("## Store\n\n## What to improve\n\nMerge the fix."))
+
+    def test_bare_numbers_are_not_reviewed(self):
+        self.assertFalse(daily_review.already_reviewed("## Store\n\n## What to improve\n\n_Skipped (--no-llm)._\n"))
+        self.assertFalse(daily_review.already_reviewed(""))
+
+
 class VolatileSweep(unittest.TestCase):
     """The sweep runs stored CHECK lines. Two things have to hold: it never runs one that writes, and it runs each in
     the repo the memory's scope names (2026-09-16: half the store 'fails' when checked from the wrong directory)."""
