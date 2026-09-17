@@ -169,9 +169,11 @@ class Hygiene(unittest.TestCase):
         self.assertIn("short", server.when_problem("git push"))
 
     def test_rules_that_were_cut_off_or_are_too_long_are_flagged(self):
-        self.assertIn("cut off", server.rule_problem("abc\n[truncated at 6000 chars; full note on the PC]"))
-        self.assertIn("chars", server.rule_problem("x" * (server.RULE_MAX_CHARS + 1)))
-        self.assertEqual(server.rule_problem("a normal rule"), "")
+        self.assertIn("cut off", server.rule_problem("abc\n[truncated at 6000 chars; full note on the PC]", "finding"))
+        self.assertIn("split it", server.rule_problem("x" * (server.RULE_MAX_CHARS + 1), "preference"))
+        self.assertEqual(server.rule_problem("x" * (server.RULE_MAX_CHARS + 1), "finding"), "",
+                         "a finding is recalled only when it fits: its length is its content")
+        self.assertEqual(server.rule_problem("a normal rule", "lesson"), "")
 
     def test_classify_changes_metadata_in_place(self):
         l = server.do_record("finding", f"About to check hygiene classify {time.time()}", "rule text", "unit test",
@@ -212,6 +214,22 @@ class Hygiene(unittest.TestCase):
                                 force=True, ages="snapshot")
         self.assertEqual(told["ages_source"], "session")
         self.assertEqual(server.do_supersede(told["id"], "rule v2", None, "unit test", None)["ages_source"], "session")
+
+    def test_superseding_a_replaced_id_follows_it_instead_of_forking(self):
+        a = server.do_record("finding", f"About to test supersede forks {time.time()}", "v1", "unit test", "repo:test", [],
+                             force=True)
+        b = server.do_supersede(a["id"], "v2", None, "first change", None)
+        c = server.do_supersede(a["id"][:8], "v3", None, "second change, by the old id", None)
+        self.assertEqual(server.get_lesson(b["id"], include_hidden=True)["status"], "superseded",
+                         "the second change replaces the current version, so only one copy stays active")
+        self.assertEqual(server.get_lesson(c["id"])["status"], "active")
+
+    def test_reject_takes_a_short_id(self):
+        l = server.do_record("finding", f"About to test reject short id {time.time()}", "dup", "unit test", "repo:test", [],
+                             force=True)
+        out = server.lesson_reject(l["id"][:8], "duplicate")
+        self.assertTrue(out.startswith("Rejected " + l["id"]), out)
+        self.assertEqual(server.get_lesson(l["id"], include_hidden=True)["status"], "rejected")
 
     def test_record_nudges_about_a_title_when(self):
         out = server.lesson_record(f"Widget pipeline notes {time.time()}", "rule text", "unit test", kind="finding",

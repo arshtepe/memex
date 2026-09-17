@@ -97,8 +97,11 @@ changed in the last two days. Work through it in this run, within these daily ca
 - **when_titles** (up to 10): rewrite the WHEN as the situation a session is in when the memory applies, keeping DO
   word for word (`lesson_supersede` with the same rule and a new trigger). If the WHEN already reads as a situation
   (the check is a heuristic), `lesson_classify(id, when_ok=true)` so it is not listed again.
-- **long_rules** (up to 5): trim to what a session needs to act, keeping every fact and source that matters
-  (`lesson_supersede`). A cut-off imported memory keeps its WHY pointing at the original file.
+- **long_rules** (up to 5): never shorten by dropping facts. A rule cut off at import: restore the full text from the
+  source its WHY names. A lesson, preference or fact over the limit (they reach every session unasked): split it into
+  focused memories, each with its own WHEN, keeping every command, path and id. Findings are not length-checked: they
+  are recalled only when they fit. (2026-09-17: a model asked to trim 12 findings to 2,400 chars dropped 30-70% of
+  their commands, paths and ids; the trims were thrown away.)
 - **odd_scopes**: fix the scope. `dir:<folder>` is a valid scope (a folder with no git repo), not an odd one.
 - **recent_changes** (all): read WHEN, DO and WRONG of each together. WRONG is the belief that proved false, so a
   WRONG line saying "never X" beside a DO allowing X is consistent, not a contradiction. A DO that gives two orders that

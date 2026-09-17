@@ -483,6 +483,10 @@ SYMPTOM = re.compile(r"\b(fails?|failing|failed|prints?|returns?|returned|throws
                      r"restarts?|killed|hangs?|shows?|not (arriving|working|loading|found)|is (down|slow|missing)|"
                      r"times? out|timed out|refuses?|rejects?|breaks?)\b", re.I)
 RULE_MAX_CHARS = int(os.environ.get("LESSONS_RULE_MAX_CHARS", "2500"))
+# Only kinds that reach sessions without being asked for pay their length every session. A finding is recalled when it
+# fits, so its length is its content: on 2026-09-17 a model trimming 12 long findings to 2,400 chars dropped 30-70% of
+# their commands, paths and ids.
+LENGTH_CHECKED_KINDS = ("lesson", "preference", "fact")
 
 
 def when_problem(trigger: str) -> str:
@@ -505,12 +509,13 @@ def when_hash(trigger: str | None) -> str:
     return hashlib.sha1((trigger or "").encode()).hexdigest()[:12]
 
 
-def rule_problem(rule: str) -> str:
+def rule_problem(rule: str, kind: str = "lesson") -> str:
     r = rule or ""
     if re.search(r"\[truncated at \d+ chars", r):
-        return "cut off at import: keep what a session needs and drop the rest"
-    if len(r) > RULE_MAX_CHARS:
-        return f"{len(r)} chars (over {RULE_MAX_CHARS}): every delivery costs that much context; split or trim it"
+        return "cut off at import: restore the full text from its source (split it if it covers several situations)"
+    if kind in LENGTH_CHECKED_KINDS and len(r) > RULE_MAX_CHARS:
+        return (f"{len(r)} chars (over {RULE_MAX_CHARS}) in a {kind}, which reaches sessions unasked: split it into "
+                f"focused memories, keeping every command, path and id")
     return ""
 
 
@@ -825,7 +830,9 @@ def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: 
                  kind: str | None = None, scope: str | None = None, provenance: str | None = None,
                  wrong_prior: str | None = None, category: str | None = None, ages: str | None = None,
                  breaks_when: str | None = None) -> dict:
-    mid = resolve_id(mid)
+    # Follow a replaced memory to the one that carries it now. Superseding the old id again forked it: on 2026-09-17 three
+    # memories whose WHEN had just been rewritten were superseded by their old ids and ended up with two active copies.
+    mid = current_version(resolve_id(mid))
     old = get_lesson(mid)
     new_kind = kind or old["kind"]
     evidence = ((old["evidence"] or "") + f"\nSuperseded {mid}: {reason}").strip()
@@ -1075,7 +1082,7 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
         tail = (f"\n\nAges as `{res['ages']}` (from the kind, not from you). If that is wrong, set it with "
                 f"lesson_classify(id, ages, breaks_when): {RECHECK_DAYS.get(res['ages']) or 'never'}"
                 f" days of not being confirmed is when it starts arriving with a re-check warning.")
-    problems = [p for p in (when_problem(trigger), rule_problem(rule)) if p] if res["kind"] != "note" else []
+    problems = [p for p in (when_problem(trigger), rule_problem(rule, res["kind"])) if p] if res["kind"] != "note" else []
     if problems:
         tail += ("\n\nFix before moving on (lesson_supersede with the same content): " + "; ".join(problems) + ".")
     return f"Recorded {res['id']} ({res['kind']}, scope {res['scope']}, {prov_label(res)}).\n\n{fmt(res)}{tail}"
@@ -1287,10 +1294,12 @@ def lesson_approve(id: str, rule: str | None = None, trigger: str | None = None)
 @mcp.tool()
 @safe
 def lesson_reject(id: str, why: str = "") -> str:
-    """Reject a proposed memory. It stays for the miner's own feedback but is never recalled."""
-    l = get_lesson(id)
-    patch(id, status="rejected", evidence=((l["evidence"] or "") + f"\n[rejected {now()[:10]}] {why}").strip())
-    return f"Rejected {id}. {why}"
+    """Reject a memory: a proposed one that should not be kept, or a duplicate. It stays (with the reason in its
+    evidence) but is never recalled. Accepts the 8-char id like every other tool."""
+    mid = resolve_id(id)
+    l = get_lesson(mid, include_hidden=True)
+    patch(mid, status="rejected", evidence=((l["evidence"] or "") + f"\n[rejected {now()[:10]}] {why}").strip())
+    return f"Rejected {mid}. {why}"
 
 
 @mcp.tool()
@@ -2099,8 +2108,8 @@ async def lessons_hygiene(request: Request) -> Response:
                              for l in rows if l.get("ages_source") not in ("session", "review")],
             "when_titles": [brief(l, why=when_problem(l.get("trigger")), rule=(l.get("rule") or "")[:400])
                             for l in rows if when_problem(l.get("trigger")) and l.get("when_ok") != when_hash(l.get("trigger"))],
-            "long_rules": [brief(l, why=rule_problem(l.get("rule")), chars=len(l.get("rule") or ""))
-                           for l in rows if rule_problem(l.get("rule"))],
+            "long_rules": [brief(l, why=rule_problem(l.get("rule"), l["kind"]), chars=len(l.get("rule") or ""))
+                           for l in rows if rule_problem(l.get("rule"), l["kind"])],
             "odd_scopes": [brief(l) for l in rows if l["scope"] != "global" and not l["scope"].startswith(known)],
             # written in the last two days (a supersede writes a new record, so text changes land here; feedback and
             # recall counters do not): read each for a WHEN, DO and WRONG belief that disagree with each other
