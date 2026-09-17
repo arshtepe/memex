@@ -1333,6 +1333,10 @@ _OUTAGE_LISTED: dict[str, tuple[str, set]] = {}
 # (85%, the selector itself finds 34 of 40), top 20 hold 37; a strict 0.68 cut holds 24. The session is a far better
 # judge than any threshold, so it gets a short ranked list instead of the whole index (which was capped and cut).
 OUTAGE_SHORTLIST = 15
+# Every outage block says the server itself is fine. On 2026-09-16 (session 40eb52f1) a session read "Memory selector is
+# still down" as the memory server being down and saved Artem's standing instruction into the file-based auto memory.
+OUTAGE_SERVER_UP = ("Only the model that picks memories is down: this memory server is answering, so `lesson_record`, "
+                    "`lessons_recall` and `lessons_get` work. Record memories there as usual, not in a file-based memory.")
 
 
 def outage_shortlist(text: str, scopes: list[str], exclude: set) -> list[dict]:
@@ -1361,7 +1365,7 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
     if not rows:
         events.note(outage_block="reminder" if not first else "empty")
         return ("## Memory selector is still down\n\nThe candidates listed earlier in this session still apply: before "
-                "you act, fetch any memory whose WHEN line matches this task with `lessons_get(ids)`.") if not first else ""
+                "you act, fetch any memory whose WHEN line matches this task with `lessons_get(ids)`. " + OUTAGE_SERVER_UP) if not first else ""
     if sess:
         _OUTAGE_LISTED[sess] = (key, listed | {l["id"][:8] for l in rows})
     lines = "\n".join(f"* `{l['id'][:8]}` {l['kind']} ({l['scope']}): {' '.join((l.get('trigger') or '').split())[:120]}"
@@ -1369,13 +1373,13 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
     events.note(outage_block="shortlist", outage_shortlist=[l["id"][:8] for l in rows])
     if not first:
         return ("## Memory selector is still down: more candidates for this prompt\n\nFetch any whose WHEN line applies "
-                "with `lessons_get(ids=[...])`.\n\n" + lines)
+                "with `lessons_get(ids=[...])`. " + OUTAGE_SERVER_UP + "\n\n" + lines)
     return ("## Memory selector is down: pick from this shortlist yourself\n\n"
             f"The local model that picks memories for each prompt is unavailable ({st['reason'] or 'not answering'}). "
             "Below are the memories closest to this prompt that session start did not give you, best match first. Before "
             "you act, read their WHEN lines against what you are about to do and fetch every one that applies with "
             "`lessons_get(ids=[...])` (8-character ids). If none applies, carry on. Later prompts list only new "
-            "candidates. Anything else: `lessons_recall(situation, scope=\"all\")`.\n\n" + lines)
+            "candidates. Anything else: `lessons_recall(situation, scope=\"all\")`. " + OUTAGE_SERVER_UP + "\n\n" + lines)
 
 
 async def _prompt(request: Request) -> Response:

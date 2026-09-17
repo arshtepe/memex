@@ -428,10 +428,12 @@ class Outage(unittest.TestCase):
         out, took = self.prompt(s)
         self.assertLess(took, 3.0, "a known-down box must not be waited on")
         self.assertIn("## Memory selector is down: pick from this shortlist yourself", out)
+        self.assertIn("this memory server is answering", out, "a session must not read a selector outage as a server outage")
         self.assertIn(f"`{self.finding[:8]}`", out)
         self.assertNotIn(f"`{self.pref[:8]}`", out, "preferences came at session start; not listed again")
         again, _ = self.prompt(s)
         self.assertIn("## Memory selector is still down", again)
+        self.assertIn("`lesson_record`", again, "later blocks repeat that recording still works")
         self.assertNotIn(f"`{self.finding[:8]}`", again, "a candidate is listed once per session")
         other, _ = self.prompt(api.sid("P"))
         self.assertIn("pick from this shortlist yourself", other, "every session gets its own")
@@ -467,6 +469,7 @@ class Outage(unittest.TestCase):
         self.assertIn("pick from this shortlist yourself", out)
         _, again, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "and the staging widget deploy?", "transcript_path": ""})
         self.assertIn("Memory selector is still down", again)
+        self.assertIn("this memory server is answering", again)
 
 
 class ActionDelivery(unittest.TestCase):
