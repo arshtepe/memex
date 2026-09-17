@@ -87,6 +87,21 @@ class Health(unittest.TestCase):
         self.assertEqual(body["selector"]["model"], "fake-selector")
 
 
+class MemoryHygiene(unittest.TestCase):
+    def test_the_worklist_lists_unclassified_titles_and_long_rules(self):
+        title = record(f"Hygiene route demo pipeline {time.time()}", "x" * 3000, kind="finding")
+        code, d = api.get("/lessons/hygiene?limit=500")
+        self.assertEqual(code, 200)
+        self.assertEqual(set(d), {"unclassified", "when_titles", "long_rules", "odd_scopes", "recent_changes", "counts"})
+        self.assertIn(title[:8], [x["id"] for x in d["when_titles"]])
+        self.assertIn(title[:8], [x["id"] for x in d["long_rules"]])
+        self.assertIn(title[:8], [x["id"] for x in d["recent_changes"]])
+        out = api.mcp("lesson_classify", {"id": title, "when_ok": True})
+        self.assertIn("WHEN accepted", out)
+        _, d = api.get("/lessons/hygiene?limit=500")
+        self.assertNotIn(title[:8], [x["id"] for x in d["when_titles"]], "an accepted WHEN is not listed again")
+
+
 class Memory(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -153,6 +153,53 @@ class SkillSync(unittest.TestCase):
         self.assertEqual(self.mine()[0]["id"], ref["id"], "a hand-written memory is never retired by the sync")
 
 
+class Hygiene(unittest.TestCase):
+    """Shape checks on the write path and the daily worklist (2026-09-17: 22 title-like WHENs, 3 truncated rules and 178
+    unclassified memories were only found by reading the store by hand)."""
+
+    def test_a_situation_passes_and_a_title_or_rule_does_not(self):
+        ok = ["About to push a branch in the platform repo", "Running pnpm test:integration for services/llm on this Mac",
+              "cloud-sql-proxy fails with 'tls: failed to verify certificate'", "CI or a local check prints 'immutability'",
+              "A persona release build shows a black screen with no crash log", "Just opened or pushed to a PR in platform"]
+        for t in ok:
+            self.assertEqual(server.when_problem(t), "", t)
+        self.assertIn("title", server.when_problem("Local SVG generation demo — OmniSVG1.1-8B running on the 3090"))
+        self.assertIn("title", server.when_problem("Key research findings on Ideogram v4 vs face consistency"))
+        self.assertIn("rule", server.when_problem("Never run git push without explicit permission for that push"))
+        self.assertIn("short", server.when_problem("git push"))
+
+    def test_rules_that_were_cut_off_or_are_too_long_are_flagged(self):
+        self.assertIn("cut off", server.rule_problem("abc\n[truncated at 6000 chars; full note on the PC]"))
+        self.assertIn("chars", server.rule_problem("x" * (server.RULE_MAX_CHARS + 1)))
+        self.assertEqual(server.rule_problem("a normal rule"), "")
+
+    def test_classify_changes_metadata_in_place(self):
+        l = server.do_record("finding", f"About to check hygiene classify {time.time()}", "rule text", "unit test",
+                             "repo:test", [], force=True)
+        out = server.lesson_classify(l["id"], "snapshot", "the box is re-addressed")
+        self.assertIn("ages snapshot", out)
+        got = server.get_lesson(l["id"])
+        self.assertEqual((got["id"], got["status"], got["ages"], got["breaks_when"]),
+                         (l["id"], "active", "snapshot", "the box is re-addressed"), "same memory, not a supersede")
+        self.assertIn("nothing to change", server.lesson_classify(l["id"]))
+        self.assertIn("ages must be one of", server.lesson_classify(l["id"], "volatile"))
+
+    def test_an_accepted_when_stays_accepted_until_it_changes(self):
+        l = server.do_record("finding", f"Hygiene title test widget pipeline {time.time()}", "rule", "unit test",
+                             "repo:test", [], force=True)
+        self.assertTrue(server.when_problem(l["trigger"]))
+        server.lesson_classify(l["id"], when_ok=True)
+        got = server.get_lesson(l["id"])
+        self.assertEqual(got["when_ok"], server.when_hash(l["trigger"]))
+        self.assertNotEqual(got["when_ok"], server.when_hash(l["trigger"] + " changed"))
+
+    def test_record_nudges_about_a_title_when(self):
+        out = server.lesson_record(f"Widget pipeline notes {time.time()}", "rule text", "unit test", kind="finding",
+                                   scope="repo:test", force=True, ages="source-bound")
+        self.assertIn("Fix before moving on", out)
+        self.assertIn("title", out)
+
+
 class Aging(unittest.TestCase):
     """How a memory can stop being true (`ages`), and what that does to how long it is trusted unconfirmed."""
 

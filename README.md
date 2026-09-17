@@ -47,7 +47,7 @@ Claude Code (desktop + CLI)                    docker compose (lessons-mem0)
 
 ## Scopes
 
-Layered: `global` < `org:<name>` < `repo:<name>`. Each memory has exactly one; a session sees global
+Layered: `global` < `org:<name>` < `repo:<name>` (a folder with no git repo gets `dir:<folder>` in that place). Each memory has exactly one; a session sees global
 plus its own org and repo. Derived from the path (`~/Projects/speechify/**` → `org:speechify`,
 `~/Projects/wywallet-full/**` → `org:wywallet`, else `org:side-projects`). A prompt that names another repo
 pulls that scope in at prompt time, because desktop sessions routinely run in one folder while the work

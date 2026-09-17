@@ -113,5 +113,6 @@ session start, and guardrails when a prompt is about to do something risky.
   prompt hook, or a recall), passing your session id as `session` so the report records which account
   it came from. `not_used` is a valid answer and costs the memory nothing. A memory that is never contradicted and
   never confirmed is dead weight.
-- `scope` is one level: `repo:<name>`, `org:speechify` / `org:wywallet` / `org:side-projects`, or `global`.
+- `scope` is one level: `repo:<name>` (or `dir:<folder>` for a folder with no git repo), `org:speechify` / `org:wywallet` /
+  `org:side-projects`, or `global`.
   Session start prints the scopes to use.

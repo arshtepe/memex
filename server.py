@@ -181,7 +181,7 @@ FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "pro
           "created_at", "last_verified_at", "expires_at", "updated_at",
           "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
           "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load", "category", "skill",
-          "ages", "breaks_when")
+          "ages", "breaks_when", "when_ok")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -468,6 +468,49 @@ def near_duplicates(kind: str, trigger: str, rule: str, exclude: str | None = No
 
 
 # ---- core operations ---------------------------------------------------------
+# What makes a memory hard to use, checked when it is written (a nudge back) and every day over the whole store
+# (GET /lessons/hygiene, tools/memory_hygiene.py, daily review). On 2026-09-17 a manual review found 178 memories with
+# no `ages` class, 22 imported memories whose WHEN was a title the selector could not match to a task, and three 6k-char
+# rules cut off mid-sentence: all fixable by rule, none caught when written.
+SITUATION_STARTS = ("when", "whenever", "before", "after", "while", "about", "any", "anything", "a", "an", "the",
+                    "need", "needing", "artem", "user", "users", "someone", "if", "on", "during", "once", "every",
+                    "each", "for", "in", "at", "from", "to", "with", "choosing", "deciding", "just", "you", "your")
+# a symptom a session is looking at is a situation too: "cloud-sql-proxy fails with ...", "CI prints ...", "X returns ..."
+SYMPTOM = re.compile(r"\b(fails?|failing|failed|prints?|returns?|returned|throws?|errors?|crash(es|ed)?|stalls?|"
+                     r"restarts?|killed|hangs?|shows?|not (arriving|working|loading|found)|is (down|slow|missing)|"
+                     r"times? out|timed out|refuses?|rejects?|breaks?)\b", re.I)
+RULE_MAX_CHARS = int(os.environ.get("LESSONS_RULE_MAX_CHARS", "2500"))
+
+
+def when_problem(trigger: str) -> str:
+    """"" when the WHEN reads as a situation someone is in, else why it reads like a title. A title ("Local SVG demo —
+    OmniSVG on the 3090", "Key research findings on X") names a topic; the selector matches WHEN against a task, and a
+    task is something a session is about to do or is seeing."""
+    t = " ".join((trigger or "").split())
+    if len(t) < 25:
+        return "too short to describe a situation"
+    words = re.findall(r"[A-Za-z']+", t)
+    first = words[0].lower() if words else ""
+    if first in ("never", "always", "don't", "do", "dont", "start", "close", "carry", "use", "avoid", "keep", "stop"):
+        return f"is a rule, not a situation (starts with {words[0]!r}): move the instruction to DO and say when it applies"
+    if first.endswith("ing") or first in SITUATION_STARTS or SYMPTOM.search(" ".join(t.split()[:14])):
+        return ""
+    return f"reads like a title (starts with {words[0]!r}): say what a session is doing or seeing when it applies"
+
+
+def when_hash(trigger: str | None) -> str:
+    return hashlib.sha1((trigger or "").encode()).hexdigest()[:12]
+
+
+def rule_problem(rule: str) -> str:
+    r = rule or ""
+    if re.search(r"\[truncated at \d+ chars", r):
+        return "cut off at import: keep what a session needs and drop the rest"
+    if len(r) > RULE_MAX_CHARS:
+        return f"{len(r)} chars (over {RULE_MAX_CHARS}): every delivery costs that much context; split or trim it"
+    return ""
+
+
 def ages_of(kind: str, ages: str | None) -> str:
     """The class given, else the kind's prior (right about two thirds of the time; the session is asked to say)."""
     a = (ages or "").strip().lower()
@@ -1021,9 +1064,12 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
                 + "\n\n".join(fmt(d) for d in res))
     tail = ""
     if not ages:
-        tail = (f"\n\nAges as `{res['ages']}` (from the kind, not from you). If that is wrong, or you can say what "
-                f"would make it wrong, supersede it with ages/breaks_when: {RECHECK_DAYS.get(res['ages']) or 'never'}"
+        tail = (f"\n\nAges as `{res['ages']}` (from the kind, not from you). If that is wrong, set it with "
+                f"lesson_classify(id, ages, breaks_when): {RECHECK_DAYS.get(res['ages']) or 'never'}"
                 f" days of not being confirmed is when it starts arriving with a re-check warning.")
+    problems = [p for p in (when_problem(trigger), rule_problem(rule)) if p] if res["kind"] != "note" else []
+    if problems:
+        tail += ("\n\nFix before moving on (lesson_supersede with the same content): " + "; ".join(problems) + ".")
     return f"Recorded {res['id']} ({res['kind']}, scope {res['scope']}, {prov_label(res)}).\n\n{fmt(res)}{tail}"
 
 
@@ -1106,6 +1152,30 @@ def lesson_delivery(id: str, on: list[str] | None = None, mode: str = "after", l
     events.note(id=mid[:8], on=l.get("on"), on_mode=l.get("on_mode"), load=l.get("load"))
     where = (f"at {', '.join(l['on'])} ({l.get('on_mode') or 'after'})" if l.get("on") else "at session start")
     return f"{mid[:8]}: shown {where}" + (", as one line" if l.get("load") == "index" and not l.get("on") else "") + "."
+
+
+@mcp.tool()
+@safe
+def lesson_classify(id: str, ages: str = "", breaks_when: str = "", when_ok: bool = False) -> str:
+    """Change a memory's metadata in place: its text, id, feedback and history stay as they are.
+    ages: durable | source-bound | snapshot | historical (see lesson_record for the rubric). breaks_when: in words, what
+    would make it false. when_ok=true: its WHEN was flagged by the hygiene check but reads fine as a situation, so do not
+    flag it again until the WHEN changes. To change what a memory says, use lesson_supersede."""
+    mid = current_version(resolve_id(id))
+    fields = {}
+    if (ages or "").strip():
+        fields["ages"] = ages_of("", ages)
+    if breaks_when.strip():
+        fields["breaks_when"] = breaks_when.strip()[:400]
+    if when_ok:
+        fields["when_ok"] = when_hash(get_lesson(mid).get("trigger"))
+    if not fields:
+        raise ValueError(f"nothing to change: pass ages ({', '.join(AGES)}), breaks_when or when_ok")
+    cls = fields.get("ages")
+    l = patch(mid, **fields)
+    events.note(id=mid[:8], ages=cls, when_ok=bool(when_ok) or None)
+    return (f"{mid[:8]}: ages {l.get('ages') or 'unset'}" + (f", breaks when {l['breaks_when']}" if l.get("breaks_when") else "")
+            + (", WHEN accepted" if when_ok else "") + ".")
 
 
 # Stop-hook check-in asks: 8-char id -> (session, account, time). A session started before `session` existed on
@@ -1997,6 +2067,39 @@ async def skills_sync_route(request: Request) -> Response:
         plan = await asyncio.to_thread(do_skill_sync, b.get("skills") or [], bool(b.get("apply")))
         events.note(**{k: len(v) for k, v in plan.items()})
         return JSONResponse(plan)
+
+
+@mcp.custom_route("/lessons/hygiene", methods=["GET"])
+async def lessons_hygiene(request: Request) -> Response:
+    """tools/memory_hygiene.py and the daily review: what in the store needs a judgement to fix. Nothing here is fixed
+    by rule; each item says what to decide. ?limit caps each list (default 60)."""
+    try:
+        limit = max(1, min(500, int(request.query_params.get("limit") or 60)))
+    except ValueError:
+        limit = 60
+    with events.span("http.lessons_hygiene"):
+        rows = await asyncio.to_thread(all_lessons, None, "active", None)
+        rows = [l for l in rows if l["kind"] != "note"]
+        known = ("repo:", "org:", "dir:")
+        brief = lambda l, **kw: {"id": l["id"][:8], "kind": l["kind"], "scope": l["scope"],  # noqa: E731
+                                  "trigger": (l.get("trigger") or "")[:160], **kw}
+        recent_cut = (now_dt() - dt.timedelta(days=2)).isoformat()
+        out = {
+            "unclassified": [brief(l, rule=(l.get("rule") or "")[:400]) for l in rows if not l.get("ages")],
+            "when_titles": [brief(l, why=when_problem(l.get("trigger")), rule=(l.get("rule") or "")[:400])
+                            for l in rows if when_problem(l.get("trigger")) and l.get("when_ok") != when_hash(l.get("trigger"))],
+            "long_rules": [brief(l, why=rule_problem(l.get("rule")), chars=len(l.get("rule") or ""))
+                           for l in rows if rule_problem(l.get("rule"))],
+            "odd_scopes": [brief(l) for l in rows if l["scope"] != "global" and not l["scope"].startswith(known)],
+            # changed in the last two days: read each for a WHEN, DO and NOT that disagree with each other
+            "recent_changes": [brief(l, rule=l.get("rule") or "", wrong_prior=l.get("wrong_prior") or "")
+                               for l in rows if (l.get("updated_at") or l.get("created_at") or "") >= recent_cut],
+        }
+        counts = {k: len(v) for k, v in out.items()}
+        out = {k: v[:limit] for k, v in out.items()}
+        out["counts"] = counts
+        events.note(**counts)
+        return JSONResponse(out)
 
 
 @mcp.custom_route("/lessons/aging", methods=["GET"])

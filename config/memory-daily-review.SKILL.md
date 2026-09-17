@@ -83,6 +83,29 @@ live store: it changes nothing by itself.
 Also look at memories whose class looks wrong (a standing rule marked `snapshot`, a one-off measurement marked
 `durable`): the class is part of the memory, so fix it in the same supersede.
 
+## Step 3c: memory hygiene
+
+    python3 ~/.claude/lessons-mem0/tools/memory_hygiene.py
+
+It lists what in the store needs a judgement: memories with no `ages` class, WHENs that read like a title or hold the
+rule instead of the situation, rules over the length limit or cut off at import, odd scopes, and memories written or
+changed in the last two days. Work through it in this run, within these daily caps, oldest problems first:
+
+- **unclassified** (up to 40): decide the class with the rubric in `lesson_record`'s description (the counterfactual
+  question: what would have to change for this to stop being true?) and apply it with `lesson_classify(id, ages,
+  breaks_when)`. This changes metadata only: no new id, no history lost. Do not supersede just to classify.
+- **when_titles** (up to 10): rewrite the WHEN as the situation a session is in when the memory applies, keeping DO
+  word for word (`lesson_supersede` with the same rule and a new trigger). If the WHEN already reads as a situation
+  (the check is a heuristic), `lesson_classify(id, when_ok=true)` so it is not listed again.
+- **long_rules** (up to 5): trim to what a session needs to act, keeping every fact and source that matters
+  (`lesson_supersede`). A cut-off imported memory keeps its WHY pointing at the original file.
+- **odd_scopes**: fix the scope. `dir:<folder>` is a valid scope (a folder with no git repo), not an odd one.
+- **recent_changes** (all): read WHEN, DO and NOT of each together. A NOT that forbids what DO allows, or a WHEN the DO
+  cannot apply to, is a contradiction: fix it with a supersede. On 2026-09-15 a prod-token memory whose NOT forbade
+  what its WHEN allowed made a session ask again for something Artem had already approved.
+
+Report the counts before and after in Step 6 under `## Hygiene`.
+
 ## Step 4: update the memory store (apply, do not wait)
 
 Apply at most 20 changes per run: `lesson_supersede` for changes, `lesson_record` for new memories. Never delete: a
@@ -123,6 +146,7 @@ Replace the `## What to improve` section at the end of `reports/<yesterday>.md` 
 - `## Corrections yesterday`: one line each: session, what Artem corrected, and what you did (updated <id>, recorded
   <id>, already covered and in context).
 - `## Changes made`: one line per change: old id -> new id (or new id), what changed, the source you checked.
+- `## Hygiene`: the worklist counts before and after, and one line per WHEN rewrite, trim or contradiction fixed.
 - `## Aged out`: the sweep's counts (looked at / still true / failed / cannot check), and one line per memory whose
   CHECK failed saying what you did about it.
 - `## Ready to merge`: branch, what it fixes, the last line of `tests/run.sh` (or "nothing prepared").
@@ -133,7 +157,7 @@ broken, what is ready to merge. A few sentences plus a short list.
 
 ## Constraints
 
-- Allowed writes: the two report files, `tools/sync_skills.py --apply` in Step 1, `lesson_supersede` and `lesson_record` within Step 4, the review worktree and its
+- Allowed writes: the two report files, `tools/sync_skills.py --apply` in Step 1, `lesson_supersede`, `lesson_record` and `lesson_classify` within Steps 3c and 4, the review worktree and its
   branch, and the test server that `tests/run.sh` starts. Nothing else. (`tools/volatile_sweep.py` in Step 3b writes
   nothing and runs only read-only commands.)
 - Never edit `~/.claude/lessons-mem0` directly, `CLAUDE.md`, settings, or the live Docker stack; never deploy or merge.
