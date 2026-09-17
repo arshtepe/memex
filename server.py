@@ -181,7 +181,7 @@ FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "pro
           "created_at", "last_verified_at", "expires_at", "updated_at",
           "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
           "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load", "category", "skill",
-          "ages", "breaks_when", "when_ok")
+          "ages", "breaks_when", "when_ok", "ages_source")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -364,7 +364,10 @@ def fmt(l: dict, brief: bool = False) -> str:
              f"  WHEN:  {l['trigger']}",
              f"  {label + ':':6s} {l['rule']}"]
     if l.get("wrong_prior"):
-        lines.append(f"  NOT:   {l['wrong_prior']}")
+        # Was "NOT:", which reads as a prohibition: a session and a reviewer model both took "NOT: never drive prod" as
+        # an order, while it records the belief that proved false (2026-09-15 re-ask for an approved prod token,
+        # 2026-09-17 contradiction scan). Say what it is.
+        lines.append(f"  WRONG: {l['wrong_prior']} (a belief that proved false: do not act on it)")
     if l.get("verify"):
         lines.append(f"  CHECK: {l['verify']}")
     if l.get("evidence") and not brief:
@@ -531,7 +534,8 @@ def unconfirmed_days(l: dict) -> float | None:
 def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tags: list[str],
               verify: str = "", force: bool = False, expires_at: str | None = None,
               provenance: str = "observed", wrong_prior: str = "", status: str = "active",
-              category: str | None = None, ages: str | None = None, breaks_when: str = "") -> dict | list[dict]:
+              category: str | None = None, ages: str | None = None, breaks_when: str = "",
+              ages_source: str | None = None) -> dict | list[dict]:
     if kind not in KINDS:
         raise ValueError(f"kind must be one of: {', '.join(KINDS)}")
     category = check_category(category, canonical_scope(scope))
@@ -560,6 +564,9 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
         "times_recalled": 0, "times_helped": 0, "times_contradicted": 0, "status": status,
         "superseded_by": "", "created_at": ts, "last_verified_at": ts, "expires_at": expires_at or "",
         "category": category, "ages": ages_of(kind, ages), "breaks_when": breaks_when.strip(),
+        # "kind" = the kind's default, nobody judged it; "session" = the writer said; "review" = lesson_classify.
+        # Without this a defaulted class looks decided and never reaches the hygiene worklist.
+        "ages_source": ages_source or ("session" if ages else "kind"),
     }
     res = memory.add([{"role": "user", "content": memory_text(kind, trigger, rule)}],
                      user_id=USER, metadata=md, infer=False)
@@ -828,6 +835,7 @@ def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: 
                       provenance=provenance or old["provenance"],
                       wrong_prior=wrong_prior if wrong_prior is not None else (old["wrong_prior"] or ""),
                       category=category or old["category"], ages=ages or old.get("ages"),
+                      ages_source="session" if ages else (old.get("ages_source") or "unknown") if old.get("ages") else "kind",
                       breaks_when=breaks_when if breaks_when is not None else (old.get("breaks_when") or ""))
     # A replacement keeps what the old version earned from feedback (never below the starting value): folding a
     # session's "worth adding" note into d79a1666 on 2026-09-10 otherwise reset its 0.80 to 0.50. Recalls and the
@@ -1165,6 +1173,7 @@ def lesson_classify(id: str, ages: str = "", breaks_when: str = "", when_ok: boo
     fields = {}
     if (ages or "").strip():
         fields["ages"] = ages_of("", ages)
+        fields["ages_source"] = "review"
     if breaks_when.strip():
         fields["breaks_when"] = breaks_when.strip()[:400]
     if when_ok:
@@ -2085,15 +2094,18 @@ async def lessons_hygiene(request: Request) -> Response:
                                   "trigger": (l.get("trigger") or "")[:160], **kw}
         recent_cut = (now_dt() - dt.timedelta(days=2)).isoformat()
         out = {
-            "unclassified": [brief(l, rule=(l.get("rule") or "")[:400]) for l in rows if not l.get("ages")],
+            # a class nobody decided: no class, the kind's default, or a legacy one whose origin is unknown
+            "unclassified": [brief(l, rule=(l.get("rule") or "")[:400], ages=l.get("ages"))
+                             for l in rows if l.get("ages_source") not in ("session", "review")],
             "when_titles": [brief(l, why=when_problem(l.get("trigger")), rule=(l.get("rule") or "")[:400])
                             for l in rows if when_problem(l.get("trigger")) and l.get("when_ok") != when_hash(l.get("trigger"))],
             "long_rules": [brief(l, why=rule_problem(l.get("rule")), chars=len(l.get("rule") or ""))
                            for l in rows if rule_problem(l.get("rule"))],
             "odd_scopes": [brief(l) for l in rows if l["scope"] != "global" and not l["scope"].startswith(known)],
-            # changed in the last two days: read each for a WHEN, DO and NOT that disagree with each other
+            # written in the last two days (a supersede writes a new record, so text changes land here; feedback and
+            # recall counters do not): read each for a WHEN, DO and WRONG belief that disagree with each other
             "recent_changes": [brief(l, rule=l.get("rule") or "", wrong_prior=l.get("wrong_prior") or "")
-                               for l in rows if (l.get("updated_at") or l.get("created_at") or "") >= recent_cut],
+                               for l in rows if (l.get("created_at") or "") >= recent_cut],
         }
         counts = {k: len(v) for k, v in out.items()}
         out = {k: v[:limit] for k, v in out.items()}

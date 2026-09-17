@@ -193,6 +193,26 @@ class Hygiene(unittest.TestCase):
         self.assertEqual(got["when_ok"], server.when_hash(l["trigger"]))
         self.assertNotEqual(got["when_ok"], server.when_hash(l["trigger"] + " changed"))
 
+    def test_a_wrong_belief_is_shown_as_wrong_not_as_an_order(self):
+        l = server.do_record("finding", f"About to render a wrong belief {time.time()}", "prod reads are allowed", "unit test",
+                             "repo:test", [], force=True, wrong_prior="never read prod")
+        text = server.fmt(server.get_lesson(l["id"]))
+        self.assertIn("WRONG: never read prod (a belief that proved false: do not act on it)", text)
+        self.assertNotIn("NOT:", text)
+
+    def test_a_defaulted_class_stays_on_the_worklist_until_someone_decides(self):
+        l = server.do_record("finding", f"About to check ages source {time.time()}", "rule", "unit test", "repo:test", [],
+                             force=True)
+        self.assertEqual((l["ages"], l["ages_source"]), ("source-bound", "kind"))
+        new = server.do_supersede(l["id"], "rule v2", None, "unit test", None)
+        self.assertEqual(new["ages_source"], "kind", "a supersede that names no class does not make the default a decision")
+        server.lesson_classify(new["id"], "durable")
+        self.assertEqual(server.get_lesson(new["id"])["ages_source"], "review")
+        told = server.do_record("finding", f"About to check told ages {time.time()}", "rule", "unit test", "repo:test", [],
+                                force=True, ages="snapshot")
+        self.assertEqual(told["ages_source"], "session")
+        self.assertEqual(server.do_supersede(told["id"], "rule v2", None, "unit test", None)["ages_source"], "session")
+
     def test_record_nudges_about_a_title_when(self):
         out = server.lesson_record(f"Widget pipeline notes {time.time()}", "rule text", "unit test", kind="finding",
                                    scope="repo:test", force=True, ages="source-bound")

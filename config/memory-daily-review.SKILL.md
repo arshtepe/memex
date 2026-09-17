@@ -91,7 +91,7 @@ It lists what in the store needs a judgement: memories with no `ages` class, WHE
 rule instead of the situation, rules over the length limit or cut off at import, odd scopes, and memories written or
 changed in the last two days. Work through it in this run, within these daily caps, oldest problems first:
 
-- **unclassified** (up to 40): decide the class with the rubric in `lesson_record`'s description (the counterfactual
+- **unclassified** (up to 40): memories whose class nobody decided (no class, or the kind's default). Decide the class with the rubric in `lesson_record`'s description (the counterfactual
   question: what would have to change for this to stop being true?) and apply it with `lesson_classify(id, ages,
   breaks_when)`. This changes metadata only: no new id, no history lost. Do not supersede just to classify.
 - **when_titles** (up to 10): rewrite the WHEN as the situation a session is in when the memory applies, keeping DO
@@ -100,8 +100,9 @@ changed in the last two days. Work through it in this run, within these daily ca
 - **long_rules** (up to 5): trim to what a session needs to act, keeping every fact and source that matters
   (`lesson_supersede`). A cut-off imported memory keeps its WHY pointing at the original file.
 - **odd_scopes**: fix the scope. `dir:<folder>` is a valid scope (a folder with no git repo), not an odd one.
-- **recent_changes** (all): read WHEN, DO and NOT of each together. A NOT that forbids what DO allows, or a WHEN the DO
-  cannot apply to, is a contradiction: fix it with a supersede. On 2026-09-15 a prod-token memory whose NOT forbade
+- **recent_changes** (all): read WHEN, DO and WRONG of each together. WRONG is the belief that proved false, so a
+  WRONG line saying "never X" beside a DO allowing X is consistent, not a contradiction. A DO that gives two orders that
+  cannot both be followed, or a WHEN the DO cannot apply to, is a contradiction: fix it with a supersede. On 2026-09-15 a prod-token memory whose NOT forbade
   what its WHEN allowed made a session ask again for something Artem had already approved.
 
 Report the counts before and after in Step 6 under `## Hygiene`.
