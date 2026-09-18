@@ -174,6 +174,7 @@ class Select(unittest.TestCase):
     def setUp(self):
         fake_llm.control(reset=True)
         selector._breaker.update({"fails": 0, "open_until": 0.0})
+        selector._box["woke"] = 0.0
         selector.invalidate()
 
     def ask(self, **kw):
@@ -615,6 +616,7 @@ class Box(unittest.TestCase):
         fake_llm.start()
         fake_llm.control(reset=True)
         selector._breaker.update({"fails": 0, "open_until": 0.0})
+        selector._box["woke"] = 0.0
         selector._set_box(True)
         self.addCleanup(lambda: (fake_llm.start(), fake_llm.control(reset=True), selector._set_box(True)))
 
@@ -650,6 +652,38 @@ class Box(unittest.TestCase):
         self.assertIsNone(selector.select("about to push", ["repo:test"], lambda: ROWS, purpose="prompt", timeout=20))
         self.assertLess(time.time() - t, 2.5)
         self.assertFalse(selector.box_state()["up"])
+
+    def test_an_unloaded_box_is_asked_to_load_and_comes_back(self):
+        """2026-09-17: the box answered but had unloaded its model, the probe only lists models, and it stayed down
+        for two days while every prompt fell back to the shortlist."""
+        fake_llm.control(mode="unloaded")
+        self.assertFalse(selector.probe())
+        self.assertEqual(selector.box_state()["reason"], "no model loaded")
+        n = len(fake_llm.requests())
+        fake_llm.control(mode="ids", ids=["aaaa1111"])      # stands in for LM Studio JIT-loading on the request
+        self.assertTrue(selector.wake())
+        self.assertEqual(len(fake_llm.requests()), n + 1, "the wake is one request, not a retry loop")
+        self.assertTrue(selector.box_state()["up"])
+
+    def test_a_wake_is_rate_limited_and_only_for_an_unloaded_box(self):
+        fake_llm.control(mode="unloaded")
+        selector.probe()
+        n = len(fake_llm.requests())
+        self.assertFalse(selector.wake(), "the box is still unloaded after the wake")
+        self.assertEqual(len(fake_llm.requests()), n + 1)
+        self.assertFalse(selector.wake(), "within WAKE_EVERY: no second request")
+        self.assertEqual(len(fake_llm.requests()), n + 1)
+        selector._box["woke"] = 0.0
+        selector._box["reason"] = "unreachable"             # nothing to wake: a box that is off or asleep
+        self.assertFalse(selector.wake())
+        self.assertEqual(len(fake_llm.requests()), n + 1)
+
+    def test_a_failed_wake_leaves_the_breaker_alone(self):
+        fake_llm.control(mode="unloaded")
+        selector.probe()
+        fake_llm.control(mode="error", status=400, loaded=[])
+        self.assertFalse(selector.wake())
+        self.assertEqual(selector._breaker["fails"], 0, "a wake nobody waits on must not open the breaker")
 
     def test_recovery_reopens_the_path(self):
         fake_llm.control(mode="unloaded")

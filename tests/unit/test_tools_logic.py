@@ -89,6 +89,40 @@ class StopHookPatterns(unittest.TestCase):
         self.assertEqual(h["outage_blocks"], {"index": 1, "reminder": 1})
         self.assertEqual(h["last_error"], "timed out")
 
+    def test_skipped_calls_are_not_failures_and_a_down_box_is_named(self):
+        """2026-09-17 reported '0 ok, 0 failed' on a day the box was down with no model loaded: nothing in the line
+        said whether the selector was unused or unreachable, and on 09-16 the 46 calls it never attempted were
+        counted as failures."""
+        import tempfile
+        rows = [{"ts": "2026-09-16T12:00:00+00:00", "event": "selector.call", "ok": True},
+                {"ts": "2026-09-16T13:31:42+00:00", "event": "selector.box", "state": "down",
+                 "reason": "no model loaded"},
+                {"ts": "2026-09-17T03:00:00+00:00", "event": "selector.call", "ok": False,
+                 "skipped": "box_down", "error": "box down"},
+                {"ts": "2026-09-17T03:05:00+00:00", "event": "selector.call", "ok": False,
+                 "skipped": "breaker_open", "error": "breaker open"},
+                {"ts": "2026-09-17T04:00:00+00:00", "event": "http.prompt", "outage_block": "shortlist"}]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
+            fh.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        try:
+            h = daily_review.selector_health("2026-09-17", [fh.name])
+        finally:
+            os.unlink(fh.name)
+        self.assertEqual((h["calls_ok"], h["calls_failed"]), (0, 0), "a call never attempted is not a failure")
+        self.assertEqual(h["calls_skipped"], {"box_down": 1, "breaker_open": 1})
+        self.assertEqual(h["box"], {"state": "down", "reason": "no model loaded",
+                                    "since": "2026-09-16T13:31:42+00:00"})
+        store = {"active": 1, "by_kind": {}, "recalls": 0, "helped": 0, "contradicted": 0, "feedback_rate": 0.0,
+                 "at_default_conf": 0, "in_flight_findings": [], "duplicate_pairs": [], "never_recalled": [],
+                 "numeric_without_verify": []}
+        sess = {"sessions": 0, "injections": 0, "injections_by_trigger": {}, "injection_tokens": 0,
+                "lessons_tool_calls": {}, "stop_blocks": 0, "stop_blocks_still_valid": 0,
+                "repeated_within_session": {}, "selector": h}
+        line = next(x for x in daily_review.render("2026-09-17", store, sess, {}, "").splitlines()
+                    if "selector calls" in x)
+        self.assertIn("box down (no model loaded) since 2026-09-16", line)
+        self.assertIn("never attempted", line)
+
     def test_checkins_are_not_counted_as_blocks(self):
         self.assertEqual(daily_review.stop_message_kind("Stop hook feedback:\nMemory check-in, asked once per memory."), "checkin")
         self.assertEqual(daily_review.stop_message_kind("Stop hook feedback:\nBefore finishing: your report says"), "block")

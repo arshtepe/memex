@@ -154,7 +154,14 @@ MIN_CONF = float(os.environ.get("LESSONS_SELECTOR_MIN_CONF", "0.30"))
 PROBE_EVERY_UP = float(os.environ.get("LESSONS_SELECTOR_PROBE_UP", "60"))
 PROBE_EVERY_DOWN = float(os.environ.get("LESSONS_SELECTOR_PROBE_DOWN", "15"))
 CONNECT_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_CONNECT_TIMEOUT", "1.5"))
-_box = {"up": True, "reason": "", "since": time.time(), "outage": 0.0, "checked": 0.0}
+# A box that answers but has unloaded its model never comes back on its own: the probe only LISTS models, so it
+# sees "no model loaded" forever while LM Studio waits for a request to JIT-load one. Measured 2026-09-17: the box
+# went up at 14:46:37 and down again at 14:47:37 (one probe interval), and the selector then made zero calls all
+# day while 97 prompts fell back to the shortlist. So when that is the only thing wrong, ask for the load: one
+# tiny completion, from the background probe only, at most every WAKE_EVERY seconds.
+WAKE_EVERY = float(os.environ.get("LESSONS_SELECTOR_WAKE_EVERY", "600"))
+WAKE_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_WAKE_TIMEOUT", "180"))   # a cold load can take minutes
+_box = {"up": True, "reason": "", "since": time.time(), "outage": 0.0, "checked": 0.0, "woke": 0.0}
 REBUILD_DELAY = float(os.environ.get("LESSONS_SELECTOR_REBUILD_DELAY", "3"))   # batch a burst of writes
 INDEX_TTL = float(os.environ.get("LESSONS_SELECTOR_INDEX_TTL", "900"))   # 15 min
 TRIGGER_CHARS = int(os.environ.get("LESSONS_SELECTOR_TRIGGER_CHARS", "150"))
@@ -527,6 +534,29 @@ def probe() -> bool:
     up, reason = check_model(current())
     _set_box(up, reason)
     return up
+
+
+def unloaded(reason: str) -> bool:
+    """Is the box's only problem that nothing is loaded? Both wordings come from check_model()."""
+    return reason == "no model loaded" or reason.endswith(" not loaded")
+
+
+def wake() -> bool:
+    """A box that answers but holds no model: request a completion so it JIT-loads one, then re-probe. Background
+    only (it can block for minutes), rate-limited, and it never touches the breaker: a failed wake leaves the box
+    exactly as down as it already was."""
+    if _box["up"] or not unloaded(_box["reason"]) or time.time() - _box["woke"] < WAKE_EVERY:
+        return False
+    m = current()
+    if m["provider"] == "anthropic" or not reachable(m):
+        return False
+    _box["woke"] = time.time()
+    t0 = time.perf_counter()
+    got = _post("reply with the word ok", "wake", WAKE_TIMEOUT, m) is not None
+    if events:
+        events.emit("selector.box", state="wake", ok=got, model=m["name"],
+                    ms=round((time.perf_counter() - t0) * 1000))
+    return got and probe()
 
 
 def _warm_model(m: dict) -> bool:
@@ -982,7 +1012,7 @@ def start_keeper(loader) -> None:
             time.sleep(PROBE_EVERY_UP if _box["up"] else PROBE_EVERY_DOWN)
             try:
                 serving = current()
-                if not probe():
+                if not probe() and not wake():
                     failover(_box["reason"], serving)   # still down: keep looking down the list, a cycle at a time
                 promote_check()                   # serving a lower model: now and then look back up (PROMOTE_EVERY)
             except Exception as e:  # noqa: BLE001

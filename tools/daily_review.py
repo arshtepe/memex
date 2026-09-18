@@ -296,11 +296,19 @@ def suggested_edits(points: list[dict], since: str) -> list[dict]:
 def selector_health(day: str, paths: list[str] | None = None) -> dict:
     """The prompt-time selector's calls on `day` and its last success up to the end of that day. Its outage block has
     its own header, so the injection count above cannot show an outage: the box was unreachable from 2026-09-11 16:11Z
-    and the 09-12 report still read 'prompt-time injections: 1'."""
-    ok, failed, last_ok, last_error, outage_blocks = 0, 0, None, None, collections.Counter()
+    and the 09-12 report still read 'prompt-time injections: 1'.
+
+    Two distinctions the 2026-09-17 report could not make. A call the selector never attempted (breaker open, box
+    down) carries ok=False like a real failure, so counting `not ok` as failed read 86 failures on 09-16 when 40
+    were failures and 46 were skips. And a day with no selector.call lines at all printed '0 ok, 0 failed' with no
+    last error, which does not say whether nothing asked or nothing answered: `box` carries the last selector.box
+    state up to the end of the day, so the report can say the box was down and since when."""
+    ok, failed, skipped, last_ok, last_error = 0, 0, collections.Counter(), None, None
+    outage_blocks, box = collections.Counter(), None
     for f in paths if paths is not None else glob.glob(os.path.join(ROOT, "logs", "events.jsonl*")):
         for l in open(f, errors="ignore"):
-            if l[8:18] > day or ('"selector.call"' not in l and '"outage_block"' not in l):
+            if l[8:18] > day or ('"selector.call"' not in l and '"selector.box"' not in l
+                                 and '"outage_block"' not in l):
                 continue
             try:
                 e = json.loads(l)
@@ -311,13 +319,19 @@ def selector_health(day: str, paths: list[str] | None = None) -> dict:
                 if e.get("ok") and ts > (last_ok or ""):
                     last_ok = ts
                 if ts[:10] == day:
-                    ok, failed = ok + bool(e.get("ok")), failed + (not e.get("ok"))
-                    if not e.get("ok"):
-                        last_error = e.get("error")
+                    if e.get("skipped"):
+                        skipped[e["skipped"]] += 1
+                    elif e.get("ok"):
+                        ok += 1
+                    else:
+                        failed, last_error = failed + 1, e.get("error")
+            elif e.get("event") == "selector.box":
+                if not box or ts > box["since"]:      # the last state reached by the end of `day`
+                    box = {"state": e.get("state"), "reason": e.get("reason") or "", "since": ts}
             elif ts[:10] == day and e.get("outage_block"):
                 outage_blocks[e["outage_block"]] += 1
-    return {"calls_ok": ok, "calls_failed": failed, "last_ok": last_ok, "last_error": last_error,
-            "outage_blocks": dict(outage_blocks)}
+    return {"calls_ok": ok, "calls_failed": failed, "calls_skipped": dict(skipped), "last_ok": last_ok,
+            "last_error": last_error, "outage_blocks": dict(outage_blocks), "box": box}
 
 
 def feedback_signals(day: str, points: list[dict]) -> dict:
@@ -400,10 +414,19 @@ def render(day: str, store: dict, sess: dict, blocks: dict, verdict: str, fbs: d
           f"correct: {sess['stop_blocks_still_valid']}); memory check-in asks: {sess.get('stop_checkins', 0)}"]
     sel = sess.get("selector")
     if sel:
-        down = sel["calls_failed"] and not sel["calls_ok"]
-        L.append(f"- {'**' if down else ''}selector calls: {sel['calls_ok']} ok, {sel['calls_failed']} failed"
-                 f"{'**' if down else ''}; last success {sel['last_ok'] or 'never'}; outage blocks sent: "
-                 f"{sel['outage_blocks'] or 'none'}" + (f"; last error: {sel['last_error']}" if sel["last_error"] else ""))
+        down = not sel["calls_ok"] and (sel["calls_failed"] or sel.get("calls_skipped") or sel.get("outage_blocks"))
+        line = (f"- {'**' if down else ''}selector calls: {sel['calls_ok']} ok, {sel['calls_failed']} failed"
+                + (f", {sum(sel['calls_skipped'].values())} never attempted {sel['calls_skipped']}"
+                   if sel.get("calls_skipped") else "")
+                + f"{'**' if down else ''}; last success {sel['last_ok'] or 'never'}; outage blocks sent: "
+                + f"{sel['outage_blocks'] or 'none'}")
+        box = sel.get("box")
+        if box and box["state"] != "up":
+            # no call at all reads as "nobody asked" unless the report says the box was down and since when
+            line += f"; **box {box['state']}" + (f" ({box['reason']})" if box["reason"] else "") + f" since {box['since']}**"
+        if sel["last_error"]:
+            line += f"; last error: {sel['last_error']}"
+        L.append(line)
     if sess["repeated_within_session"]:
         L.append(f"- **same memory injected twice in one session: {len(sess['repeated_within_session'])}** "
                  f"{list(sess['repeated_within_session'].items())[:5]}")
