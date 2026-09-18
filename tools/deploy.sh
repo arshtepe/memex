@@ -11,7 +11,25 @@ cd "$(dirname "$0")/.."
 # urgent fix, never the compile and unit checks.
 if [ "${1:-}" = "--quick" ]; then tests/run.sh fast; else tests/run.sh; fi || { echo "NOT DEPLOYED: tests failed"; exit 1; }
 python3 -m py_compile server.py selector.py events.py locks.py presence.py pathkey.py resources.py
+
+# Only restart the container when something INSIDE the image changed. Hooks run from the working tree, so a
+# hooks-only change is live the moment it is merged and needs no restart at all. This matters because restarting
+# breaks every session that already holds an MCP connection to this server: on 2026-09-18 the 23:06 restart left a
+# live desktop session unable to call lesson_feedback ("the lessons MCP server is refusing connections"), while
+# sessions started afterwards were fine. The only change that day was in hooks/.
+IMAGE_FILES="server.py selector.py events.py locks.py presence.py pathkey.py resources.py auth.py memory_sync.py \
+policy.json resources.json scopes.json requirements.txt Dockerfile sync"
+STAMP=".last_image_sha"                      # written after each real rebuild; labels cannot be set after creation
+RUNNING_SHA=$(cat "$STAMP" 2>/dev/null || true)
+HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+if [ -n "$RUNNING_SHA" ] && [ "$HEAD_SHA" != "unknown" ] && git cat-file -e "$RUNNING_SHA^{commit}" 2>/dev/null && \
+   git diff --quiet "$RUNNING_SHA" "$HEAD_SHA" -- $IMAGE_FILES 2>/dev/null && \
+   curl -sf -m 2 localhost:8765/health >/dev/null 2>&1; then
+  echo "no image change since ${RUNNING_SHA:0:7} and the server is healthy: hooks are already live, nothing restarted"
+  exit 0
+fi
 docker compose up -d --build lessons >/dev/null 2>&1
+echo "$HEAD_SHA" > "$STAMP"
 for i in $(seq 1 45); do
   if curl -sf -m 2 localhost:8765/health >/dev/null; then echo "deployed: healthy after ${i}s"; exit 0; fi
   sleep 1
