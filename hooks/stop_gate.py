@@ -13,9 +13,12 @@ LESSONS_STOP_GATE_MODE:
     shadow (default)  log the decision; print nothing. stop_check.py and stop_feedback.py keep running as they are.
     on                print the block; replaces those two hooks in settings.json
     off               nothing
-LESSONS_STOP_GATE_ENFORCE (default "H7,H9"): rules that block even in shadow mode, once they have proved themselves.
-H7 and H9 (2026-09-15, 8c0030cc): a session wrote the fix, left it uncommitted and asked before opening the PR, while
-the gate logged would_block in shadow where nobody saw it.
+LESSONS_STOP_GATE_ENFORCE (default ""): rules that block even in shadow mode, once they have proved themselves.
+H7 and H9 were promoted on 2026-09-15 from one incident (8c0030cc) and never measured. A replay of 16 days on
+2026-09-18 judged stop-time blocks wrong in 41 of 48 sampled firings: a rule that INFERS from the transcript that a
+session should not be yielding cannot tell "unfinished" from "the user asked something else", "a watch is already
+armed" or "it is asking a question". H7 and H9 are that kind of inference, so they go back to shadow until their
+precision is measured the way a promotion is supposed to be. Set the variable to enforce them again.
 Fails open.
 """
 from __future__ import annotations  # hooks may run under macOS system python 3.9
@@ -32,7 +35,7 @@ sys.path.insert(0, HERE)
 import completion  # noqa: E402
 
 MODE = os.environ.get("LESSONS_STOP_GATE_MODE", "shadow")
-ENFORCE = {r.strip() for r in os.environ.get("LESSONS_STOP_GATE_ENFORCE", "H7,H9").split(",") if r.strip()}
+ENFORCE = {r.strip() for r in os.environ.get("LESSONS_STOP_GATE_ENFORCE", "").split(",") if r.strip()}
 STATE = os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.join(os.path.dirname(HERE), "state")
 
 

@@ -58,9 +58,6 @@ RULES = {
            "You changed platform services for an implementation task and are finishing with nothing pushed and no PR. "
            "\"Fix it\" means deliver: load the ship-platform-feature skill (Skill tool) and follow it to a green PR. "
            "Opening the PR needs no further go-ahead. If this task should stop before a PR, say why in one line."),
-    "H8": (["32c77ba3", "fd957b7d"],
-           "The turn ends while Greptile is still re-reviewing or below 5/5. Keep going until it is 5/5 and CI has "
-           "settled, or say what blocks it."),
 }
 
 
@@ -123,8 +120,10 @@ def check(turn_actions: list[str], session_actions: list[str], report: str, ask:
             and not any(PUSH.search(a) or PR_CREATE.search(a) for a in session_actions) \
             and not any(NO_PR_WANTED.search(x or "") for x in asks):
         hit("H9", "service edits this session, implementation ask, nothing pushed and no PR")
-    if platform and any(GREPTILE_TRIGGER.search(a) or PR_WATCH.search(a) for a in acts) and PENDING_GREPTILE.search(report or ""):
-        hit("H8", "turn ends with Greptile pending or below 5/5")
+    # H8 retired 2026-09-18. It required the turn to have re-triggered Greptile or armed a watch AND to have said so,
+    # which made it fire on the sessions doing the right thing and reporting it honestly: 10 of the 16 shadow blocks
+    # on 2026-09-17, and the rule the 16-day replay judged wrong in 41 of 48 firings. What was actually missing is
+    # reading the score (the check passes at 4/5), and that belongs where the score is read, not at the stop.
     return hits
 
 

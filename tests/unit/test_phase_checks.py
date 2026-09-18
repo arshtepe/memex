@@ -116,9 +116,11 @@ class RequiredSteps(unittest.TestCase):
         self.assertNotIn("H9", self.rules(["Edit: /Users/a/Projects/wywallet/services/api/x.ts"], ask="fix it",
                                           cwd="/Users/a/Projects/wywallet"), "only the platform repo has this flow")
 
-    def test_greptile_pending_at_stop(self):
+    def test_greptile_pending_at_stop_is_no_longer_a_rule(self):
+        """H8 retired 2026-09-18: it could only fire on a turn that HAD re-triggered Greptile and said so, i.e. on the
+        sessions doing the right thing (10 of 16 shadow blocks on 09-17; 41 of 48 judged wrong in the 16-day replay)."""
         turn = ["Bash: gh pr comment 8555 --body '@greptileai'"]
-        self.assertIn("H8", self.rules(turn, report="Re-triggered; I'll wait past the comment lag."))
+        self.assertNotIn("H8", self.rules(turn, report="Re-triggered; I'll wait past the comment lag."))
 
     def test_rules_need_their_memory(self):
         self.assertEqual(self.rules([SVC, "Bash: git push", "Bash: gh pr create"], active=NONE), [])

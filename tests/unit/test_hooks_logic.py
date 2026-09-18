@@ -117,6 +117,22 @@ class UserPrompt(unittest.TestCase):
         self.assertRegex(out, r"## From memory, before you act\s+- \[cccc3333", "the heading stays with its remaining item")
         self.assertIn("## Your prompt names repo:x", out, "guidance goes along when there is something new")
 
+    def test_compaction_clears_what_the_session_was_shown(self):
+        """Compaction drops the delivered memories out of context, but the seen file kept claiming they were shown, so
+        for the rest of that session they could never be sent again: exactly the long sessions Artem corrects twice."""
+        state = tempfile.mkdtemp()
+        os.environ["LESSONS_HOOK_STATE_DIR"] = state
+        try:
+            path = user_prompt.seen_path("session-A")
+            block = "## From memory, before you act\n\n- [aaaa1111-0000] (lesson) one"
+            self.assertIn("aaaa1111", user_prompt.drop_seen(block, path))
+            self.assertEqual(user_prompt.drop_seen(block, path), "", "second time it is suppressed")
+            os.remove(path)                                  # what session_start does on source=compact
+            self.assertIn("aaaa1111", user_prompt.drop_seen(block, user_prompt.seen_path("session-A")),
+                          "after a compaction the rule can reach the model again")
+        finally:
+            os.environ.pop("LESSONS_HOOK_STATE_DIR", None)
+
 
 class Account(unittest.TestCase):
     def test_detect_reads_names_not_values_and_compares_accounts(self):

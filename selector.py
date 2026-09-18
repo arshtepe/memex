@@ -161,6 +161,11 @@ CONNECT_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_CONNECT_TIMEOUT", "1.5"
 # tiny completion, from the background probe only, at most every WAKE_EVERY seconds.
 WAKE_EVERY = float(os.environ.get("LESSONS_SELECTOR_WAKE_EVERY", "600"))
 WAKE_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_WAKE_TIMEOUT", "180"))   # a cold load can take minutes
+# Off unless Artem turns it on. The box is his RTX 3090, shared with ComfyUI renders and other GPU work, and his
+# standing rule (bf535adf) is not to load a local model while that GPU is busy. This server cannot tell from here:
+# the `gpu` resource covers the Mac, and the PC's own load is not ours to inspect. So the fix ships opt-in, with
+# LESSONS_SELECTOR_WAKE=1 in .env; with it off the box keeps waiting for a human, as it did before.
+WAKE_ENABLED = os.environ.get("LESSONS_SELECTOR_WAKE", "").strip().lower() not in ("", "0", "false", "no")
 _box = {"up": True, "reason": "", "since": time.time(), "outage": 0.0, "checked": 0.0, "woke": 0.0}
 REBUILD_DELAY = float(os.environ.get("LESSONS_SELECTOR_REBUILD_DELAY", "3"))   # batch a burst of writes
 INDEX_TTL = float(os.environ.get("LESSONS_SELECTOR_INDEX_TTL", "900"))   # 15 min
@@ -545,7 +550,7 @@ def wake() -> bool:
     """A box that answers but holds no model: request a completion so it JIT-loads one, then re-probe. Background
     only (it can block for minutes), rate-limited, and it never touches the breaker: a failed wake leaves the box
     exactly as down as it already was."""
-    if _box["up"] or not unloaded(_box["reason"]) or time.time() - _box["woke"] < WAKE_EVERY:
+    if not WAKE_ENABLED or _box["up"] or not unloaded(_box["reason"]) or time.time() - _box["woke"] < WAKE_EVERY:
         return False
     m = current()
     if m["provider"] == "anthropic" or not reachable(m):

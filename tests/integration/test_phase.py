@@ -182,11 +182,13 @@ class StopGate(unittest.TestCase):
         self.assertEqual(again, "")
 
     def test_enforced_rules_block_even_in_shadow_mode(self):
+        """Enforcement is opt-in per rule, and the variable has to name it. H7/H9 were enforced by default from one
+        incident until 2026-09-18, when a 16-day replay judged stop-time blocks wrong in 41 of 48 sampled firings."""
         s = api.sid("K")
         tr = transcript("fix it", [("Edit", {"file_path": PLATFORM + "/services/llm/app/src/a.ts"}),
                                    ("Bash", {"command": "pnpm test"})],
                         report="Full suite green. No PR yet: say the word and I'll open it.")
-        env = dict(ENV, LESSONS_COMPLETION_ACTIVE="all")
+        env = dict(ENV, LESSONS_COMPLETION_ACTIVE="all", LESSONS_STOP_GATE_ENFORCE="H7,H9")
         _, out = run_hook("stop_gate.py", [], {"session_id": s, "transcript_path": tr, "cwd": PLATFORM}, env=env)
         reason = json.loads(out)["reason"]
         self.assertIn("ship-platform-feature", reason)
@@ -194,6 +196,20 @@ class StopGate(unittest.TestCase):
         line = log_line("stop_gate", s, timeout=5)
         self.assertEqual(line["decision"], "blocked")
         self.assertIn("H9", line["enforced"])
+
+    def test_nothing_blocks_at_a_stop_by_default(self):
+        """The shipped default is shadow for every rule: the gate logs what it would have done and prints nothing."""
+        s = api.sid("KS")
+        tr = transcript("fix it", [("Edit", {"file_path": PLATFORM + "/services/llm/app/src/a.ts"}),
+                                   ("Bash", {"command": "pnpm test"})],
+                        report="Full suite green. No PR yet: say the word and I'll open it.")
+        code, out = run_hook("stop_gate.py", [], {"session_id": s, "transcript_path": tr, "cwd": PLATFORM},
+                             env=dict(ENV, LESSONS_COMPLETION_ACTIVE="all"))
+        self.assertEqual((code, out.strip()), (0, ""), "shadow mode says nothing to the session")
+        line = log_line("stop_gate", s, timeout=5)
+        self.assertEqual(line["decision"], "would_block")
+        self.assertIn("H9", line["rules"])
+        self.assertFalse(line.get("enforced"), "no rule is enforced unless the variable names it")
 
     def test_a_rule_citing_a_reworded_memory_still_fires(self):
         # 2026-09-15: superseding 4b899107 and 84135e5f left rule H1 with no active source memory

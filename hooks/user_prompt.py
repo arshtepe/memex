@@ -24,6 +24,7 @@ except (AttributeError, ValueError):
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from patterns import RISK, constraints_in  # noqa: E402
+import budget  # noqa: E402  an oversized block reaches the model as a 2KB preview, so print what fits
 from scopes import mentioned_scopes, org_for, repo_for  # noqa: E402
 import server_auth  # noqa: E402  adds this device's token to memory-server requests
 
@@ -236,7 +237,7 @@ if __name__ == "__main__":
                                    "trigger": "risk" if risk else ("extra_scope" if extra else "all")},
                        timeout=24.0)      # selector may take ~20s on a cold prefix; settings.json allows 30s
             ids_in = set(re.findall(r"- \[([0-9a-f-]{8,})\]", raw))
-            out = drop_seen(raw, seen_path(sess)) if raw.strip() else ""
+            out = budget.fit(drop_seen(raw, seen_path(sess))) if raw.strip() else ""
             ids_out = set(re.findall(r"- \[([0-9a-f-]{8,})\]", out))
             if out.strip():
                 print(out)

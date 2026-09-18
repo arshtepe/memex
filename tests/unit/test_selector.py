@@ -618,7 +618,10 @@ class Box(unittest.TestCase):
         selector._breaker.update({"fails": 0, "open_until": 0.0})
         selector._box["woke"] = 0.0
         selector._set_box(True)
-        self.addCleanup(lambda: (fake_llm.start(), fake_llm.control(reset=True), selector._set_box(True)))
+        was = selector.WAKE_ENABLED
+        selector.WAKE_ENABLED = True     # ships off (Artem's shared GPU); these cover it once he turns it on
+        self.addCleanup(lambda: (fake_llm.start(), fake_llm.control(reset=True), selector._set_box(True),
+                                 setattr(selector, "WAKE_ENABLED", was)))
 
     def test_probe_sees_a_loaded_model(self):
         self.assertTrue(selector.probe())

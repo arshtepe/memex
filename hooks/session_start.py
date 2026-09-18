@@ -19,10 +19,19 @@ except (AttributeError, ValueError):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scopes import org_for, repo_for  # noqa: E402
 from hooklog import Run  # noqa: E402
+import budget  # noqa: E402  Claude Code shows only a preview of an oversized hook block
+
 import account  # noqa: E402
 import server_auth  # noqa: E402  adds this device's token to memory-server requests
 
 SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
+OUT: list = []
+
+
+def emit(text: str) -> None:
+    """Collect; the whole block is trimmed to the hook budget once, at the end."""
+    OUT.append(text)
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 try:
@@ -35,13 +44,26 @@ run = Run("session_start", payload)
 run.set(scope=scope)
 sess = (payload.get("session_id") or "")
 
+# Compaction throws away the delivered memories along with the rest of the context, but the per-session "seen" file
+# remembers them, so every rule already shown becomes undeliverable for the rest of that session. The long sessions
+# where that happens are exactly the ones Artem has to correct twice (2026-09-18 review of 10 days of corrections).
+if (payload.get("source") or "") == "compact":
+    try:
+        from user_prompt import seen_path          # same state dir, same hashing
+        os.remove(seen_path(sess))
+        run.set(seen_reset="compact")
+    except FileNotFoundError:
+        run.set(seen_reset="compact_nothing_seen")
+    except Exception as e:  # noqa: BLE001  never fail a session start over bookkeeping
+        run.set(seen_reset_error=f"{type(e).__name__}: {e}"[:120])
+
 try:
     url = SERVER + "/context?" + urllib.parse.urlencode(
         {"scope": scope, "session": sess, "hook": "session_start", "account": run.rec.get("account") or ""})
     t = time.perf_counter()
     with urllib.request.urlopen(url, timeout=4) as r:
         body = r.read().decode()
-    print(body)
+    emit(body)
     run.set(context_chars=len(body), context_tok_est=len(body) // 4,
             context_ms=round((time.perf_counter() - t) * 1000))
 except Exception as e:
@@ -59,7 +81,7 @@ try:
         mine = ""
         run.set(account_error=f"{type(e).__name__}: {e}"[:200])
     if board.strip() or mine:
-        print("\n## Sessions\n\n" + (mine + "\n\n" if mine else "") + board)
+        emit("\n## Sessions\n\n" + (mine + "\n\n" if mine else "") + board)
     run.set(presence_lines=board.count("\n"))
 except Exception as e:
     run.set(presence_error=f"{type(e).__name__}: {e}"[:200])
@@ -78,7 +100,7 @@ try:
         run.set(gc_ran=True, gc_actions=gc.get("total_actions"))
         if gc.get("total_actions"):
             parts = [f"{len(v)} {k.replace('_', ' ')}" for k, v in gc.items() if isinstance(v, list) and v]
-            print(f"\n_Memory upkeep: {', '.join(parts)}._\n")
+            emit(f"\n_Memory upkeep: {', '.join(parts)}._\n")
 except Exception as e:
     run.set(gc_error=f"{type(e).__name__}: {e}"[:200])
 
@@ -87,7 +109,7 @@ try:
                           cwd, "48", org_for(cwd), payload.get("session_id", "")],
                          capture_output=True, text=True, timeout=15)
     if out.stdout.strip():
-        print(out.stdout)
+        emit(out.stdout)
     run.set(recent_sessions_chars=len(out.stdout or ""))
 except Exception as e:
     run.set(recent_sessions_error=f"{type(e).__name__}: {e}"[:200])
@@ -103,9 +125,15 @@ try:
         if stamp != mtime:
             head = [l for l in open(rep).read().splitlines() if l.startswith("# ")]
             open(seen, "w").write(mtime)
-            print(f"\n_New memory review: {head[0][2:] if head else 'reports/latest.md'} "
+            emit(f"\n_New memory review: {head[0][2:] if head else 'reports/latest.md'} "
                   f"(`cat ~/.claude/lessons-mem0/reports/latest.md`)._\n")
             run.set(report_announced=True)
 except Exception:
     pass
+# Everything above went into OUT. Print it once, trimmed to what Claude Code will actually show the model: an
+# oversized block is persisted to a file and replaced by a ~2,000-byte preview, which on 2026-09-18 meant four
+# sessions started with 2,194 visible bytes of a 62,000-byte block and not one standing rule among them.
+block = budget.fit("\n".join(x for x in OUT if x and x.strip()))
+run.set(collected_chars=sum(len(x) for x in OUT), printed_chars=len(block), printed_cut="did not fit" in block)
 run.done()
+sys.stdout.write(block + "\n")
