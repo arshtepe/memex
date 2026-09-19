@@ -411,6 +411,18 @@ class Categories(unittest.TestCase):
         self.assertEqual(server.do_supersede(l["id"], "rule v2", None, "test", None)["category"], "work",
                          "a supersede keeps the category")
 
+    def test_the_duplicate_threshold_stays_above_the_noise_band(self):
+        """0.85 sat inside nomic's noise band: 21 pairs of deliberately distinct memories scored above it, and
+        one of them refused a real write on 2026-09-19. Genuine rewrites (a memory and the memory that
+        superseded it, 150 pairs) sit at median 0.973 with p5 0.902, so a threshold at or below 0.88 starts
+        refusing legitimate writes again, and one above 0.93 stops catching rewrites (0.95 caught 113 of 150).
+        Re-measure against those two populations if the embedder ever changes: this is a property of the
+        score scale, not a constant."""
+        self.assertGreaterEqual(server.DUPLICATE_SCORE, 0.90,
+                                "below 0.90 the gate refuses memories that are merely on the same topic")
+        self.assertLessEqual(server.DUPLICATE_SCORE, 0.93,
+                             "above 0.93 it stops catching genuine rewrites")
+
 
 if __name__ == "__main__":
     unittest.main()

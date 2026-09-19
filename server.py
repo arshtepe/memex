@@ -148,7 +148,18 @@ thing changed tomorrow, would the advice be wrong, or merely described in differ
   - a number from a run on a date is historical
   - a memory mixing a rule with the mechanism behind it takes the class of the RULE, which is what a session acts on
 `breaks_when` is that answer in a few words ("if Greptile re-runs itself on push", "nothing, it happened")."""
-DUPLICATE_SCORE = 0.85
+# Calibrated 2026-09-19 against the store's own ground truth: a superseded memory and the memory that replaced
+# it ARE the same thing rewritten (150 such pairs), while any two distinct active memories are not (32,131
+# pairs). Scored with the vectors production actually stores, real duplicates sit at median 0.973 (p5 0.902),
+# far above the rest, so the old 0.85 sat inside the noise band and refused legitimate writes:
+#   0.85 -> caught 148/150, wrongly flagged 21     0.90 -> caught 143/150, wrongly flagged 2
+#   0.88 -> caught 146/150, wrongly flagged 5      0.95 -> caught 113/150, wrongly flagged 0
+# Among the 21 were pairs Artem keeps deliberately separate (the two backward-compatibility rules at 0.909;
+# "read GCP logs" vs "give a Logs Explorer link" at 0.915), and one of them blocked a real write on 2026-09-19.
+# A refusal is not fatal (lesson_record takes force=true) but it costs a turn and hides a memory, so prefer
+# missing 7 rewrites in 150 over refusing 21 legitimate writes. Re-calibrate this if the embedder changes:
+# it is a property of nomic-embed-text's score scale, not a universal constant.
+DUPLICATE_SCORE = 0.90
 RECALL_MIN_SCORE = 0.55    # nomic-embed-text: real matches 0.62-0.80; unrelated text reaches 0.55-0.60
 RECALL_MAX_GAP = 0.10      # also drop hits more than this far below the best hit
 GUARDRAIL_MIN_SCORE = 0.60 # prompt-time injection is stricter: only clear matches
