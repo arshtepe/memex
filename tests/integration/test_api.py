@@ -450,8 +450,20 @@ class Outage(unittest.TestCase):
         s = api.sid("O")
         out, took = self.prompt(s)
         self.assertLess(took, 3.0, "a known-down box must not be waited on")
-        self.assertIn("## Memory selector is down: pick from this shortlist yourself", out)
+        self.assertIn("## Memory selector is down: you select the memories yourself", out)
         self.assertIn("this memory server is answering", out, "a session must not read a selector outage as a server outage")
+        # The session is the selector now (2026-09-19: Claude picking from this compact index scored 41/49 on the
+        # eval, the 27B selector 41/45, the cosine shortlist is acted on ~8% of the time). The first outage prompt
+        # points at the index file to read once; the server writes it under /logs and leaves a marker for the hook.
+        self.assertIn("{{MEMORY_INDEX_FILE}}", out, "the first outage prompt tells the session to read the index once")
+        index = os.path.join(ROOT, "logs-test", "memory-index.md")
+        self.assertTrue(os.path.exists(index), "the compact index is written where the host can read it")
+        with open(index) as fh:
+            body = fh.read()
+        self.assertIn(self.finding[:8], body)
+        self.assertIn(self.twin[:8], body)
+        self.assertNotIn(self.pref[:8].join(["- [", "]"]), body, "index lines are not `- [id]` items")
+        self.assertIn("WHEN:", body)
         # Since 2026-09-19 the cosine floor on this path is RECALL_MIN_SCORE, so an obvious match is INJECTED during
         # an outage rather than merely listed; the shortlist then carries only what was not injected.
         self.assertIn("## From memory, before you act", out, "a clear match is delivered, not just listed")
@@ -462,7 +474,18 @@ class Outage(unittest.TestCase):
         self.assertIn("`lesson_record`", again, "later blocks repeat that recording still works")
         self.assertNotIn(f"`{self.finding[:8]}`", again, "a candidate is listed once per session")
         other, _ = self.prompt(api.sid("P"))
-        self.assertIn("pick from this shortlist yourself", other, "every session gets its own")
+        self.assertIn("you select the memories yourself", other, "every session gets its own first block")
+
+    def test_the_prompt_hook_turns_the_index_marker_into_this_machines_path(self):
+        """The server only knows its /logs mount; the hook that runs on the host swaps the marker for the real path,
+        so the session can Read the file. Run the real hook against the test server while the box is down."""
+        code, printed, err = hook("user_prompt.py", {"prompt": "what should I check before deploying the widget",
+                                                     "cwd": ROOT, "session_id": api.sid("H")})
+        self.assertEqual(code, 0, err[-300:])
+        self.assertIn("you select the memories yourself", printed)
+        self.assertNotIn("{{MEMORY_INDEX_FILE}}", printed, "the marker must never reach a session")
+        self.assertIn(os.path.join(ROOT, "logs", "memory-index.md"), printed,
+                      "the path is this checkout's logs dir: the hook computes it from its own location")
 
     def test_strict_similarity_still_delivers_the_obvious_match(self):
         out, _ = self.prompt(api.sid("Q"), text="rotate the outage test signing certificate before it expires")
@@ -482,6 +505,10 @@ class Outage(unittest.TestCase):
 
     def test_recovery_goes_back_to_the_selector(self):
         self.recover()
+        # recover() waits for the box, not the breaker: the outage tests before this one leave it open for up to
+        # BREAKER_OPEN_S, and a prompt inside that window takes the outage path (failed once on a slow run,
+        # 2026-09-19, after passing three times the same day). breaker_closed() is the wait written for this.
+        breaker_closed()
         fake_llm.control(mode="ids", ids=[self.finding[:8]])
         out, _ = self.prompt(api.sid("S"))
         self.assertNotIn("Memory selector is", out)
@@ -492,7 +519,7 @@ class Outage(unittest.TestCase):
         code, out, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "what should I check before deploying the widget",
                                                "transcript_path": ""})
         self.assertEqual(code, 0)
-        self.assertIn("pick from this shortlist yourself", out)
+        self.assertIn("you select the memories yourself", out)
         _, again, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "and the staging widget deploy?", "transcript_path": ""})
         self.assertIn("Memory selector is still down", again)
         self.assertIn("this memory server is answering", again)

@@ -1505,11 +1505,44 @@ def outage_shortlist(text: str, scopes: list[str], exclude: set) -> list[dict]:
     return rows[:OUTAGE_SHORTLIST]
 
 
+# The session as the selector. Measured 2026-09-19 on the 49 eval cases: Claude (Sonnet) picking from this compact
+# index scored 41/49 with 0 wrong picks, against 41/45 for the 27B selector and 34/45 for the Mac-local model, while
+# the cosine shortlist alone is acted on ~8% of the time. The index is ~17k tokens, far past what a hook may print
+# (Claude Code shows ~2k of anything over 10k chars), so it is written to a file the session reads ONCE per outage
+# and then picks from context on every later prompt. Same line shape the eval used: id, kind/scope, WHEN, rule.
+CALLER_INDEX_FILE = os.path.join(events.LOG_DIR, "memory-index.md")
+CALLER_INDEX_MARKER = "{{MEMORY_INDEX_FILE}}"   # the hook swaps in the host path: the server only knows /logs
+
+
+def write_caller_index() -> tuple[str, int]:
+    """Write the compact index for a session to select from; returns (path, line count). Rebuilt on every first
+    outage prompt of a session, never cached: it is one Qdrant scroll and a small file, and a cached copy served a
+    stale store once already (a memory recorded during the outage must be in the index the next session reads)."""
+    rows = [l for l in all_lessons(None, "active", None) if l["kind"] != "note"]
+    rows.sort(key=lambda l: (l["scope"], l["kind"], (l.get("trigger") or "").lower()))
+    label = lambda k: KINDS.get(k, ("DO",))[0]
+    lines = [f"{l['id'][:8]} [{l['kind']}/{l['scope']}] WHEN: {' '.join((l.get('trigger') or '').split())[:90]} | "
+             f"{label(l['kind'])}: {' '.join((l.get('rule') or '').split())[:120]}" for l in rows]
+    body = ("# Memory index for a session selecting for itself while the selector is down\n"
+            f"# {len(lines)} memories, written {now()[:16]}Z. One per line: id [kind/scope] WHEN: situation | rule.\n"
+            "# Read once. On each prompt, pick the ids whose WHEN describes the situation you are in and fetch them with\n"
+            "# lessons_get(ids=[...]); same topic is not enough, and a memory about another project does not apply.\n\n"
+            + "\n".join(lines) + "\n")
+    tmp = CALLER_INDEX_FILE + ".tmp"
+    os.makedirs(os.path.dirname(CALLER_INDEX_FILE), exist_ok=True)
+    with open(tmp, "w") as fh:
+        fh.write(body)
+    os.replace(tmp, CALLER_INDEX_FILE)
+    events.note(caller_index_written=len(lines))
+    return CALLER_INDEX_FILE, len(lines)
+
+
 def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: list[str] | None = None) -> str:
     """When the selector's box is down, the session picks for itself (Artem, 2026-09-11: memory must keep working
-    without LM Studio): the memories closest to this prompt by embedding, one WHEN line each. Each prompt gets the
-    candidates not listed to it yet in this outage; when nothing new is left, a one-line reminder. Lines are not
-    `- [id]` items, so the prompt hook's per-session dedupe never mistakes them for delivered memories."""
+    without LM Studio). The first outage prompt of a session points it at the compact index file to read once,
+    and lists the memories closest to this prompt by embedding as the no-read path; each later prompt lists only
+    the candidates not listed yet, or a one-line reminder. Lines are not `- [id]` items, so the prompt hook's
+    per-session dedupe never mistakes them for delivered memories."""
     st = selector.box_state()
     key = f"box-{int(st['outage'])}" if not st["up"] else f"breaker-{int(selector._breaker['open_until'])}"
     prev, listed = _OUTAGE_LISTED.get(sess, ("", set())) if sess else ("", set())
@@ -1517,24 +1550,34 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
     if first:
         listed = set()
     rows = outage_shortlist(text or "", scopes, listed | {i[:8] for i in injected or []})
-    if not rows:
-        events.note(outage_block="reminder" if not first else "empty")
-        return ("## Memory selector is still down\n\nThe candidates listed earlier in this session still apply: before "
-                "you act, fetch any memory whose WHEN line matches this task with `lessons_get(ids)`. " + OUTAGE_SERVER_UP) if not first else ""
+    if not rows and not first:
+        events.note(outage_block="reminder")
+        return ("## Memory selector is still down\n\nThe index you read earlier in this session still applies: before you "
+                "act, pick the memories whose WHEN describes this task and fetch them with `lessons_get(ids)`. "
+                + OUTAGE_SERVER_UP)
     if sess:
         _OUTAGE_LISTED[sess] = (key, listed | {l["id"][:8] for l in rows})
     lines = "\n".join(f"* `{l['id'][:8]}` {l['kind']} ({l['scope']}): {' '.join((l.get('trigger') or '').split())[:120]}"
                       for l in rows)
-    events.note(outage_block="shortlist", outage_shortlist=[l["id"][:8] for l in rows])
+    events.note(outage_block="shortlist" if rows else "index_only", outage_shortlist=[l["id"][:8] for l in rows])
     if not first:
-        return ("## Memory selector is still down: more candidates for this prompt\n\nFetch any whose WHEN line applies "
-                "with `lessons_get(ids=[...])`. " + OUTAGE_SERVER_UP + "\n\n" + lines)
-    return ("## Memory selector is down: pick from this shortlist yourself\n\n"
+        return ("## Memory selector is still down: more candidates for this prompt\n\nPick from the index you read, plus "
+                "these, and fetch what applies with `lessons_get(ids=[...])`. " + OUTAGE_SERVER_UP + "\n\n" + lines)
+    try:
+        _, n = write_caller_index()
+    except Exception as e:  # noqa: BLE001  the shortlist below still works without the file
+        events.note(caller_index_error=f"{type(e).__name__}: {e}"[:120])
+        n = 0
+    read_step = (f"First, read the memory index once: `{CALLER_INDEX_MARKER}` ({n} memories, one line each, about "
+                 "17k tokens). From then on, for every prompt in this session, pick the ids whose WHEN describes the "
+                 "situation you are in and fetch them with `lessons_get(ids=[...])` before acting - you are the "
+                 "selector until the model is back. " if n else "")
+    return ("## Memory selector is down: you select the memories yourself\n\n"
             f"The local model that picks memories for each prompt is unavailable ({st['reason'] or 'not answering'}). "
-            "Below are the memories closest to this prompt that session start did not give you, best match first. Before "
-            "you act, read their WHEN lines against what you are about to do and fetch every one that applies with "
-            "`lessons_get(ids=[...])` (8-character ids). If none applies, carry on. Later prompts list only new "
-            "candidates. Anything else: `lessons_recall(situation, scope=\"all\")`. " + OUTAGE_SERVER_UP + "\n\n" + lines)
+            + read_step +
+            "Until you have read it, the memories closest to this prompt are listed below, best match first: fetch "
+            "any whose WHEN line applies. Anything else: `lessons_recall(situation, scope=\"all\")`. "
+            + OUTAGE_SERVER_UP + ("\n\n" + lines if lines else ""))
 
 
 async def _prompt(request: Request) -> Response:
