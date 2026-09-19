@@ -3,6 +3,7 @@ Runs under /usr/bin/python3 (3.9) too: hooks run there. Cases come from the 2026
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import unittest
 
@@ -175,3 +176,113 @@ class StopGateState(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhaseRecallCap(unittest.TestCase):
+    """Once a session reaches the phase cap, later tool calls must not keep spawning child processes.
+
+    Before 2026-09-19 the cap branch recorded nothing, so main()'s dedupe never matched and every later
+    Edit/Write/Bash call spawned a detached python process that could only log another skipped_cap line
+    (25 of the 63 phase_recall runs on 2026-09-18 were exactly that)."""
+
+    def setUp(self):
+        import json as _json
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix="phase-cap-")
+        self.logs = tempfile.mkdtemp(prefix="phase-cap-logs-")
+        os.environ["LESSONS_HOOK_STATE_DIR"] = self.tmp
+        os.environ["LESSONS_HOOK_LOG_DIR"] = self.logs
+        for m in ("phase_recall", "hooklog"):
+            sys.modules.pop(m, None)
+        import phase_recall
+        self.pr = phase_recall
+        self._json = _json
+        self.sess = "cap-test-session"
+        self.payload = {"session_id": self.sess, "cwd": ROOT, "tool_name": "Edit",
+                        "tool_input": {"file_path": os.path.join(ROOT, "hooks", "x.py")},
+                        "transcript_path": os.path.join(self.tmp, "no-such-transcript.jsonl")}
+
+    def tearDown(self):
+        for k in ("LESSONS_HOOK_STATE_DIR", "LESSONS_HOOK_LOG_DIR"):
+            os.environ.pop(k, None)
+        for m in ("phase_recall", "hooklog"):
+            sys.modules.pop(m, None)
+
+    def logged(self, decision):
+        path = os.path.join(self.logs, "hooks.jsonl")
+        if not os.path.exists(path):
+            return []
+        out = []
+        for line in open(path):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = self._json.loads(line)
+            except ValueError:
+                continue
+            if r.get("decision") == decision:
+                out.append(r)
+        return out
+
+    def run_main(self, io):
+        """Run main() for a "pre" event and return the phase_recall child spawns it made.
+
+        subprocess is a shared module, and hooklog's account lookup shells out too, so count only the
+        children whose argv points at phase_recall itself."""
+        spawned = []
+        real_popen = self.pr.subprocess.Popen
+
+        def fake(*a, **k):
+            argv = a[0] if a else k.get("args") or []
+            if any("phase_recall" in str(x) for x in argv):
+                spawned.append(argv)
+                return real_popen(["true"], stdin=subprocess.PIPE)
+            return real_popen(*a, **k)
+
+        real_argv, real_stdin = sys.argv, sys.stdin
+        self.pr.subprocess.Popen = fake
+        try:
+            sys.argv = ["phase_recall.py", "pre"]
+            sys.stdin = io.StringIO(self._json.dumps(self.payload))
+            self.assertEqual(self.pr.main(), 0)
+        finally:
+            self.pr.subprocess.Popen = real_popen
+            sys.argv, sys.stdin = real_argv, real_stdin
+        return spawned
+
+    def fill_to_cap(self):
+        self.pr.save_state(self.sess, {"phases": [f"edit:filler{i}" for i in range(self.pr.MAX_PHASES)],
+                                       "failures": [], "shown": [], "start_ids": [], "calls": 0, "capped": []})
+
+    def test_cap_is_logged_once_and_recorded(self):
+        self.fill_to_cap()
+        self.assertEqual(self.pr.work("pre", self.payload), "")
+        self.assertIn("phase", self.pr.load_state(self.sess).get("capped", []))
+        self.assertEqual(len(self.logged("skipped_cap")), 1)
+        # a second capped call adds neither a log line nor state churn
+        self.assertEqual(self.pr.work("pre", self.payload), "")
+        self.assertEqual(len(self.logged("skipped_cap")), 1)
+
+    def test_main_spawns_no_child_once_capped(self):
+        import io
+        self.fill_to_cap()
+        st = self.pr.load_state(self.sess)
+        st["capped"] = ["phase"]
+        self.pr.save_state(self.sess, st)
+        spawned = self.run_main(io)
+        self.assertEqual(spawned, [], "capped session still spawned a phase_recall child")
+
+    def test_an_uncapped_session_still_spawns(self):
+        import io
+        self.pr.save_state(self.sess, {"phases": [], "failures": [], "shown": [], "start_ids": [], "calls": 0,
+                                       "capped": []})
+        spawned = self.run_main(io)
+        self.assertEqual(len(spawned), 1, "an uncapped phase must still be looked up")
+
+    def test_state_without_capped_key_still_works(self):
+        # states written before this change have no "capped" key
+        self.pr.save_state(self.sess, {"phases": [f"edit:f{i}" for i in range(self.pr.MAX_PHASES)],
+                                       "failures": [], "shown": [], "start_ids": [], "calls": 0})
+        self.assertEqual(self.pr.work("pre", self.payload), "")
+        self.assertIn("phase", self.pr.load_state(self.sess).get("capped", []))

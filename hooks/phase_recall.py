@@ -50,7 +50,7 @@ def load_state(session: str) -> dict:
         with open(state_path(session)) as fh:
             return json.load(fh)
     except (OSError, ValueError):
-        return {"phases": [], "failures": [], "shown": [], "start_ids": None, "calls": 0}
+        return {"phases": [], "failures": [], "shown": [], "start_ids": None, "calls": 0, "capped": []}
 
 
 def save_state(session: str, st: dict) -> None:
@@ -153,7 +153,15 @@ def work(event: str, payload: dict) -> str:
     if d["phase"] in st[done_key]:
         return ""
     if len(st[done_key]) >= cap:
-        run.done(decision="skipped_cap", kind=d["kind"], phase=d["phase"], mode=MODE)
+        # Log the cap once per kind and remember it: main() then drops later calls without spawning a child.
+        # Before 2026-09-19 nothing was recorded here, so every Edit/Write/Bash call for the rest of a capped
+        # session spawned a detached python process whose only outcome was another skipped_cap line (25 of the
+        # 63 phase_recall runs on 2026-09-18).
+        first = d["kind"] not in st.get("capped", [])
+        if first:
+            st.setdefault("capped", []).append(d["kind"])
+            save_state(sess, st)
+            run.done(decision="skipped_cap", kind=d["kind"], phase=d["phase"], mode=MODE)
         return ""
     st[done_key].append(d["phase"])
     ask, start = read_transcript(payload.get("transcript_path") or "")
@@ -221,6 +229,8 @@ def main() -> int:
         return 0
     st = load_state(payload.get("session_id") or "")
     if d["phase"] in st["phases"] + st["failures"]:
+        return 0
+    if d["kind"] in st.get("capped", []):     # cap already reached and logged: nothing to spawn a child for
         return 0
     if MODE != "on":
         p = subprocess.Popen([sys.executable, os.path.abspath(__file__), event, "--child"], stdin=subprocess.PIPE,
