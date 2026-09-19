@@ -343,6 +343,35 @@ class StoreRoundTrip(unittest.TestCase):
         finally:
             server.patch(l["id"], status="rejected")     # keep the test collection tidy for later runs
 
+    def test_an_opposite_rule_in_another_scope_is_not_a_duplicate(self):
+        """The real refusal, 2026-09-18 18:10: the side-projects rule "do not design for backward compatibility
+        here" was rejected because the GLOBAL rule "keep APIs backward compatible" scored 0.923 against it. Same
+        situation, opposite instruction, two scopes Artem keeps separate - and no threshold separates them,
+        because they are genuinely about the same thing. Only a same-scope match may block a write."""
+        when = f"changing an API response shape or DTO in a service {time.time()}"
+        written = []
+        try:
+            keep = server.do_record("preference", when, "Keep the API backward compatible: add fields, never "
+                                    "repurpose ones a shipped client already reads.", "unit test", "global", [],
+                                    force=True)
+            written.append(keep)
+
+            opposite = server.do_record("preference", when, "Do not design for backward compatibility here, and "
+                                        "do not propose a v2 endpoint to preserve an old shape.", "unit test",
+                                        "org:side-projects", [])
+            self.assertIsInstance(opposite, dict, "a cross-scope near-match must not refuse the write")
+            written.append(opposite)
+            self.assertTrue(any(n["id"] == keep["id"][:8] for n in opposite.get("near") or []),
+                            "the write goes through, but names what it nearly duplicates so the writer can "
+                            "supersede it instead: that hint is how a real cross-scope merge got made")
+
+            same = server.do_record("preference", when, "Keep the API backward compatible: add fields and never "
+                                    "repurpose ones a shipped client reads.", "unit test", "global", [])
+            self.assertIsInstance(same, list, "a same-scope near-duplicate must still be refused")
+        finally:
+            for l in written:
+                server.patch(l["id"], status="rejected")
+
     def test_delivery_fields_are_validated(self):
         self.assertEqual(server.delivery_fields([r"bash:\bgit push\b"], "before", None),
                          {"on": [r"bash:\bgit push\b"], "on_mode": "before"})

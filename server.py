@@ -160,6 +160,11 @@ thing changed tomorrow, would the advice be wrong, or merely described in differ
 # missing 7 rewrites in 150 over refusing 21 legitimate writes. Re-calibrate this if the embedder changes:
 # it is a property of nomic-embed-text's score scale, not a universal constant.
 DUPLICATE_SCORE = 0.90
+# Close enough to tell the writer about, not close enough to refuse over. Every refusal in the log below 0.90
+# was forced through unchanged, so blocking there only cost turns; but a near-match is still worth naming,
+# because on 2026-09-11 a writer handed a cross-scope match at 0.911 folded the two memories together instead
+# of storing a second copy. So: refuse from DUPLICATE_SCORE in the same scope, hint from NEAR_SCORE anywhere.
+NEAR_SCORE = 0.85
 RECALL_MIN_SCORE = 0.55    # nomic-embed-text: real matches 0.62-0.80; unrelated text reaches 0.55-0.60
 RECALL_MAX_GAP = 0.10      # also drop hits more than this far below the best hit
 GUARDRAIL_MIN_SCORE = 0.60 # prompt-time injection is stricter: only clear matches
@@ -475,9 +480,23 @@ def all_lessons(scopes: list[str] | None = None, status: str | None = "active", 
     return drop_expired(rows) if status == "active" else rows
 
 
-def near_duplicates(kind: str, trigger: str, rule: str, exclude: str | None = None) -> list[dict]:
+def near_duplicates(kind: str, trigger: str, rule: str, exclude: str | None = None,
+                    threshold: float = NEAR_SCORE) -> list[dict]:
+    """Stored memories close enough to this text to be worth the writer's attention, best first.
+
+    Returns everything from NEAR_SCORE up, scores included; do_record decides which of them may REFUSE a write
+    and which are only a hint. Reviewed every refusal in logs/events.jsonl from 2026-09-10 to 09-19 (12 of
+    them, against 119 records): every single one was followed by a write 6 to 40 seconds later, so the gate has
+    never lost a memory - but 7 of the 12 were wrong and cost a turn each. The five it got right (the writer
+    folded its text into the existing memory instead of storing a second copy) all scored >= 0.91 and were in
+    the same scope; the five wrong same-scope ones scored 0.79 to 0.87 and were forced through unchanged; and
+    the one high-scoring wrong refusal crossed scopes - the side-projects rule "do not design for backward
+    compatibility here" blocked by the GLOBAL rule "keep APIs backward compatible" at 0.923, the same situation
+    with the opposite instruction. No threshold separates that pair, and no embedder will: nomic scores the two
+    instructions 0.850 on their own, because it reads topic, not polarity.
+    """
     res = memory.search(memory_text(kind, trigger, rule), filters=base_filters(None, "active"), top_k=5,
-                        threshold=DUPLICATE_SCORE)
+                        threshold=threshold)
     return visible([to_lesson(r) for r in res.get("results", []) if r["id"] != exclude])
 
 
@@ -567,12 +586,22 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
     scope = canonical_scope(scope.strip())
     if provenance.split(":", 1)[0] not in PROVENANCE:
         raise ValueError(f"provenance must start with one of: {', '.join(PROVENANCE)}")
+    hint: list[dict] = []
     if not force:
-        dups = near_duplicates(kind, trigger, rule)
+        # Two gates, not one. Refuse only a same-scope match at DUPLICATE_SCORE or above: that is the only band
+        # where refusing ever helped (the writer merged instead of storing a second copy). Everything else -
+        # another scope, or the same scope below it - is written and handed back as `near`, so the writer can
+        # still call lesson_supersede if it really is one memory. Refusing those only cost turns.
+        near = near_duplicates(kind, trigger, rule)
+        dups = [d for d in near if d["scope"] == scope and (d.get("score") or 0) >= DUPLICATE_SCORE]
         if dups:
             events.note(written=False, reason="duplicate", kind=kind, scope=scope,
                         dup_ids=[d["id"][:8] for d in dups])
             return dups
+        hint = [{"id": d["id"][:8], "scope": d["scope"], "score": round(d.get("score") or 0, 3)}
+                for d in near]
+        if hint:
+            events.note(near_not_refused=hint, kind=kind, scope=scope)
     ts = now()
     md = {
         "kind": kind, "scope": scope, "tags": tags, "trigger": trigger, "rule": rule, "evidence": evidence,
@@ -593,7 +622,11 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
                 has_verify=bool(verify), has_wrong_prior=bool(wrong_prior), forced=force, ages=md["ages"],
                 has_breaks_when=bool(md["breaks_when"]))
     selector.mark_stale()
-    return get_lesson(results[0]["id"])
+    written = get_lesson(results[0]["id"])
+    if hint:
+        # Named, not blocked: the writer sees what this nearly duplicates and can lesson_supersede it instead.
+        written["near"] = hint
+    return written
 
 
 NOTE_SECTIONS = (("constraints", "CONSTRAINTS IN FORCE"), ("decisions", "DECIDED"),
@@ -884,7 +917,10 @@ def do_review() -> dict:
     for l in active:
         if l["kind"] == "note":      # notes are time-scoped and expire; "duplicate" means nothing here
             continue
-        for d in near_duplicates(l["kind"], l["trigger"], l["rule"], exclude=l["id"]):
+        # The sweep reports what a human should look at, so it keeps the refusal threshold rather than the
+        # hint one: at NEAR_SCORE it would list 21 pairs of which at most two are really duplicates.
+        for d in near_duplicates(l["kind"], l["trigger"], l["rule"], exclude=l["id"],
+                                 threshold=DUPLICATE_SCORE):
             key = tuple(sorted((l["id"], d["id"])))
             if key not in seen:
                 seen.add(key)
