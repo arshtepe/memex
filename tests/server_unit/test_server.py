@@ -329,6 +329,20 @@ class StoreRoundTrip(unittest.TestCase):
         l = server.do_record("finding", f"unit test padded {time.time()}", "rule", "ev", "repo:test", [], force=True)
         self.assertEqual(server.resolve_id(l["id"][:8] + "-0000-0000-0000-000000000000"), l["id"])
 
+    def test_the_fallback_can_reach_a_memory_outside_the_session_scopes(self):
+        """The selector ranks the whole index and picks across scopes; before 2026-09-19 cosine_recall filtered
+        to the session's scopes, so during an outage the fallback could not even consider those memories - the
+        gold was unreachable in 18% of real prompts. Scope is a tie-break now, not a gate."""
+        marker = f"unit test cross scope {time.time()}"
+        l = server.do_record("finding", marker, "the fallback must be able to reach this from another scope",
+                             "unit test", "repo:elsewhere", [], force=True)
+        try:
+            hits = server.cosine_recall(marker, ["repo:test", "global"], 5, None, min_score=0.0, count=False)
+            self.assertIn(l["id"], [h["id"] for h in hits],
+                          "a memory in repo:elsewhere must still be reachable from a repo:test session")
+        finally:
+            server.patch(l["id"], status="rejected")     # keep the test collection tidy for later runs
+
     def test_delivery_fields_are_validated(self):
         self.assertEqual(server.delivery_fields([r"bash:\bgit push\b"], "before", None),
                          {"on": [r"bash:\bgit push\b"], "on_mode": "before"})

@@ -638,7 +638,14 @@ def do_note(text: str, scope: str, ttl_days: int, tags: list[str], constraints: 
 
 def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
                   min_score: float = RECALL_MIN_SCORE, count: bool = True) -> list[dict]:
-    res = memory.search(situation, filters=base_filters(scopes, "active", kind), top_k=max(limit * 3, 10),
+    # No scope filter: the selector ranks the WHOLE index and freely picks across scopes (the log records those
+    # as cross_scope), so filtering here made the fallback structurally blind to memories the selector would
+    # have chosen. Measured 2026-09-19 on 483 prompts rebuilt from logs/events.jsonl with the scopes each
+    # session really had, after discarding 157 cases whose cross-scope label judges called selector over-reach:
+    # filtered 51%@3 / 65%@15 against 56% / 75% unfiltered, with the gold unreachable in 18% of prompts -
+    # 46 prompts gained at k=15 against 12 lost, p=8.2e-06. Scope stays a tie-break below, it is no longer a
+    # gate; the min_score floor and RECALL_MAX_GAP still decide what is good enough to deliver.
+    res = memory.search(situation, filters=base_filters(None, "active", kind), top_k=max(limit * 3, 10),
                         threshold=0.0)
     raw = res.get("results", [])
     hits = drop_expired(visible([to_lesson(r) for r in raw if (r.get("score") or 0) >= min_score]))
