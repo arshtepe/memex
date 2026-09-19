@@ -148,18 +148,21 @@ thing changed tomorrow, would the advice be wrong, or merely described in differ
   - a number from a run on a date is historical
   - a memory mixing a rule with the mechanism behind it takes the class of the RULE, which is what a session acts on
 `breaks_when` is that answer in a few words ("if Greptile re-runs itself on push", "nothing, it happened")."""
-# Calibrated 2026-09-19 against the store's own ground truth: a superseded memory and the memory that replaced
-# it ARE the same thing rewritten (150 such pairs), while any two distinct active memories are not (32,131
-# pairs). Scored with the vectors production actually stores, real duplicates sit at median 0.973 (p5 0.902),
-# far above the rest, so the old 0.85 sat inside the noise band and refused legitimate writes:
-#   0.85 -> caught 148/150, wrongly flagged 21     0.90 -> caught 143/150, wrongly flagged 2
-#   0.88 -> caught 146/150, wrongly flagged 5      0.95 -> caught 113/150, wrongly flagged 0
-# Among the 21 were pairs Artem keeps deliberately separate (the two backward-compatibility rules at 0.909;
-# "read GCP logs" vs "give a Logs Explorer link" at 0.915), and one of them blocked a real write on 2026-09-19.
-# A refusal is not fatal (lesson_record takes force=true) but it costs a turn and hides a memory, so prefer
-# missing 7 rewrites in 150 over refusing 21 legitimate writes. Re-calibrate this if the embedder changes:
-# it is a property of nomic-embed-text's score scale, not a universal constant.
-DUPLICATE_SCORE = 0.90
+# The goal of this gate is narrow: never refuse two DIFFERENT lessons as one. Calibrated 2026-09-19 against the
+# two populations that actually meet it, both scored with the vectors production stores (nomic through Ollama):
+#   every pair of distinct active memories in the SAME scope (15 pairs score >= 0.85; the highest is 0.901,
+#     two face-gen findings; none reaches 0.92)
+#   every refusal the gate ever made that turned out useful, i.e. the writer merged instead of storing a copy
+#     (from logs/events.jsonl, 2026-09-10 to 09-19: 0.949, 0.963, 0.971, 0.978, all same scope)
+# 0.94 sits between them with margin on both sides: no distinct lesson in the store is refused, and every
+# refusal that was ever worth making still is. The five same-scope refusals that were wrong scored 0.79-0.87,
+# and the one high-scoring wrong refusal (0.923, "do not design for backward compatibility here" against the
+# global "keep APIs backward compatible") crossed scopes, which do_record no longer refuses at any score.
+# Anything from NEAR_SCORE up that is not refused comes back to the writer as `near`, so a merge is never lost,
+# only offered. Supersede pairs are NOT the population to calibrate on: they go through lesson_supersede and
+# never meet this gate. Re-measure both populations above if the embedder changes; this is a property of its
+# score scale, not a constant.
+DUPLICATE_SCORE = 0.94
 # Close enough to tell the writer about, not close enough to refuse over. Every refusal in the log below 0.90
 # was forced through unchanged, so blocking there only cost turns; but a near-match is still worth naming,
 # because on 2026-09-11 a writer handed a cross-scope match at 0.911 folded the two memories together instead
