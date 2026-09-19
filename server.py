@@ -170,11 +170,21 @@ DUPLICATE_SCORE = 0.94
 NEAR_SCORE = 0.85
 RECALL_MIN_SCORE = 0.55    # nomic-embed-text: real matches 0.62-0.80; unrelated text reaches 0.55-0.60
 RECALL_MAX_GAP = 0.10      # also drop hits more than this far below the best hit
-GUARDRAIL_MIN_SCORE = 0.60 # prompt-time injection is stricter: only clear matches
-# Safety net while the selector's box is down. Measured on the 49 eval cases (2026-09-11): 0.68 finds 16 of 41
-# required memories with 0 wrong picks and 5 unlabelled extras; 0.60 finds 20 but with 18 extras. The selector finds
-# 34 of 40, so this is not the fallback: the session choosing from a ranked shortlist is (see prompt_outage_block).
-STRICT_MIN_SCORE = 0.68
+# The floor on the prompt path. It only ever applies while the selector cannot answer (when it can, cosine never
+# runs there), so this is the one number that decides whether memory works at all without the model. It was 0.68,
+# calibrated on 2026-09-11 against 49 eval cases with the scope filter still in place, and in the six days to
+# 2026-09-19 the outage fallback injected something on 6% of 545 prompts: memory effectively switched off whenever
+# LM Studio unloaded the model. Replayed on 472 real prompts with the store's own vectors, no scope filter (live
+# since 2026-09-19 15:02 UTC):
+#   floor 0.68 -> 42% of prompts get a memory, the right one on 24%, 41% of injected items are the labelled gold
+#   floor 0.55 -> 94% of prompts get a memory, the right one on 41%, 20% of injected items are the labelled gold
+# The precision drop is smaller than it reads: judges found about half of the non-gold items in a cosine top-3 are
+# still genuinely useful, which puts real usefulness near 60% per item, the same as the selector's 58% helped rate.
+# Cost: ~2.8 items, ~900 tokens per outage prompt. 0.55 is RECALL_MIN_SCORE, already the floor lessons_recall
+# uses, so the two paths now agree. The shortlist (prompt_outage_block) stays as well, but it is not a fallback on
+# its own: sessions act on it ~8% of the time (543 shown, 81 followed by a fetch of a listed id, 36 of those
+# coincidental).
+STRICT_MIN_SCORE = RECALL_MIN_SCORE
 
 # ---- garbage collection ------------------------------------------------------
 # A stale memory is worse than no memory: it is confidently wrong about a world that moved on.
@@ -2301,7 +2311,12 @@ if __name__ == "__main__":
     # The MCP app with every hook route on it, behind device-token auth (auth.py): the same server can then be
     # opened to other machines on the network without being open to them.
     import socket
-    app = auth.TokenAuth(mcp.streamable_http_app(host="0.0.0.0"), emit=events.emit)
+    # Stateless: no Mcp-Session-Id is issued or required, so a client that connected before a container restart
+    # keeps working against the new process instead of being told its session is unknown. Nothing here keeps
+    # per-MCP-session state (every tool is a plain function; the store's own session ids travel as arguments), so
+    # the only thing statelessness costs is server-initiated notifications, which this server never sends. Added
+    # 2026-09-19 after four deploys in one day each left older sessions unable to reach lesson_feedback.
+    app = auth.TokenAuth(mcp.streamable_http_app(host="0.0.0.0", stateless_http=True), emit=events.emit)
     socks = []
     for p in sorted({PORT, LAN_PORT}):
         sk = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

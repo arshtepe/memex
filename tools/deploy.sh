@@ -29,6 +29,11 @@ if [ -n "$RUNNING_SHA" ] && [ "$HEAD_SHA" != "unknown" ] && git cat-file -e "$RU
   exit 0
 fi
 docker compose up -d --build lessons >/dev/null 2>&1
+# The gate (gate/gate.py) owns 8765 and holds callers while `lessons` is being replaced, so a restart no longer
+# leaves sessions with a refused connection. It is a stock image with the script mounted, never rebuilt, and
+# `up -d gate` is a no-op while it is already running; it is only ever created once, after the first `lessons`
+# without a published 8765, because both cannot hold the port at the same time.
+docker compose up -d gate >/dev/null 2>&1
 echo "$HEAD_SHA" > "$STAMP"
 for i in $(seq 1 45); do
   if curl -sf -m 2 localhost:8765/health >/dev/null; then echo "deployed: healthy after ${i}s"; exit 0; fi

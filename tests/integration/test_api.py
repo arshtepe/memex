@@ -129,12 +129,20 @@ class Memory(unittest.TestCase):
         self.assertIn("## From memory, before you act", text)
         self.assertIn(self.finding[:8], text)
 
-    def test_selector_outage_gives_nothing_for_ordinary_prompts(self):
+    def test_selector_outage_still_delivers_a_clear_match_but_not_noise(self):
+        """Until 2026-09-19 an outage meant almost nothing was injected: the prompt path's floor (0.68) let 6% of
+        545 real outage prompts through. The floor is now RECALL_MIN_SCORE, so cosine carries the load when the
+        selector cannot: a prompt that clearly matches a stored memory gets it, an unrelated prompt still gets
+        nothing above the floor."""
         self.addCleanup(breaker_closed)
         fake_llm.control(mode="error", status=500)
         _, text = api.post("/prompt", {"text": "the widget throws a 500", "scope": "repo:test", "trigger": "all",
                                        "session_id": api.sid()})
-        self.assertNotIn("From memory", text)
+        self.assertIn("From memory", text, "with the selector down, cosine must still deliver an obvious match")
+        self.assertIn(self.finding[:8], text)
+        _, other = api.post("/prompt", {"text": "what is a good name for a cat", "scope": "repo:test",
+                                        "trigger": "all", "session_id": api.sid()})
+        self.assertNotIn("From memory", other, "an unrelated prompt must not be padded with weak matches")
 
     def test_context_goes_only_with_vague_prompts(self):
         fake_llm.control(mode="none")
@@ -444,7 +452,10 @@ class Outage(unittest.TestCase):
         self.assertLess(took, 3.0, "a known-down box must not be waited on")
         self.assertIn("## Memory selector is down: pick from this shortlist yourself", out)
         self.assertIn("this memory server is answering", out, "a session must not read a selector outage as a server outage")
-        self.assertIn(f"`{self.finding[:8]}`", out)
+        # Since 2026-09-19 the cosine floor on this path is RECALL_MIN_SCORE, so an obvious match is INJECTED during
+        # an outage rather than merely listed; the shortlist then carries only what was not injected.
+        self.assertIn("## From memory, before you act", out, "a clear match is delivered, not just listed")
+        self.assertIn(self.finding[:8], out)
         self.assertNotIn(f"`{self.pref[:8]}`", out, "preferences came at session start; not listed again")
         again, _ = self.prompt(s)
         self.assertIn("## Memory selector is still down", again)

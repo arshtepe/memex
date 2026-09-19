@@ -24,10 +24,29 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # The front door for 8765 (MCP at /mcp, hooks, /health): a stock image with gate/gate.py mounted, so no deploy
+  # ever rebuilds or recreates it. It forwards to `lessons` and, while that container is being replaced, holds
+  # each caller up to GATE_HOLD_SECONDS instead of refusing it. Claude Code never reconnects after a refused
+  # call, so before this every server deploy left older sessions without memory tools (2026-09-18, four times on
+  # 2026-09-19). Start it with the stack; tools/deploy.sh also brings it up before touching `lessons`.
+  gate:
+    image: python:3.12-alpine
+    command: ["python3", "/gate.py"]
+    ports:
+      - "127.0.0.1:8765:8765"   # trusted: this Mac only, no token
+    environment:
+      - GATE_BACKEND_HOST=lessons
+      - GATE_BACKEND_PORT=8765
+      - GATE_HOLD_SECONDS=120
+    volumes:
+      - ./gate/gate.py:/gate.py:ro
+    restart: unless-stopped
+
   lessons:
     build: .
     ports:
-      - "127.0.0.1:8765:8765"   # trusted: this Mac only, no token (MCP at /mcp, hooks, /health)
+      # 8765 is published by `gate` above, which stays up across deploys; here it is reachable only inside the
+      # compose network (gate -> lessons:8765).
       # other devices: token required for everything (auth.py). Loopback until LESSONS_LAN_BIND=0.0.0.0 opens it.
       - "${LESSONS_LAN_BIND:-127.0.0.1}:8766:8766"
       # sync with another memory server (HTTPS, signed requests, pairing by code: tools/pair.py)

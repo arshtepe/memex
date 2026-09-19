@@ -467,6 +467,18 @@ class Categories(unittest.TestCase):
         self.assertLessEqual(server.DUPLICATE_SCORE, 0.945,
                              "above 0.945 refusals that led to real merges (0.949+) would no longer fire")
 
+    def test_memory_still_arrives_when_the_selector_is_down(self):
+        """The prompt path's floor only applies while the selector cannot answer, so it decides whether memory works
+        at all without the model. At 0.68 the outage fallback injected something on 6% of 545 real prompts in six
+        days; replayed on 472 prompts with production's vectors, 0.55 answers 94% of them and delivers the right
+        memory on 41% (0.68: 42% and 24%). The two cosine paths must also agree, or lessons_recall and the prompt
+        hook give different answers to the same situation."""
+        self.assertEqual(server.STRICT_MIN_SCORE, server.RECALL_MIN_SCORE,
+                         "the prompt path and lessons_recall must apply the same cosine floor")
+        self.assertLessEqual(server.STRICT_MIN_SCORE, 0.58,
+                             "above 0.58 the fallback stops answering most prompts during an outage")
+        self.assertFalse(hasattr(server, "GUARDRAIL_MIN_SCORE"), "removed as dead code on 2026-09-19; do not revive")
+
 
 if __name__ == "__main__":
     unittest.main()
