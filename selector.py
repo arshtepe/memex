@@ -148,6 +148,14 @@ PROMPT_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_PROMPT_TIMEOUT", "20")) 
 BREAKER_FAILS = int(os.environ.get("LESSONS_SELECTOR_BREAKER_FAILS", "2"))
 BREAKER_OPEN_S = float(os.environ.get("LESSONS_SELECTOR_BREAKER_OPEN_S", "300"))
 WARM_EVERY = float(os.environ.get("LESSONS_SELECTOR_WARM_EVERY", "240"))
+# The warm-up must be allowed to outlast a COLD prefill of the whole index, or it can never make the box fast.
+# Measured 2026-09-19 against the live box with a 27.7k-token index: cold 81.6s, then 3.4s on the very next
+# call sharing that prefix (24x). Every timeout in this file was below 81.6s - prompt 20s, recall 15s, warm 60s
+# - so after a model load or a cache eviction each attempt aborted the prefill that would have made the next
+# one fast, and the selector could not recover on its own: it served the cosine fallback for 21 hours on
+# 2026-09-18/19 and did not come back when the model was finally loaded. This timeout is the only one that may
+# exceed a live request's patience, because nothing waits on it.
+WARM_TIMEOUT = float(os.environ.get("LESSONS_SELECTOR_WARM_TIMEOUT", "180"))
 MIN_CONF = float(os.environ.get("LESSONS_SELECTOR_MIN_CONF", "0.30"))
 # Is the box there at all? Probed in the background, so a prompt never waits on a box that is known to be down: on
 # 2026-09-11 a prompt sat through the whole 20s timeout against an unreachable box and then got nothing.
@@ -975,7 +983,8 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
 def warm(loader) -> None:
     """One tiny request with the real system prompt, so the serving model holds the prefix. Rebuilds the
     index first if it is due. Runs in the background; its whole purpose is that no user prompt ever pays the
-    ~11s cold prefill."""
+    cold prefill, which measured 81.6s on 2026-09-19 against a 27.7k-token index (3.4s once the prefix is
+    held). Nothing waits on this call, so it gets WARM_TIMEOUT rather than a live request's patience."""
     if delegating():
         return                             # the peer keeps the one index warm; a warm-up from here would evict it
     with _lock:
@@ -983,7 +992,7 @@ def warm(loader) -> None:
     if due:
         with _lock:
             _cache["built"] = 0.0          # force _system() to rebuild rather than serve the stale text
-    select("warmup: reply NONE", [], loader, limit=1, timeout=60, purpose="warm")
+    select("warmup: reply NONE", [], loader, limit=1, timeout=WARM_TIMEOUT, purpose="warm")
 
 
 def start_keeper(loader) -> None:

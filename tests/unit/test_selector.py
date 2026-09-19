@@ -695,6 +695,18 @@ class Box(unittest.TestCase):
         self.assertTrue(selector.probe())
         self.assertEqual(selector.select("about to push", ["repo:test"], lambda: ROWS), ["aaaa1111"])
 
+    def test_the_warm_up_may_outlast_a_cold_prefill_so_the_box_can_recover(self):
+        """Measured 2026-09-19 on the live box: a cold call with the 27.7k-token index took 81.6s, and the very
+        next call sharing that prefix took 3.4s. While every timeout sat below 81.6s (prompt 20s, recall 15s,
+        warm 60s) each attempt aborted the prefill that would have made the next one fast, so after a model load
+        the selector could not recover and served the fallback for 21 hours. The warm-up is the one call nothing
+        waits on, and it bypasses the breaker, so it is the only one that can complete a prefill."""
+        self.assertGreater(selector.WARM_TIMEOUT, 120,
+                           "a warm-up shorter than a cold prefill can never make the box fast")
+        self.assertGreater(selector.WARM_TIMEOUT, selector.PROMPT_TIMEOUT,
+                           "the warm-up must outlast a live prompt, or it adds nothing a prompt could not do")
+        self.assertGreater(selector.WARM_TIMEOUT, selector.TIMEOUT)
+
 
 if __name__ == "__main__":
     unittest.main()
