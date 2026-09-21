@@ -482,3 +482,32 @@ class Categories(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PickerOnlyWhenReallyDown(unittest.TestCase):
+    """One slow selection is not an outage (2026-09-21: box up, model loaded, a cold 20 s call asked for a ~100k-token
+    picker spawn and stopped the session's next tool call). The spawn is asked for only when the box is marked down
+    or the breaker is open."""
+    ROWS = [{"id": "aaaaaaaa-0000", "kind": "finding", "scope": "repo:test", "trigger": "deploying the widget"}]
+
+    def block(self, up, open_until, sess):
+        box = {"up": up, "reason": "" if up else "no model loaded", "since": 0.0, "outage": 0.0 if up else 123.0}
+        with mock.patch.object(server.selector, "box_state", return_value=box), \
+                mock.patch.dict(server.selector._breaker, {"fails": 0, "open_until": open_until}), \
+                mock.patch.object(server, "outage_shortlist", return_value=list(self.ROWS)), \
+                mock.patch.object(server, "write_caller_index", return_value=("/logs/memory-index.md", 7)):
+            return server.prompt_outage_block(sess, ["repo:test"], "deploy the widget")
+
+    def test_a_single_missed_call_gets_the_shortlist_and_no_spawn(self):
+        out = self.block(True, 0.0, "pk-missed")
+        self.assertIn("did not answer this prompt in time", out)
+        self.assertIn("`aaaaaaaa`", out)
+        self.assertNotIn("spawn the memory picker", out)
+        self.assertNotIn("Memory selector is down", out, "the prompt hook keys the forced spawn on that heading")
+        self.assertNotIn("pk-missed", server._PICKER_ASKED, "a miss must not use up the once-per-task ask")
+
+    def test_a_box_marked_down_asks_for_the_picker(self):
+        self.assertIn(server.PICKER_HEADING, self.block(False, 0.0, "pk-down"))
+
+    def test_an_open_breaker_asks_for_the_picker(self):
+        self.assertIn(server.PICKER_HEADING, self.block(True, time.time() + 300, "pk-breaker"))

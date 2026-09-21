@@ -1574,8 +1574,26 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
     prev, listed = _OUTAGE_LISTED.get(sess, ("", set())) if sess else ("", set())
     if prev != key:
         listed = set()
-    spawn = picker_due(sess, key, where)
+    # One slow or failed selection is not an outage. On 2026-09-21 the box was up and the model loaded, but a call
+    # after 35 idle minutes and an index write re-prefilled cold and hit the 20 s prompt timeout; that single miss
+    # asked for a ~100k-token spawn and stopped the session's next tool call. The picker is for when the selector
+    # is really gone: the box marked down, or the breaker open after repeated failures. Anything less gets the
+    # cheap shortlist, and does not use up the once-per-task ask.
+    really_down = (not st["up"]) or time.time() < selector._breaker["open_until"]
+    spawn = really_down and picker_due(sess, key, where)
     rows = outage_shortlist(text or "", scopes, listed | {i[:8] for i in injected or []})
+    if not really_down:
+        if not rows:
+            events.note(outage_block="missed_quiet")
+            return ""
+        if sess:
+            _OUTAGE_LISTED[sess] = (key, listed | {l["id"][:8] for l in rows})
+        events.note(outage_block="missed", outage_shortlist=[l["id"][:8] for l in rows])
+        return ("## The memory selector did not answer this prompt in time\n\nIt is up, this one call was slow. These "
+                "are the memories closest to the prompt by embedding, best match first: fetch any whose WHEN line "
+                "applies with `lessons_get(ids=[...])`; anything else: `lessons_recall(situation, scope=\"all\")`."
+                "\n\n" + "\n".join(f"* `{l['id'][:8]}` {l['kind']} ({l['scope']}): "
+                                     f"{' '.join((l.get('trigger') or '').split())[:120]}" for l in rows))
     if not rows and not spawn:
         events.note(outage_block="reminder")
         return ("## Memory selector is still down\n\nWhat the memory picker returned earlier in this session still "
