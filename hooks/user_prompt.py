@@ -239,8 +239,14 @@ if __name__ == "__main__":
             ids_in = set(re.findall(r"- \[([0-9a-f-]{8,})\]", raw))
             # The server writes the compact memory index (for a session selecting for itself while the selector is
             # down) under its /logs mount and does not know where that is on this machine; this hook does.
-            raw = raw.replace("{{MEMORY_INDEX_FILE}}",
-                              os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs", "memory-index.md"))
+            here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            raw = raw.replace("{{MEMORY_INDEX_FILE}}", os.path.join(here, "logs", "memory-index.md"))
+            raw = raw.replace("{{MEMORY_PICKER_FILE}}", os.path.join(here, "agents", "memory-picker.md"))
+            try:                          # a spawn of the memory picker is due: the path guard holds the next
+                import picker             # acting tool call until the transcript shows it (hooks/picker.py)
+                run.set(picker_due=picker.require(sess, raw) or None)
+            except Exception:
+                pass
             out = budget.fit(drop_seen(raw, seen_path(sess))) if raw.strip() else ""
             ids_out = set(re.findall(r"- \[([0-9a-f-]{8,})\]", out))
             if out.strip():

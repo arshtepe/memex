@@ -215,6 +215,17 @@ def main() -> int:
         Run("path_guard", payload).done(decision="skill_not_loaded", tool=tool)
         print(stop, file=sys.stderr)
         return 2
+    try:                                   # the selector is down and this task's memories have not been picked
+        import picker
+        stop, decision = picker.block(sess, payload.get("transcript_path") or "")
+    except Exception:
+        stop, decision = None, None
+    if stop:
+        Run("path_guard", payload).done(decision=decision, tool=tool)
+        print(stop, file=sys.stderr)
+        return 2
+    if decision:
+        Run("path_guard", payload).done(decision=decision, tool=tool)
     # Memories that belong to this action (action_rules.py). A "before" rule stops the call once; "after" rules are
     # added as context if the call goes ahead. Any failure here must never block the tool.
     try:

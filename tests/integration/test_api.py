@@ -450,12 +450,15 @@ class Outage(unittest.TestCase):
         s = api.sid("O")
         out, took = self.prompt(s)
         self.assertLess(took, 3.0, "a known-down box must not be waited on")
-        self.assertIn("## Memory selector is down: you select the memories yourself", out)
+        self.assertIn("## Memory selector is down: spawn the memory picker", out)
         self.assertIn("this memory server is answering", out, "a session must not read a selector outage as a server outage")
-        # The session is the selector now (2026-09-19: Claude picking from this compact index scored 41/49 on the
-        # eval, the 27B selector 41/45, the cosine shortlist is acted on ~8% of the time). The first outage prompt
-        # points at the index file to read once; the server writes it under /logs and leaves a marker for the hook.
-        self.assertIn("{{MEMORY_INDEX_FILE}}", out, "the first outage prompt tells the session to read the index once")
+        # A Sonnet subagent of the session is the selector now (2026-09-21: told to read the index itself, 0 of 4
+        # real sessions did; a picker agent scored 37/49 on the eval against 35/49 for the embedding fallback, with
+        # half the stray picks). The first outage prompt of a task asks for the spawn and gives the agent's prompt;
+        # the server writes the index under /logs and leaves a marker for the hook to turn into a host path.
+        self.assertIn("INDEX: {{MEMORY_INDEX_FILE}}", out, "the block gives the exact prompt line for the agent")
+        self.assertIn('subagent_type: "memory-picker"', out)
+        self.assertIn("SITUATION:", out)
         index = os.path.join(ROOT, "logs-test", "memory-index.md")
         self.assertTrue(os.path.exists(index), "the compact index is written where the host can read it")
         with open(index) as fh:
@@ -473,8 +476,21 @@ class Outage(unittest.TestCase):
         self.assertIn("## Memory selector is still down", again)
         self.assertIn("`lesson_record`", again, "later blocks repeat that recording still works")
         self.assertNotIn(f"`{self.finding[:8]}`", again, "a candidate is listed once per session")
+        self.assertNotIn("INDEX: {{MEMORY_INDEX_FILE}}", again, "the spawn is asked for once per task, not per prompt")
         other, _ = self.prompt(api.sid("P"))
-        self.assertIn("you select the memories yourself", other, "every session gets its own first block")
+        self.assertIn("spawn the memory picker", other, "every session gets its own first block")
+
+    def test_a_change_of_branch_is_a_new_task_and_asks_for_the_picker_again(self):
+        s = api.sid("B")
+        body = {"text": "what should I check before deploying the widget", "scope": "repo:test", "trigger": "all",
+                "session_id": s, "presence": {"root": "/r/widget", "branch": "one"}}
+        _, first = api.post("/prompt", body)
+        self.assertIn("spawn the memory picker", first)
+        _, same = api.post("/prompt", dict(body, text="and the staging widget deploy?"))
+        self.assertNotIn("spawn the memory picker", same)
+        _, moved = api.post("/prompt", dict(body, text="now the widget release notes",
+                                           presence={"root": "/r/widget", "branch": "two"}))
+        self.assertIn("spawn the memory picker", moved, "another branch is another task")
 
     def test_the_prompt_hook_turns_the_index_marker_into_this_machines_path(self):
         """The server only knows its /logs mount; the hook that runs on the host swaps the marker for the real path,
@@ -482,8 +498,11 @@ class Outage(unittest.TestCase):
         code, printed, err = hook("user_prompt.py", {"prompt": "what should I check before deploying the widget",
                                                      "cwd": ROOT, "session_id": api.sid("H")})
         self.assertEqual(code, 0, err[-300:])
-        self.assertIn("you select the memories yourself", printed)
+        self.assertIn("spawn the memory picker", printed)
         self.assertNotIn("{{MEMORY_INDEX_FILE}}", printed, "the marker must never reach a session")
+        self.assertNotIn("{{MEMORY_PICKER_FILE}}", printed)
+        self.assertIn(os.path.join(ROOT, "agents", "memory-picker.md"), printed,
+                      "a session without the agent type spawns general-purpose, which needs the instructions file")
         self.assertIn(os.path.join(ROOT, "logs", "memory-index.md"), printed,
                       "the path is this checkout's logs dir: the hook computes it from its own location")
 
@@ -519,7 +538,7 @@ class Outage(unittest.TestCase):
         code, out, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "what should I check before deploying the widget",
                                                "transcript_path": ""})
         self.assertEqual(code, 0)
-        self.assertIn("you select the memories yourself", out)
+        self.assertIn("spawn the memory picker", out)
         _, again, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "and the staging widget deploy?", "transcript_path": ""})
         self.assertIn("Memory selector is still down", again)
         self.assertIn("this memory server is answering", again)

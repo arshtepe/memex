@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.."
 # urgent fix, never the compile and unit checks.
 if [ "${1:-}" = "--quick" ]; then tests/run.sh fast; else tests/run.sh; fi || { echo "NOT DEPLOYED: tests failed"; exit 1; }
 python3 -m py_compile server.py selector.py events.py locks.py presence.py pathkey.py resources.py
+# The memory-picker agent (the outage fallback spawns it) lives in the user's agents dir, not in the image.
+mkdir -p "$HOME/.claude/agents" && cp agents/memory-picker.md "$HOME/.claude/agents/memory-picker.md"
 
 # Only restart the container when something INSIDE the image changed. Hooks run from the working tree, so a
 # hooks-only change is live the moment it is merged and needs no restart at all. This matters because restarting
