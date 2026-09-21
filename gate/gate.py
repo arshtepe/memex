@@ -83,18 +83,82 @@ async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
 
 
 async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
-    try:
-        back_r, back_w = await connect_backend()
-    except OSError as e:
-        log(f"gave up after {HOLD:.0f}s: {type(e).__name__}")
-        client_w.close()
-        return
-    await asyncio.gather(pump(client_r, back_w), pump(back_r, client_w))
-    for w in (client_w, back_w):
+    """Forward one client connection. A backend that accepts and then closes without sending a byte is not back
+    yet: Docker Desktop's port proxy accepts a connection moments before the container behind it listens, then
+    drops it (2026-09-21 on the PC: a held caller got "closed connection without response" instead of an answer).
+    So what the client sent is kept until the backend's first byte arrives, and replayed on a fresh connection if
+    it never does. Nothing reached a server that answered nothing, so the replay cannot run a request twice."""
+    deadline = time.monotonic() + HOLD
+    sent: list[bytes] = []                  # the client's bytes so far, kept only until the backend answers
+    state: dict = {"w": None, "answered": False, "eof": False}
+
+    async def from_client() -> None:
         try:
-            w.close()
-        except OSError:
+            while True:
+                chunk = await client_r.read(65536)
+                if not chunk:
+                    break
+                if not state["answered"]:
+                    sent.append(chunk)
+                if state["w"] is not None:
+                    state["w"].write(chunk)
+                    await state["w"].drain()
+        except (ConnectionError, asyncio.IncompleteReadError, OSError):
             pass
+        finally:
+            state["eof"] = True
+            w = state["w"]
+            try:
+                if w is not None and state["answered"] and w.can_write_eof():
+                    w.write_eof()
+            except (OSError, RuntimeError):
+                pass
+
+    reader = asyncio.ensure_future(from_client())
+    back_w = None
+    try:
+        while True:
+            try:
+                back_r, back_w = await connect_backend()
+            except OSError as e:
+                log(f"gave up after {HOLD:.0f}s: {type(e).__name__}")
+                return
+            for chunk in sent:              # no await between the replay and publishing the writer: nothing is lost
+                back_w.write(chunk)
+            state["w"] = back_w
+            try:
+                await back_w.drain()
+                first = await back_r.read(65536)
+            except (ConnectionError, OSError):
+                first = b""
+            if first:
+                break
+            state["w"] = None
+            try:
+                back_w.close()
+            except OSError:
+                pass
+            if state["eof"] and not sent:   # the client left without sending anything: nothing to wait for
+                return
+            if time.monotonic() >= deadline:
+                log("gave up: the backend accepts connections but answers nothing")
+                return
+            await asyncio.sleep(RETRY)
+        state["answered"] = True
+        sent.clear()
+        client_w.write(first)
+        await client_w.drain()
+        if state["eof"] and back_w.can_write_eof():
+            back_w.write_eof()
+        await pump(back_r, client_w)
+    finally:
+        reader.cancel()
+        for w in (client_w, back_w):
+            try:
+                if w is not None:
+                    w.close()
+            except OSError:
+                pass
 
 
 async def main() -> None:

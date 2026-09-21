@@ -132,3 +132,62 @@ class NativeGate(unittest.TestCase):
         finally:
             proc.terminate()
             proc.wait(timeout=5)
+
+
+class AcceptsThenDrops(unittest.TestCase):
+    """Docker Desktop's port proxy accepts a connection before the container behind it listens, then drops it.
+    The gate must treat that as "not back yet" and replay the request, not hand the caller an empty reply."""
+
+    def test_a_backend_that_closes_without_answering_is_retried_with_the_same_request(self):
+        listen, backend = free_port(), free_port()
+        seen = []
+
+        def flaky():
+            async def handle(r, w):
+                seen.append(1)
+                if len(seen) < 3:                       # the proxy: accept, say nothing, close
+                    w.close()
+                    return
+                req = await r.readuntil(b"\r\n\r\n")
+                body = b"got:" + req.split(b" ")[1]
+                w.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body))
+                await w.drain()
+                w.close()
+                stop.set()
+
+            async def run():
+                srv = await asyncio.start_server(handle, "127.0.0.1", backend)
+                ready.set()
+                async with srv:
+                    await stop.wait()
+
+            stop = asyncio.Event()
+            asyncio.run(run())
+
+        ready = threading.Event()
+        threading.Thread(target=flaky, daemon=True).start()
+        ready.wait(5)
+        env = dict(os.environ, GATE_LISTEN=str(listen), GATE_LISTEN_HOST="127.0.0.1", GATE_BACKEND_HOST="127.0.0.1",
+                   GATE_BACKEND_PORT=str(backend), GATE_HOLD_SECONDS="10")
+        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        try:
+            for _ in range(50):
+                try:
+                    c = socket.create_connection(("127.0.0.1", listen), timeout=0.2)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                self.fail("gate did not start listening")
+            c.settimeout(10)
+            c.sendall(b"GET /replayed HTTP/1.1\r\nHost: x\r\n\r\n")
+            data = b""
+            while chunk := c.recv(65536):
+                data += chunk
+            c.close()
+            self.assertIn(b"200 OK", data)
+            self.assertIn(b"got:/replayed", data)
+            self.assertGreaterEqual(len(seen), 3)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
