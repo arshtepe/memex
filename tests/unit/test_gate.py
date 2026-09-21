@@ -104,3 +104,31 @@ class Gate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeGate(unittest.TestCase):
+    """Run natively (tools/gate-native.cmd) the gate is the host's own socket on the no-token port, so it must be
+    able to bind loopback only, and under pythonw it has no stderr, so it must be able to log to a file."""
+
+    def test_it_binds_only_the_host_it_is_given_and_logs_to_a_file(self):
+        import tempfile
+        port = free_port()
+        logf = os.path.join(tempfile.mkdtemp(), "gate.log")
+        env = dict(os.environ, GATE_LISTEN=str(port), GATE_LISTEN_HOST="127.0.0.1", GATE_BACKEND_HOST="127.0.0.1",
+                   GATE_BACKEND_PORT=str(free_port()), GATE_HOLD_SECONDS="1", GATE_LOG=logf)
+        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        try:
+            for _ in range(50):
+                if os.path.exists(logf) and "gate on 127.0.0.1:" in open(logf).read():
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("the gate never wrote its start line to GATE_LOG")
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            lan = socket.gethostbyname(socket.gethostname())
+            if not lan.startswith("127."):
+                with self.assertRaises(OSError):
+                    socket.create_connection((lan, port), timeout=1).close()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)

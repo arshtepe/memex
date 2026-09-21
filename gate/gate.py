@@ -10,6 +10,11 @@ This process owns 8765 instead. It is a stock python image with this file mounte
 rebuilds or recreates it. Each incoming connection is forwarded to the lessons container over the compose
 network; while that container is being replaced, the connect is retried for up to HOLD seconds before giving up,
 so a caller sees a slow answer rather than a refused one. Stdlib only, one file, no dependencies to drift.
+
+The container gate cannot cover Docker itself being down: on 2026-09-21 the PC booted at 10:12 UTC, Docker Desktop
+only came up at 11:02 after login, and a session that called in between was refused and lost its tools. So on a
+machine where that matters the same file also runs natively at logon (tools/gate-native.cmd): it owns 8765 on
+loopback before Docker exists and forwards to the container gate, which moves to GATE_HOST_PORT (.env).
 """
 import asyncio
 import os
@@ -17,6 +22,10 @@ import sys
 import time
 
 LISTEN_PORT = int(os.environ.get("GATE_LISTEN", "8765"))
+# In its container the gate must listen on every interface (compose publishes it to loopback only). Run natively
+# (tools/gate-native.cmd) it IS the host's socket, and 8765 is the trusted no-token port, so bind loopback there.
+LISTEN_HOST = os.environ.get("GATE_LISTEN_HOST", "0.0.0.0")
+LOG_FILE = os.environ.get("GATE_LOG", "")                     # pythonw has no stderr; a native gate logs here
 BACKEND_HOST = os.environ.get("GATE_BACKEND_HOST", "lessons")
 BACKEND_PORT = int(os.environ.get("GATE_BACKEND_PORT", "8765"))
 HOLD = float(os.environ.get("GATE_HOLD_SECONDS", "120"))      # longer than any recreate + start seen so far (~15s)
@@ -24,7 +33,15 @@ RETRY = 0.25
 
 
 def log(msg: str) -> None:
-    print(time.strftime("%H:%M:%S"), msg, file=sys.stderr, flush=True)
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
+    if LOG_FILE:
+        try:
+            with open(LOG_FILE, "a") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            pass
+    elif sys.stderr is not None:
+        print(line, file=sys.stderr, flush=True)
 
 
 async def connect_backend():
@@ -81,8 +98,8 @@ async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter)
 
 
 async def main() -> None:
-    server = await asyncio.start_server(handle, "0.0.0.0", LISTEN_PORT)
-    log(f"gate on :{LISTEN_PORT} -> {BACKEND_HOST}:{BACKEND_PORT}, holding up to {HOLD:.0f}s while it restarts")
+    server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
+    log(f"gate on {LISTEN_HOST}:{LISTEN_PORT} -> {BACKEND_HOST}:{BACKEND_PORT}, holding up to {HOLD:.0f}s while it restarts")
     async with server:
         await server.serve_forever()
 

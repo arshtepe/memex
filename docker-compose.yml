@@ -33,7 +33,9 @@ services:
     image: python:3.12-alpine
     command: ["python3", "/gate.py"]
     ports:
-      - "127.0.0.1:8765:8765"   # trusted: this Mac only, no token
+      # trusted: this machine only, no token. GATE_HOST_PORT (.env) moves it aside on a machine where a native
+      # gate (tools/gate-native.cmd) owns 8765 so that the port answers even before Docker has started.
+      - "127.0.0.1:${GATE_HOST_PORT:-8765}:8765"
     environment:
       - GATE_BACKEND_HOST=lessons
       - GATE_BACKEND_PORT=8765

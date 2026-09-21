@@ -1,0 +1,12 @@
+@echo off
+rem The memory server's front door, run natively so 8765 answers before Docker Desktop has started (see gate/gate.py).
+rem Registered once with:  schtasks /Create /TN LessonsGate /SC ONLOGON /TR "%~f0" /F
+rem Needs GATE_HOST_PORT=8764 in .env so the container gate publishes 8764 instead of 8765.
+cd /d "%~dp0.."
+set "GATE_LISTEN=8765"
+set "GATE_LISTEN_HOST=127.0.0.1"
+set "GATE_BACKEND_HOST=127.0.0.1"
+set "GATE_BACKEND_PORT=8764"
+set "GATE_HOLD_SECONDS=900"
+set "GATE_LOG=%~dp0..\logs\gate-native.log"
+start "" pythonw "%~dp0..\gate\gate.py"
