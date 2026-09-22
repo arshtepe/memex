@@ -1537,10 +1537,13 @@ def write_caller_index() -> tuple[str, int]:
     return CALLER_INDEX_FILE, len(lines)
 
 
-# When the session is asked to spawn the memory picker (hooks/picker.py enforces it, agents/memory-picker.md is the
-# agent): once per task, not per prompt, because a spawn costs tens of thousands of tokens and 7-70 s. "A task" is
-# approximated as: the first prompt of an outage, a change of repo or branch, or PICKER_EVERY_S since the last ask.
-PICKER_EVERY_S = float(os.environ.get("LESSONS_PICKER_EVERY_S", str(45 * 60)))
+# How often the session is asked to spawn the memory picker (hooks/picker.py enforces it, agents/memory-picker.md is
+# the agent) while the selector is down. 0, the default, is every substantive prompt: the selector picks on every
+# prompt, and once per task left every later prompt of a task with only the embedding shortlist (Artem, 2026-09-22:
+# "we don't care about costs at the moment", "let's try"). A positive value goes back to once per task: the first
+# prompt of an outage, a change of repo or branch, or that many seconds since the last ask; a spawn costs ~100k
+# tokens and 40-150 s on a session without the lean agent type, so this is the knob to turn if the wait is too much.
+PICKER_EVERY_S = float(os.environ.get("LESSONS_PICKER_EVERY_S", "0"))
 PICKER_HEADING = "## Memory selector is down: spawn the memory picker before you act"
 # A session that was already running when agents/memory-picker.md was installed does not have the agent type
 # (checked 2026-09-21: "Agent type 'memory-picker' not found"), so it spawns general-purpose and that agent needs
@@ -1551,7 +1554,7 @@ _PICKER_ASKED: dict[str, tuple[str, str, float]] = {}       # session -> (outage
 
 def picker_due(sess: str, key: str, where: str) -> bool:
     prev = _PICKER_ASKED.get(sess)
-    due = (prev is None or prev[0] != key or (where and prev[1] and prev[1] != where)
+    due = (PICKER_EVERY_S <= 0 or prev is None or prev[0] != key or (where and prev[1] and prev[1] != where)
            or time.time() - prev[2] >= PICKER_EVERY_S)
     if due and sess:
         _PICKER_ASKED[sess] = (key, where or (prev[1] if prev else ""), time.time())
@@ -1567,7 +1570,8 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
     (2026-09-21), and one-line shortlists are acted on about 8% of the time; a subagent whose only job is picking
     scored 37/49 on eval/cases.json against 35/49 for the embedding fallback below, with half the stray picks (35 vs
     64) and 7/12 vs 5/12 on vague prompts that need the session's context. It costs ~82k tokens and 7-70 s a spawn,
-    so it is asked for once per task (picker_due), and the embedding matches and the shortlist stay on every prompt.
+    so at first it was asked for once per task; since 2026-09-22 it is every substantive prompt (PICKER_EVERY_S), and
+    the embedding matches and the shortlist still go out with it.
     Lines are not `- [id]` items, so the prompt hook's per-session dedupe never mistakes them for delivered ones."""
     st = selector.box_state()
     key = f"box-{int(st['outage'])}" if not st["up"] else f"breaker-{int(selector._breaker['open_until'])}"
@@ -1621,7 +1625,7 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
                 "scope=\"all\")`. " + OUTAGE_SERVER_UP + ("\n\n" + lines if lines else ""))
     return (PICKER_HEADING + "\n\n"
             f"The local model that picks memories for each prompt is unavailable ({st['reason'] or 'not answering'}). "
-            "Before your first action on this task, spawn ONE agent in the foreground and wait for it: Agent tool, "
+            "Before your first action on this prompt, spawn ONE agent in the foreground and wait for it: Agent tool, "
             "`subagent_type: \"memory-picker\"` (if that type does not exist in this session: `general-purpose` with "
             "`model: \"sonnet\"`), with exactly this prompt, the SITUATION filled in by you:\n\n"
             f"    RULES: {PICKER_FILE_MARKER} (your instructions; read this file first unless it already is your "
@@ -1630,8 +1634,11 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
             "    SITUATION: <what you are about to do and why, in plain words: the user's request, the repo and "
             "branch, what was just done, what comes next>\n\n"
             f"It reads the index ({n} memories) and returns at most 5 that apply, in full. Read them before acting; "
-            "an answer of NONE is a valid answer. Do this once per task, not per prompt: spawn again only when the "
-            "task changes. If it fails or takes longer than a minute, carry on with the candidates below (closest by "
+            "an answer of NONE is a valid answer. "
+            + ("Do this for every prompt while the selector is down, with a fresh SITUATION each time. "
+               if PICKER_EVERY_S <= 0 else
+               "Do this once per task, not per prompt: spawn again only when the task changes. ")
+            + "If it fails or takes longer than two minutes, carry on with the candidates below (closest by "
             "embedding, fetch with `lessons_get(ids=[...])`). " + OUTAGE_SERVER_UP + ("\n\n" + lines if lines else ""))
 
 

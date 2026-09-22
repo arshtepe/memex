@@ -511,3 +511,19 @@ class PickerOnlyWhenReallyDown(unittest.TestCase):
 
     def test_an_open_breaker_asks_for_the_picker(self):
         self.assertIn(server.PICKER_HEADING, self.block(True, time.time() + 300, "pk-breaker"))
+
+
+class PickerEveryPrompt(unittest.TestCase):
+    """PICKER_EVERY_S=0 (the default since 2026-09-22) asks on every prompt; a positive value is once per task."""
+
+    def test_every_prompt_by_default(self):
+        with mock.patch.object(server, "PICKER_EVERY_S", 0.0):
+            self.assertTrue(server.picker_due("pe-1", "box-1", "/r@main"))
+            self.assertTrue(server.picker_due("pe-1", "box-1", "/r@main"))
+
+    def test_once_per_task_behind_the_knob(self):
+        with mock.patch.object(server, "PICKER_EVERY_S", 3600.0):
+            self.assertTrue(server.picker_due("pe-2", "box-1", "/r@one"))
+            self.assertFalse(server.picker_due("pe-2", "box-1", "/r@one"), "same outage, same place: not again")
+            self.assertTrue(server.picker_due("pe-2", "box-1", "/r@two"), "another branch is another task")
+            self.assertTrue(server.picker_due("pe-2", "box-2", "/r@two"), "a new outage asks again")

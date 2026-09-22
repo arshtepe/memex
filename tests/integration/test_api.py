@@ -473,24 +473,14 @@ class Outage(unittest.TestCase):
         self.assertIn(self.finding[:8], out)
         self.assertNotIn(f"`{self.pref[:8]}`", out, "preferences came at session start; not listed again")
         again, _ = self.prompt(s)
-        self.assertIn("## Memory selector is still down", again)
         self.assertIn("`lesson_record`", again, "later blocks repeat that recording still works")
         self.assertNotIn(f"`{self.finding[:8]}`", again, "a candidate is listed once per session")
-        self.assertNotIn("INDEX: {{MEMORY_INDEX_FILE}}", again, "the spawn is asked for once per task, not per prompt")
+        # Since 2026-09-22 the spawn is asked for on every substantive prompt (PICKER_EVERY_S=0): the selector picks on
+        # every prompt, and once per task left the rest of a task with only the shortlist.
+        self.assertIn("INDEX: {{MEMORY_INDEX_FILE}}", again, "every outage prompt asks for the picker")
+        self.assertIn("for every prompt while the selector is down", again)
         other, _ = self.prompt(api.sid("P"))
         self.assertIn("spawn the memory picker", other, "every session gets its own first block")
-
-    def test_a_change_of_branch_is_a_new_task_and_asks_for_the_picker_again(self):
-        s = api.sid("B")
-        body = {"text": "what should I check before deploying the widget", "scope": "repo:test", "trigger": "all",
-                "session_id": s, "presence": {"root": "/r/widget", "branch": "one"}}
-        _, first = api.post("/prompt", body)
-        self.assertIn("spawn the memory picker", first)
-        _, same = api.post("/prompt", dict(body, text="and the staging widget deploy?"))
-        self.assertNotIn("spawn the memory picker", same)
-        _, moved = api.post("/prompt", dict(body, text="now the widget release notes",
-                                           presence={"root": "/r/widget", "branch": "two"}))
-        self.assertIn("spawn the memory picker", moved, "another branch is another task")
 
     def test_the_prompt_hook_turns_the_index_marker_into_this_machines_path(self):
         """The server only knows its /logs mount; the hook that runs on the host swaps the marker for the real path,
@@ -540,7 +530,7 @@ class Outage(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("spawn the memory picker", out)
         _, again, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "and the staging widget deploy?", "transcript_path": ""})
-        self.assertIn("Memory selector is still down", again)
+        self.assertIn("Memory selector is", again)
         self.assertIn("this memory server is answering", again)
 
 
