@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TESTS)
@@ -35,9 +36,24 @@ def record(trigger, rule, kind="lesson", scope="repo:test"):
     return out.split("Recorded ", 1)[1].split(" ", 1)[0]
 
 
-def index_has(mid, timeout=15.0):
-    """Whether the selector's index (the system prompt the fake receives) lists `mid`, waiting for a rebuild."""
+def index_has(mid, timeout=20.0):
+    """Whether the selector's index (the system prompt the fake receives) lists `mid`, waiting for a rebuild.
+
+    It waits on /health first, which makes no selector call. Probing with a prompt every half second starved the very
+    rebuild it waited for: a write rebuild is a yielding call that only starts when nothing else is in flight, so the
+    probes kept it deferred (900 `context_full` deferrals in logs-test/events.jsonl) and the test failed at random,
+    blocking two deploys in the week of 2026-09-20."""
     end = time.time() + timeout
+    started = time.time()
+    while timeout and time.time() < end:          # the index was rebuilt after this wait began
+        try:
+            with urllib.request.urlopen(api.BASE + "/health", timeout=3) as r:
+                age = (json.loads(r.read().decode()).get("selector") or {}).get("age_s")
+        except Exception:
+            age = None
+        if age is not None and age <= time.time() - started + 5:   # or just before: the write that led here
+            break
+        time.sleep(0.3)
     while True:
         fake_llm.control(mode="none")
         api.post("/prompt", {"text": f"index probe {time.time()}", "scope": "repo:test", "trigger": "all", "session_id": api.sid()})
@@ -45,7 +61,7 @@ def index_has(mid, timeout=15.0):
         found = bool(reqs) and f"[{mid[:8]}]" in reqs[-1]["messages"][0]["content"]
         if found or time.time() > end:
             return found
-        time.sleep(0.5)
+        time.sleep(1.5)                            # leave the selector idle so a deferred rebuild can start
 
 
 def breaker_closed(timeout=25.0):

@@ -217,7 +217,7 @@ def main() -> int:
         return 2
     try:                                   # the selector is down and this task's memories have not been picked
         import picker
-        stop, decision = picker.block(sess, payload.get("transcript_path") or "")
+        stop, decision = picker.block(sess, payload.get("transcript_path") or "", payload.get("agent_id") or "")
     except Exception:
         stop, decision = None, None
     if stop:

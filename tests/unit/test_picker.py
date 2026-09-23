@@ -56,6 +56,12 @@ class Picker(unittest.TestCase):
         t = transcript(agent_call("find where the router is defined"))
         self.assertEqual(picker.block("s-other", t)[1], "picker_stop")
 
+    def test_a_subagents_call_is_never_held(self):
+        picker.require("s-sub", BLOCK)
+        self.assertEqual(picker.block("s-sub", transcript(), agent_id="a1b2c3"), (None, None))
+        self.assertEqual(picker.block("s-sub", transcript())[1], "picker_stop", "the main thread is still held")
+        self.assertEqual(picker._load("s-sub").get("stops"), 1, "the subagent's call used no stop")
+
     def test_it_fails_open_after_two_stops(self):
         picker.require("s-open", BLOCK)
         t = transcript()
@@ -77,6 +83,9 @@ class Picker(unittest.TestCase):
         self.assertIn("name: memory-picker", head)
         self.assertIn("tools: Read, mcp__lessons__lessons_get", head)
         self.assertIn("model: sonnet", head)
+        with open(os.path.join(ROOT, "agents", "memory-picker.md")) as fh:
+            body = fh.read()
+        self.assertIn("Do NOT copy memory text", body, "the reply is ids and reasons, never re-typed memories")
 
 
 if __name__ == "__main__":

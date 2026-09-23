@@ -81,8 +81,14 @@ def spawned(transcript_path: str, since: float) -> bool:
     return False
 
 
-def block(session: str, transcript_path: str) -> tuple[str | None, str | None]:
-    """(stop message or None, decision for the log or None)."""
+def block(session: str, transcript_path: str, agent_id: str = "") -> tuple[str | None, str | None]:
+    """(stop message or None, decision for the log or None).
+
+    A call made inside a subagent is never held: Claude Code puts `agent_id` in the hook input for those, and a
+    subagent cannot spawn agents anyway. Without this, a session's worker agents (same session id) took the stops
+    and used up both: on 2026-09-23 session e87a0c36 ran 7 workers and that caused most of the day's 7 give-ups."""
+    if agent_id:
+        return None, None
     state = _load(session)
     if not state or state.get("done"):
         return None, None

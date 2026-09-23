@@ -1633,8 +1633,8 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
             f"    INDEX: {CALLER_INDEX_MARKER}\n"
             "    SITUATION: <what you are about to do and why, in plain words: the user's request, the repo and "
             "branch, what was just done, what comes next>\n\n"
-            f"It reads the index ({n} memories) and returns at most 5 that apply, in full. Read them before acting; "
-            "an answer of NONE is a valid answer. "
+            f"It reads the index ({n} memories) and returns the ids of at most 5 that apply, with a reason each. Fetch "
+            "them with `lessons_get(ids=[...])` and read them before acting; an answer of NONE is a valid answer. "
             + ("Do this for every prompt while the selector is down, with a fresh SITUATION each time. "
                if PICKER_EVERY_S <= 0 else
                "Do this once per task, not per prompt: spawn again only when the task changes. ")

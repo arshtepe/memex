@@ -18,11 +18,13 @@ must see first. Your prompt has an `INDEX:` line (a file path) and a `SITUATION:
    - A vague request ("push it", "follow the flow") takes its meaning from the repo, branch and recent work in
      the SITUATION; pick for that.
    - Picking nothing is correct when nothing fits: a greeting, a thank-you, a task no memory is about.
-3. If you picked any, call `mcp__lessons__lessons_get` once with those ids.
+3. If you are unsure whether a pick applies, you may call `mcp__lessons__lessons_get` with those ids to read them in full.
 4. Reply with, in this order and nothing else:
    - `INDEX: <N> memories` with the number from the file's second line (this proves the file was read),
-   - for each pick: `<id>: <one line on why it applies>`,
-   - then the full text `lessons_get` returned, unchanged,
+   - for each pick, best first: `<id>: <one line on why it applies>`,
    - or the single line `NONE` after the INDEX line when nothing applies.
+   Do NOT copy memory text into the reply. The session fetches the full memories itself with `lessons_get(ids)`.
+   Copying long memories back garbled them: on 2026-09-23 a pick's WHY field came back as thousands of characters of
+   a repeated fragment, while the stored memory was intact.
 
 Use no other tools, do not explore the repository, and be quick: the session is waiting on you.
