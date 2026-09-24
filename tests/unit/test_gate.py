@@ -191,3 +191,119 @@ class AcceptsThenDrops(unittest.TestCase):
         finally:
             proc.terminate()
             proc.wait(timeout=5)
+
+
+def mcp_backend(port: int, stop: threading.Event, ready: threading.Event, seen: list) -> None:
+    """A stand-in MCP server: answers initialize, tools/list and tools/call the way the real one does (SSE)."""
+    import json as _json
+
+    async def handle(r, w):
+        try:
+            head = await r.readuntil(b"\r\n\r\n")
+            n = int([l.split(b":")[1] for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")][0])
+            doc = _json.loads(await r.readexactly(n))
+        except Exception:
+            w.close()
+            return
+        seen.append(doc.get("method"))
+        result = {"initialize": {"protocolVersion": "2025-06-18", "serverInfo": {"name": "lessons"}, "capabilities": {"tools": {}}},
+                  "tools/list": {"tools": [{"name": "lessons_recall"}]},
+                  "tools/call": {"content": [{"type": "text", "text": "real answer"}]}}.get(doc.get("method"))
+        if result is None:
+            body = b""
+            w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        else:
+            body = ("event: message\r\ndata: " + _json.dumps({"jsonrpc": "2.0", "id": doc["id"], "result": result}) + "\r\n\r\n").encode()
+            w.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body))
+        await w.drain()
+        w.close()
+
+    async def run():
+        srv = await asyncio.start_server(handle, "127.0.0.1", port)
+        ready.set()
+        async with srv:
+            while not stop.is_set():
+                await asyncio.sleep(0.05)
+
+    asyncio.run(run())
+
+
+def post(port: int, doc: dict, timeout: float = 5.0) -> tuple[int, str]:
+    import json as _json
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/mcp", data=_json.dumps(doc).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, ""
+
+
+class HandshakeWhileDown(unittest.TestCase):
+    """2026-09-24: a PC session that connected while the server came back after a restart waited 22-27 s in the
+    hold, Claude Code gave up on the connection and never retried, and the session had no memory tools. With a
+    handshake copy the gate answers initialize and tools/list itself while the backend is down; real calls wait."""
+
+    def test_a_session_connecting_while_the_backend_is_down_gets_its_tools(self):
+        import json as _json
+        import tempfile
+        listen, backend = free_port(), free_port()
+        cache = os.path.join(tempfile.mkdtemp(), "cache.json")
+        stop, ready, seen = threading.Event(), threading.Event(), []
+        t = threading.Thread(target=mcp_backend, args=(backend, stop, ready, seen), daemon=True)
+        t.start()
+        ready.wait(5)
+        env = dict(os.environ, GATE_LISTEN=str(listen), GATE_LISTEN_HOST="127.0.0.1", GATE_BACKEND_HOST="127.0.0.1",
+                   GATE_BACKEND_PORT=str(backend), GATE_HOLD_SECONDS="20", GATE_MCP_CACHE=cache, GATE_MCP_REFRESH="0.3")
+        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        try:
+            for _ in range(100):                       # the gate learns the handshake while the backend is up
+                if os.path.exists(cache):
+                    break
+                time.sleep(0.1)
+            self.assertIn("tools/list", _json.load(open(cache)))
+            stop.set()                                  # the backend goes away
+            t.join(5)
+            time.sleep(1.0)                             # past a refresh, so the gate knows
+            code, body = post(listen, {"jsonrpc": "2.0", "id": 42, "method": "initialize",
+                                       "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+                              timeout=3)
+            self.assertEqual(code, 200)
+            msg = _json.loads([l for l in body.splitlines() if l.startswith("data:")][0][5:])
+            self.assertEqual(msg["id"], 42, "the caller's own request id")
+            self.assertEqual(msg["result"]["serverInfo"]["name"], "lessons")
+            self.assertEqual(post(listen, {"jsonrpc": "2.0", "method": "notifications/initialized"}, timeout=3)[0], 202)
+            code, body = post(listen, {"jsonrpc": "2.0", "id": 43, "method": "tools/list"}, timeout=3)
+            self.assertIn("lessons_recall", body)
+            # a real call waits for the backend instead of being answered from the copy
+            seen.clear()
+            stop2, ready2 = threading.Event(), threading.Event()
+            threading.Timer(1.5, lambda: threading.Thread(target=mcp_backend, args=(backend, stop2, ready2, seen), daemon=True).start()).start()
+            t0 = time.time()
+            code, body = post(listen, {"jsonrpc": "2.0", "id": 44, "method": "tools/call", "params": {"name": "lessons_recall"}}, timeout=15)
+            self.assertEqual(code, 200)
+            self.assertIn("real answer", body)
+            self.assertGreater(time.time() - t0, 1.0, "held until the backend came back, never faked")
+            self.assertIn("tools/call", seen)
+            stop2.set()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+    def test_without_a_cache_file_nothing_changes(self):
+        listen, backend = free_port(), free_port()
+        env = dict(os.environ, GATE_LISTEN=str(listen), GATE_LISTEN_HOST="127.0.0.1", GATE_BACKEND_HOST="127.0.0.1",
+                   GATE_BACKEND_PORT=str(backend), GATE_HOLD_SECONDS="1")
+        env.pop("GATE_MCP_CACHE", None)
+        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        try:
+            time.sleep(0.5)
+            code, _ = post(listen, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, timeout=5)
+            self.fail(f"answered {code} with no backend and no copy")
+        except OSError:
+            pass                                        # held, then closed: the old behaviour
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
