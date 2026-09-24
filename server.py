@@ -568,6 +568,27 @@ def when_hash(trigger: str | None) -> str:
     return hashlib.sha1((trigger or "").encode()).hexdigest()[:12]
 
 
+# A rule must open with what to do or what is true: the selector index and the shortlist show only its first 120-300
+# chars. On 2026-09-24, 14 of 317 opened with background ("Measured 2026-09-18 over...", "Since 2026-09-21...", a bare
+# date) and 41 had a first sentence over 240 chars.
+LEAD_PREAMBLE = re.compile(r"^\s*(measured|re-?measured|since\b|on \d{4}|\d{4}-\d\d-\d\d|state of|observed|idea\b|"
+                           r"context\b|background|history\b|as of\b|update\b|note:)", re.I)
+LEAD_MAX_CHARS = 300
+PROJECT_NAMES = re.compile(r"\b(platform|speechify|llm[- ]service|persona|mutuals|wynwallet|lessons-mem0|memex|face-gen|"
+                           r"comfyui)\b", re.I)
+
+
+def lead_problem(rule: str) -> str:
+    r = (rule or "").strip()
+    if LEAD_PREAMBLE.search(r):
+        return "opens with background: move the instruction or finding to the front, keep the rest word for word"
+    m = re.search(r"(?<=[.!?])\s|\n", r)
+    first = r[:m.start()] if m else r
+    if len(first) > LEAD_MAX_CHARS:
+        return f"first sentence is {len(first)} chars: open with a short instruction or finding, detail after"
+    return ""
+
+
 def rule_problem(rule: str, kind: str = "lesson") -> str:
     r = rule or ""
     if re.search(r"\[truncated at \d+ chars", r):
@@ -1118,8 +1139,9 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     (non-obvious steps that worked), reference (a skill, path or URL and when to reach for it).
     Short-lived context goes to note_record instead.
 
-    trigger = the situation, phrased so a future session can match it; rule = the content; evidence = the
-    concrete instance. scope is ONE level: repo:<name>, org:<name> (speechify, wywallet, side-projects), or
+    trigger = the situation, phrased so a future session can match it; rule = the content, OPENING with its one-
+    sentence instruction or finding (what to do / what is true), detail after: the selector index and the fallback
+    shortlist show only a rule's first 120-300 chars; evidence = the concrete instance. scope is ONE level: repo:<name>, org:<name> (speechify, wywallet, side-projects), or
     global for how to work anywhere / facts about this machine. Choose it by the project the memory is
     ABOUT, not by the directory this session started in; a comma list is accepted and the most specific
     entry wins.
@@ -2303,6 +2325,12 @@ async def lessons_hygiene(request: Request) -> Response:
             "long_rules": [brief(l, why=rule_problem(l.get("rule"), l["kind"]), chars=len(l.get("rule") or ""))
                            for l in rows if rule_problem(l.get("rule"), l["kind"])],
             "odd_scopes": [brief(l) for l in rows if l["scope"] != "global" and not l["scope"].startswith(known)],
+            "buried_lead": [brief(l, why=lead_problem(l.get("rule")), rule=(l.get("rule") or "")[:300])
+                            for l in rows if lead_problem(l.get("rule"))],
+            # global reaches every project; one that names a single project probably belongs to its repo or org
+            "global_named": [brief(l, rule=(l.get("rule") or "")[:300]) for l in rows if l["scope"] == "global"
+                             and "global-ok" not in (l.get("tags") or [])
+                             and PROJECT_NAMES.search((l.get("trigger") or "") + " " + (l.get("rule") or "")[:400])],
             # written in the last two days (a supersede writes a new record, so text changes land here; feedback and
             # recall counters do not): read each for a WHEN, DO and WRONG belief that disagree with each other
             "recent_changes": [brief(l, rule=l.get("rule") or "", wrong_prior=l.get("wrong_prior") or "")

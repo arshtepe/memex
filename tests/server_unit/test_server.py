@@ -565,3 +565,15 @@ class PromptFallbackCloseMatches(unittest.TestCase):
         self.assertEqual(len(tight), 1, "a clear winner is delivered alone")
         old = self.run_with(scores, limit=3)
         self.assertEqual(len(old), 3, "other callers keep their own limit and RECALL_MAX_GAP")
+
+
+class BuriedLead(unittest.TestCase):
+    """A rule must open with what to do or what is true: the index and the shortlist show only its first chars."""
+
+    def test_background_first_is_flagged_and_an_instruction_first_is_not(self):
+        self.assertTrue(server.lead_problem("Measured 2026-09-18 over 16 days of transcripts. Nothing helped."))
+        self.assertTrue(server.lead_problem("Since 2026-09-21 the fallback asks for a spawn."))
+        self.assertTrue(server.lead_problem("2026-09-15, two tests. The anchor held."))
+        self.assertTrue(server.lead_problem("x" * 400 + ". Short tail."))
+        self.assertEqual(server.lead_problem("Run pnpm format, typecheck, test and lint before pushing. Detail follows."), "")
+        self.assertEqual(server.lead_problem("Never push the memory repo with the work account.\nWhy: ..."), "")

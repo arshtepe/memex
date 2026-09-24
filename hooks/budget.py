@@ -43,19 +43,30 @@ def condense(block: str) -> str:
     provenance tail (confidence, dates, WHY, CHECK, WRONG) - readable any time with lessons_get(id), and not what a
     session needs in order to follow the rule. Twelve rules a session can see beat four it cannot."""
     out = []
+    # Continuation lines (indented deeper) belong to the field above them: dropped with a dropped field or a clipped
+    # instruction, kept everywhere else. Before 2026-09-24 every deeper-indented line after an indented one was
+    # dropped, which took the "  - ..." items out of every note: session start showed "CONSTRAINTS IN FORCE:" and
+    # "RECENT ASKS:" with nothing under them, so the constraints a note exists to carry past compaction never arrived.
+    dropping = False
     for line in block.splitlines():
         stripped = line.strip()
         if line.startswith("- ["):
             out.append(META.sub(lambda m: f" ({m.group('kind')}, {m.group('scope')})", line, count=1))
+            dropping = False
         elif stripped.startswith("WHEN:"):
             out.append("  WHEN:  " + stripped[5:].strip()[:200])
+            dropping = True                   # the WHEN is cut at 200 chars; its wrapped tail goes with it
         elif any(stripped.startswith(p) for p in ACTION):
             head, _, rest = stripped.partition(":")
             out.append(f"  {head}: " + clip(rest.strip(), 260))
-        elif stripped.startswith(("WHY:", "CHECK:", "WRONG:")) or (out and out[-1].startswith("  ") and line.startswith("    ")):
-            continue                      # provenance and continuation lines of what we just dropped
+            dropping = True                   # clipped: its continuation lines are part of what was cut
+        elif stripped.startswith(("WHY:", "CHECK:", "WRONG:")):
+            dropping = True                   # provenance, readable any time with lessons_get(id)
+        elif dropping and line.startswith("    "):
+            continue
         else:
             out.append(line)
+            dropping = False
     return "\n".join(out)
 
 

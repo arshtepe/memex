@@ -108,7 +108,7 @@ class MemoryHygiene(unittest.TestCase):
         title = record(f"Hygiene route demo pipeline {time.time()}", "x" * 3000, kind="lesson")
         code, d = api.get("/lessons/hygiene?limit=500")
         self.assertEqual(code, 200)
-        self.assertEqual(set(d), {"unclassified", "when_titles", "long_rules", "odd_scopes", "recent_changes", "counts"})
+        self.assertEqual(set(d), {"unclassified", "when_titles", "long_rules", "odd_scopes", "buried_lead", "global_named", "recent_changes", "counts"})
         self.assertIn(title[:8], [x["id"] for x in d["when_titles"]])
         self.assertIn(title[:8], [x["id"] for x in d["long_rules"]])
         self.assertIn(title[:8], [x["id"] for x in d["recent_changes"]])

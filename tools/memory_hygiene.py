@@ -11,6 +11,8 @@ Every item is a decision for a model, not a rule to apply blindly:
                   (lesson_supersede with the same rule and a new trigger), or lesson_classify(id, when_ok=true) if it is fine
   long_rules      over the length limit or cut off at import: trim to what a session needs (lesson_supersede)
   odd_scopes      a scope that is not global, repo:, org: or dir:: fix the scope (lesson_supersede scope=...)
+  buried_lead     rule opens with background or a very long sentence: lead with the instruction
+  global_named    global memory that names one project: rescope it or confirm it holds everywhere
   recent_changes  written or changed in the last two days: read WHEN, DO and NOT together and fix any that disagree
 
 Why (2026-09-17): a manual review found 178 memories with no class, 22 imported memories whose WHEN was a title, and
@@ -34,6 +36,8 @@ WHAT = {
     "when_titles": "rewrite WHEN as a situation (lesson_supersede, same rule) or accept it -> lesson_classify(id, when_ok=true)",
     "long_rules": "trim to what a session needs -> lesson_supersede",
     "odd_scopes": "fix the scope -> lesson_supersede(scope=...)",
+    "buried_lead": "open the rule with its one-sentence instruction or finding, rest word for word -> lesson_supersede",
+    "global_named": "global but names one project: move to its repo/org scope, or keep global if it holds everywhere",
     "recent_changes": "read WHEN, DO and NOT together; fix any that contradict -> lesson_supersede",
 }
 

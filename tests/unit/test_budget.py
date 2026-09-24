@@ -69,3 +69,26 @@ class Fit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NotesKeepTheirItems(unittest.TestCase):
+    """2026-09-24: condense() took every "    - ..." line out of notes, so session start showed "CONSTRAINTS IN FORCE:"
+    with nothing under it. A note's items must survive; a rule's clipped continuation and provenance still go."""
+
+    def test_note_items_survive_and_rule_tails_do_not(self):
+        block = ("## recent notes (short-term)\n\n"
+                 "- [aaaaaaaa-1111] (repo:x, today, constraint, auto)\n"
+                 "  CONSTRAINTS IN FORCE:\n"
+                 "    - setup new prod dashboard for web, don't change existing one\n\n"
+                 "- [bbbbbbbb-2222] (lesson, global, confidence 0.9, observed, recorded 2d ago)\n"
+                 "  WHEN:  pushing a branch\n"
+                 "  DO:    run the checks first\n"
+                 "    continuation of the rule that clip() already covers\n"
+                 "  WHY:   2026-09-01 a push failed\n"
+                 "    more of the why\n")
+        out = budget.condense(block)
+        self.assertIn("don't change existing one", out, "the constraint itself reaches the session")
+        self.assertIn("CONSTRAINTS IN FORCE:", out)
+        self.assertNotIn("continuation of the rule", out)
+        self.assertNotIn("more of the why", out)
+        self.assertNotIn("WHY:", out)
