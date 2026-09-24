@@ -484,8 +484,16 @@ class PersonalOff(ValueError):
     pass
 
 
+# The default scan covers the whole store. It used to stop at 500: the store passed 500 points on 2026-09-22 (540: 319
+# active, 174 superseded), the newest memories fell off the end, and lesson_classify, lessons_get and lesson_supersede
+# answered "no memory with id df0834d2" for active memories, full id or prefix. Active memories alone grow ~30 a day
+# (286 on 09-21, 349 on 09-23), so every active-only caller (session-start block, selector index) would hit the same
+# cut within days. Callers that want a page pass their own limit.
+WHOLE_STORE = 100_000
+
+
 def all_lessons(scopes: list[str] | None = None, status: str | None = "active", kind: str | None = None,
-                limit: int = 500, include_hidden: bool = False) -> list[dict]:
+                limit: int = WHOLE_STORE, include_hidden: bool = False) -> list[dict]:
     res = memory.get_all(filters=base_filters(scopes, status, kind), top_k=limit)
     rows = [to_lesson(r) for r in res.get("results", [])]
     if not include_hidden:

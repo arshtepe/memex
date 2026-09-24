@@ -396,6 +396,21 @@ class StoreRoundTrip(unittest.TestCase):
         new = server.do_supersede(act["id"], "rule v2", None, "test", None)
         self.assertEqual((new.get("on"), new.get("on_mode")), ([r"bash:\bgit push\b"], "before"), "supersede keeps delivery")
 
+    def test_an_id_past_the_first_500_points_still_resolves(self):
+        """2026-09-23: with 540 points in the store, all_lessons' default limit of 500 cut the newest ones off the
+        id scan, so an active memory answered "no memory with id" to both its prefix and its full id."""
+        import inspect
+        target = "ff07dd56-0519-45d6-9ad1-ef92716fdce6"
+        fake = [{"id": f"{i:08x}-0000-0000-0000-000000000000"} for i in range(600)] + [{"id": target}]
+        real = server.all_lessons
+        default = inspect.signature(real).parameters["limit"].default
+        server.all_lessons = lambda *a, limit=default, **k: fake[:limit]   # honours the real default, as the store does
+        try:
+            self.assertEqual(server.resolve_id("ff07dd56"), target)
+            self.assertEqual(server.resolve_id(target), target)
+        finally:
+            server.all_lessons = real
+
     def test_short_ids_resolve(self):
         l = server.do_record("finding", f"unit test short id {time.time()}", "rule", "ev", "repo:test", [], force=True)
         self.assertEqual(server.resolve_id(l["id"][:8]), l["id"])
