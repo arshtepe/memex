@@ -221,9 +221,9 @@ class Memory(unittest.TestCase):
         mid = record(f"Contradicted test {time.time()}", "wrong rule", kind="finding")
         self.assertTrue(index_has(mid))
         api.mcp("lesson_feedback", {"id": mid[:8], "outcome": "contradicted", "note": "wrong"})
-        end = time.time() + 15
+        end = time.time() + 30
         while index_has(mid, timeout=0) and time.time() < end:
-            time.sleep(0.5)
+            time.sleep(2.0)                        # leave the selector idle so the removal rebuild can start
         self.assertFalse(index_has(mid, timeout=0), "a memory contradicted below 0.30 must leave the index")
         self.assertTrue(index_has(self.pref), "other memories stay")
 

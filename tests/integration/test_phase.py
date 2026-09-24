@@ -25,16 +25,23 @@ def setUpModule():
     fake_llm.control(reset=True)
 
 
-def selectable(ids, timeout=20.0):
+def selectable(ids, timeout=30.0):
     """Wait until the selector is up and its index holds these ids (it follows writes within seconds)."""
     fake_llm.control(mode="ids", ids=[i[:8] for i in ids])
     end = time.time() + timeout
+    started = time.time()
+    while time.time() < end:                   # first let the write's index rebuild land, without selector traffic:
+        sel = api.get("/health")[1]["selector"]   # a rebuild only starts when no other call is in flight, and
+        age = sel.get("age_s")                     # probing every 0.4 s kept it deferred under load (2026-09-24)
+        if sel.get("box_up") and age is not None and age <= time.time() - started + 5:
+            break
+        time.sleep(0.3)
     while time.time() < end:
         if api.get("/health")[1]["selector"]["box_up"]:
             _, res = api.post("/phase", {"session_id": api.sid("W"), "scope": "repo:test", "situation": f"warm {time.time()}"})
             if {i[:8] for i in res.get("ids") or []} >= {i[:8] for i in ids}:
                 return True
-        time.sleep(0.4)
+        time.sleep(1.5)
     return False
 
 
