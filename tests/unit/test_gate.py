@@ -307,3 +307,22 @@ class HandshakeWhileDown(unittest.TestCase):
         finally:
             proc.terminate()
             proc.wait(timeout=5)
+
+
+class Installer(unittest.TestCase):
+    """tools/install_gate.py: one layout on every machine; the Mac's launch agent must match the PC's task."""
+
+    def test_the_launch_agent_runs_the_gate_on_loopback_with_the_handshake_copy(self):
+        import plistlib
+        sys.path.insert(0, os.path.join(os.path.dirname(GATE), "..", "tools"))
+        import install_gate
+        doc = plistlib.loads(install_gate.plist("/usr/bin/python3").encode())
+        self.assertEqual(doc["ProgramArguments"][1], GATE)
+        env = doc["EnvironmentVariables"]
+        self.assertEqual((env["GATE_LISTEN"], env["GATE_LISTEN_HOST"], env["GATE_BACKEND_PORT"]), ("8765", "127.0.0.1", "8764"))
+        self.assertTrue(env["GATE_MCP_CACHE"].endswith("gate-mcp-cache.json"))
+        self.assertTrue(doc["RunAtLoad"] and doc["KeepAlive"])
+        with open(os.path.join(os.path.dirname(GATE), "..", "tools", "gate-native.cmd")) as fh:
+            cmd = fh.read()
+        for k in ("GATE_LISTEN=8765", "GATE_LISTEN_HOST=127.0.0.1", "GATE_BACKEND_PORT=8764", "GATE_MCP_CACHE="):
+            self.assertIn(k, cmd, "the PC's starter sets the same")

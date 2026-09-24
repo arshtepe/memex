@@ -16,6 +16,8 @@ only came up at 11:02 after login, and a session that called in between was refu
 machine where that matters the same file also runs natively at logon (tools/gate-native.cmd): it owns 8765 on
 loopback before Docker exists and forwards to the container gate, which moves to GATE_HOST_PORT (.env).
 """
+from __future__ import annotations  # the Mac's launchd runs it with /usr/bin/python3 (3.9)
+
 import asyncio
 import json
 import os
