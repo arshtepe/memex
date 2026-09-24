@@ -542,3 +542,26 @@ class PickerEveryPrompt(unittest.TestCase):
             self.assertFalse(server.picker_due("pe-2", "box-1", "/r@one"), "same outage, same place: not again")
             self.assertTrue(server.picker_due("pe-2", "box-1", "/r@two"), "another branch is another task")
             self.assertTrue(server.picker_due("pe-2", "box-2", "/r@two"), "a new outage asks again")
+
+
+class PromptFallbackCloseMatches(unittest.TestCase):
+    """While the selector is down the prompt path delivers every hit within PROMPT_FALLBACK_GAP of the best, up to
+    PROMPT_FALLBACK_MAX (2026-09-24 sweep), instead of a fixed three; other callers keep RECALL_MAX_GAP."""
+
+    def fake(self, scores):
+        return {"results": [{"id": f"{i:08x}-0000-0000-0000-000000000000", "score": s, "memory": "x",
+                             "metadata": {"kind": "finding", "scope": "repo:test", "confidence": 0.5, "status": "active",
+                                          "trigger": f"t{i}", "rule": "r"}} for i, s in enumerate(scores)]}
+
+    def run_with(self, scores, **kw):
+        with mock.patch.object(server.memory, "search", return_value=self.fake(scores)):
+            return server.cosine_recall("q", ["repo:test"], count=False, kind=None, **kw)
+
+    def test_the_gap_and_the_cap_decide(self):
+        scores = [0.80, 0.78, 0.76, 0.74, 0.735, 0.73, 0.70]
+        close = self.run_with(scores, limit=server.PROMPT_FALLBACK_MAX, max_gap=server.PROMPT_FALLBACK_GAP)
+        self.assertEqual(len(close), 5, "six are within 0.07 of the best; the cap keeps five")
+        tight = self.run_with([0.80, 0.70, 0.69], limit=server.PROMPT_FALLBACK_MAX, max_gap=server.PROMPT_FALLBACK_GAP)
+        self.assertEqual(len(tight), 1, "a clear winner is delivered alone")
+        old = self.run_with(scores, limit=3)
+        self.assertEqual(len(old), 3, "other callers keep their own limit and RECALL_MAX_GAP")

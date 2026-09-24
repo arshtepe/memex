@@ -170,6 +170,14 @@ DUPLICATE_SCORE = 0.94
 NEAR_SCORE = 0.85
 RECALL_MIN_SCORE = 0.55    # nomic-embed-text: real matches 0.62-0.80; unrelated text reaches 0.55-0.60
 RECALL_MAX_GAP = 0.10      # also drop hits more than this far below the best hit
+# The prompt path, while the selector cannot answer, delivers every close match rather than a fixed three: all hits
+# within PROMPT_FALLBACK_GAP of the best, up to PROMPT_FALLBACK_MAX. Swept 2026-09-24 over floor x gap x cap on the 49
+# curated eval cases and 232 logged selector prompts (scratchpad thresh_sim.py): today's 0.55/0.10/3 found 29/41 and
+# 85/377 at 2.3-2.6 items a prompt; 0.55/0.07/5 found 30/41 and 102/377 at 2.8-3.9. No cap at all is not an option:
+# nomic scores are bunched, so "within 0.10 of the best" was 12.6-21.3 items a prompt at 3-13% useful. Cap 8 added
+# more (32/41, 121/377) at 3.7-5.8 items with the useful share down to a third.
+PROMPT_FALLBACK_GAP = 0.07
+PROMPT_FALLBACK_MAX = 5
 # The floor on the prompt path. It only ever applies while the selector cannot answer (when it can, cosine never
 # runs there), so this is the one number that decides whether memory works at all without the model. It was 0.68,
 # calibrated on 2026-09-11 against 49 eval cases with the scope filter still in place, and in the six days to
@@ -691,7 +699,7 @@ def do_note(text: str, scope: str, ttl_days: int, tags: list[str], constraints: 
 
 
 def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
-                  min_score: float = RECALL_MIN_SCORE, count: bool = True) -> list[dict]:
+                  min_score: float = RECALL_MIN_SCORE, count: bool = True, max_gap: float = RECALL_MAX_GAP) -> list[dict]:
     # No scope filter: the selector ranks the WHOLE index and freely picks across scopes (the log records those
     # as cross_scope), so filtering here made the fallback structurally blind to memories the selector would
     # have chosen. Measured 2026-09-19 on 483 prompts rebuilt from logs/events.jsonl with the scopes each
@@ -713,7 +721,7 @@ def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | Non
     hits.sort(key=lambda h: h["_rank"], reverse=True)
     if hits:
         best = hits[0]["score"] or 0
-        hits = [h for h in hits if (h["score"] or 0) >= best - RECALL_MAX_GAP]
+        hits = [h for h in hits if (h["score"] or 0) >= best - max_gap]
     hits = hits[:limit]
     events.note(n=len(hits), ids=[h["id"][:8] for h in hits],
                 scores=[round(h["score"] or 0, 3) for h in hits])
@@ -726,7 +734,7 @@ def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | Non
 def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
               min_score: float = RECALL_MIN_SCORE, count: bool = True, timeout: float | None = None,
               cosine_fallback: bool = True, purpose: str = "recall", context: str | None = None,
-              outage: dict | None = None) -> list[dict]:
+              outage: dict | None = None, fallback: tuple[int, float] | None = None) -> list[dict]:
     """Ask the selector model which memories bear on this situation; fall back to cosine if it cannot
     answer. A `kind` filter always goes to cosine: the selector's index deliberately excludes notes and
     is not built per kind.
@@ -756,7 +764,8 @@ def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
             events.note(path="none", reason="selector_unavailable_no_fallback", selector_error=err, n=0)
             return []
         events.note(path="cosine", reason="selector_unavailable", selector_error=err)
-        return cosine_recall(situation, scopes, limit, kind, min_score, count)
+        f_limit, f_gap = fallback or (limit, RECALL_MAX_GAP)      # (how many, how close to the best) on this path
+        return cosine_recall(situation, scopes, f_limit, kind, min_score, count, max_gap=f_gap)
     if not picked:
         events.note(path="selector", reason="selector_none", n=0, ids=[])
         return []
@@ -1662,6 +1671,7 @@ async def _prompt(request: Request) -> Response:
         trigger = body.get("trigger") or "risk"      # older hooks send none; treat them as the old gated path
         outage: dict = {}
         hits = await asyncio.to_thread(do_recall, text, scopes, 3, None, min_score=STRICT_MIN_SCORE, count=False,
+                         fallback=(PROMPT_FALLBACK_MAX, PROMPT_FALLBACK_GAP),
                          timeout=selector.PROMPT_TIMEOUT, cosine_fallback=True, purpose="prompt",
                          context=(body.get("context") or "")[:2000] or None, outage=outage)
         events.note(trigger=trigger)
