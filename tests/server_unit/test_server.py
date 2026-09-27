@@ -528,6 +528,63 @@ class PickerOnlyWhenReallyDown(unittest.TestCase):
         self.assertIn(server.PICKER_HEADING, self.block(True, time.time() + 300, "pk-breaker"))
 
 
+class PickerSnapshot(unittest.TestCase):
+    """The picker's index snapshot (a prompt-cache prefix in its agent file) and one delta per live snapshot version:
+    a session keeps the agent file it started with, so an old version's delta must stay current too."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        self.p = mock.patch.object(server, "PICKER_DIR", self.dir)
+        self.p.start()
+        self.lines = [f"{i:08x} [lesson/global] WHEN: w{i} | DO: r{i}" for i in range(10)]
+
+    def tearDown(self):
+        self.p.stop()
+
+    def read(self, name):
+        with open(os.path.join(self.dir, name)) as fh:
+            return fh.read()
+
+    def test_first_call_cuts_a_snapshot_with_an_empty_delta(self):
+        ver = server.picker_snapshot(self.lines)
+        self.assertIn(self.lines[3], self.read(f"snap-{ver}.md"))
+        self.assertIn("0 added or changed, 0 no longer active", self.read(f"delta-{ver}.md"))
+        self.assertEqual(server.picker_snapshot(self.lines), ver, "nothing changed: same snapshot")
+
+    def test_small_changes_go_to_the_delta_not_a_new_snapshot(self):
+        ver = server.picker_snapshot(self.lines)
+        new = self.lines[1:] + ["aaaaaaaa [finding/repo:x] WHEN: new | FOUND: n"]
+        new[0] = new[0].replace("r1", "r1 edited")
+        self.assertEqual(server.picker_snapshot(new), ver)
+        d = self.read(f"delta-{ver}.md")
+        self.assertIn("aaaaaaaa [finding/repo:x]", d)
+        self.assertIn("r1 edited", d, "an edited line counts as changed")
+        self.assertIn("00000000", d.split("No longer active")[1])
+        self.assertTrue(d.startswith("# 10 memories now."))
+
+    def test_a_big_delta_cuts_a_new_snapshot_and_keeps_the_old_delta_current(self):
+        old = server.picker_snapshot(self.lines)
+        with mock.patch.object(server, "PICKER_REFRESH_LINES", 3):
+            new_lines = self.lines + [f"b{i:07x} [lesson/global] WHEN: n{i} | DO: n" for i in range(3)]
+            new = server.picker_snapshot(new_lines)
+        self.assertNotEqual(new, old)
+        self.assertIn("0 added or changed", self.read(f"delta-{new}.md"))
+        self.assertIn("3 added or changed", self.read(f"delta-{old}.md"), "a running session still reads this one")
+
+    def test_an_old_snapshot_is_pruned_but_never_the_current_one(self):
+        old = server.picker_snapshot(self.lines)
+        with mock.patch.object(server, "PICKER_REFRESH_S", 0):
+            new = server.picker_snapshot(self.lines[:-1])
+        past = time.time() - server.PICKER_KEEP_S - 60
+        os.utime(os.path.join(self.dir, f"snap-{old}.md"), (past, past))
+        os.utime(os.path.join(self.dir, f"snap-{new}.md"), (past, past))
+        server.picker_snapshot(self.lines[:-1])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, f"snap-{old}.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, f"delta-{old}.md")))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, f"snap-{new}.md")))
+
+
 class PickerEveryPrompt(unittest.TestCase):
     """PICKER_EVERY_S=0 (the default since 2026-09-22) asks on every prompt; a positive value is once per task."""
 

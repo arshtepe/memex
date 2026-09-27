@@ -27,6 +27,8 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_
 # Hooks run as subprocesses in several stages and log through hooklog, which defaults to ./logs. Point them
 # somewhere throwaway so a test run never adds rows to the live logs/hooks.jsonl the daily review reads.
 export LESSONS_HOOK_LOG_DIR="${LESSONS_HOOK_LOG_DIR:-$(mktemp -d -t lessons-test-logs)}"
+# Same for the session-start hook installing the memory-picker agent (tools/picker_agent.py).
+export LESSONS_PICKER_AGENT="${LESSONS_PICKER_AGENT:-$(mktemp -d -t lessons-test-agents)/memory-picker.md}"
 STAGES=("${@:-static unit server integration}")
 [ "${STAGES[*]}" = "fast" ] && STAGES=(static unit)
 STAGES=(${STAGES[*]})

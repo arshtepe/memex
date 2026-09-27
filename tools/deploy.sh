@@ -12,7 +12,8 @@ cd "$(dirname "$0")/.."
 if [ "${1:-}" = "--quick" ]; then tests/run.sh fast; else tests/run.sh; fi || { echo "NOT DEPLOYED: tests failed"; exit 1; }
 python3 -m py_compile server.py selector.py events.py locks.py presence.py pathkey.py resources.py
 # The memory-picker agent (the outage fallback spawns it) lives in the user's agents dir, not in the image.
-mkdir -p "$HOME/.claude/agents" && cp agents/memory-picker.md "$HOME/.claude/agents/memory-picker.md"
+# With the index snapshot inside it (tools/picker_agent.py), so picker spawns share the prompt cache.
+python3 tools/picker_agent.py
 
 # Only restart the container when something INSIDE the image changed. Hooks run from the working tree, so a
 # hooks-only change is live the moment it is merged and needs no restart at all. This matters because restarting
@@ -38,7 +39,14 @@ docker compose up -d --build lessons >/dev/null 2>&1
 docker compose up -d gate >/dev/null 2>&1
 echo "$HEAD_SHA" > "$STAMP"
 for i in $(seq 1 45); do
-  if curl -sf -m 2 localhost:8765/health >/dev/null; then echo "deployed: healthy after ${i}s"; exit 0; fi
+  if curl -sf -m 2 localhost:8765/health >/dev/null; then
+    echo "deployed: healthy after ${i}s"
+    # The new server cuts the picker's index snapshot on /context; install the agent from it now, not at the next
+    # session start.
+    curl -sf -m 10 "localhost:8765/context?scope=global&hook=deploy" >/dev/null 2>&1 || true
+    echo "picker agent: $(python3 tools/picker_agent.py)"
+    exit 0
+  fi
   sleep 1
 done
 echo "NOT HEALTHY after 45s; last container log lines:"; docker logs --tail 20 lessons-mem0_lessons_1 2>&1 | grep -v httpx

@@ -70,6 +70,14 @@ except Exception as e:
     # store down: a session without memories is fine, a session that fails to start is not
     run.set(context_error=f"{type(e).__name__}: {e}"[:200])
 
+# The picker agent carries the index snapshot /context just made sure of, so its spawns share the prompt cache.
+try:
+    sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+    import picker_agent  # noqa: E402
+    run.set(picker_agent=picker_agent.install())
+except Exception as e:  # noqa: BLE001
+    run.set(picker_agent_error=f"{type(e).__name__}: {e}"[:200])
+
 # Once a day, sweep memory that has gone stale. Cheap, and the store has to shrink as well as grow.
 try:
     with urllib.request.urlopen(SERVER + "/presence?" + urllib.parse.urlencode({"session": sess}),

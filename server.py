@@ -1466,6 +1466,13 @@ def startup_selection(scopes: list[str]) -> dict:
 
 
 def _context(request: Request) -> Response:
+    # The session-start hook builds the picker agent from the snapshot right after this call, so have one ready.
+    cur = _picker_current()
+    if not cur or time.time() - float(cur.get("created", 0)) >= PICKER_REFRESH_S:
+        try:
+            write_caller_index()
+        except Exception as e:  # noqa: BLE001  a session start never fails over the picker's snapshot
+            events.note(picker_snapshot_error=f"{type(e).__name__}: {e}"[:120])
     scopes = parse_scopes(request.query_params.get("scope", "global"))
     others = [x for x in known_scopes() if x not in scopes and x != "global"]
     n_find = len(all_lessons(scopes, "active", "finding"))
@@ -1573,7 +1580,89 @@ def write_caller_index() -> tuple[str, int]:
         fh.write(body)
     os.replace(tmp, CALLER_INDEX_FILE)
     events.note(caller_index_written=len(lines))
+    try:
+        picker_snapshot(lines)
+    except Exception as e:  # noqa: BLE001  the picker falls back to reading the whole index
+        events.note(picker_snapshot_error=f"{type(e).__name__}: {e}"[:120])
     return CALLER_INDEX_FILE, len(lines)
+
+
+# The picker's index as a prompt-cache prefix (2026-09-27, Artem: "implement cache"). A picker that Reads the index
+# after its SITUATION re-writes all ~40k tokens to the cache on every spawn: the next spawn reused only 2,465 tokens
+# (finding 8d3d0bda). tools/picker_agent.py puts a SNAPSHOT of the index inside ~/.claude/agents/memory-picker.md,
+# which is the agent's system prompt and sits before the SITUATION, so spawns within the 5-minute cache window read
+# it instead of writing it. What changed since the snapshot goes in a small delta file per snapshot version: a
+# session keeps the agent file it started with, so every live version needs its own delta, and none may go stale.
+PICKER_DIR = os.path.join(events.LOG_DIR, "picker")
+PICKER_REFRESH_LINES = int(os.environ.get("LESSONS_PICKER_REFRESH_LINES", "30"))   # delta this big: new snapshot
+PICKER_REFRESH_S = float(os.environ.get("LESSONS_PICKER_REFRESH_S", str(24 * 3600)))
+PICKER_KEEP_S = 14 * 24 * 3600                   # a session older than this reads the whole index instead
+
+
+def _picker_current() -> dict:
+    try:
+        with open(os.path.join(PICKER_DIR, "current.json")) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def picker_snapshot(lines: list[str]) -> str:
+    """Keep the picker's snapshot and deltas in step with `lines` (the caller index); returns the current version.
+    A new snapshot is cut only when the delta passes PICKER_REFRESH_LINES or the snapshot is a day old, because each
+    new one costs the next spawn of every new session a full cache write."""
+    os.makedirs(PICKER_DIR, exist_ok=True)
+    by_id = {l[:8]: l for l in lines}
+    snap_path = lambda v: os.path.join(PICKER_DIR, f"snap-{v}.md")
+
+    def read_snap(v: str) -> dict[str, str]:
+        with open(snap_path(v)) as fh:
+            return {l[:8]: l for l in fh.read().splitlines() if l and not l.startswith("#")}
+
+    def delta(snap: dict[str, str]) -> tuple[list[str], list[str]]:
+        return [l for i, l in by_id.items() if snap.get(i) != l], [i for i in snap if i not in by_id]
+
+    cur = _picker_current()
+    fresh = False
+    try:
+        changed, gone = delta(read_snap(cur["ver"]))
+        fresh = (len(changed) + len(gone) < PICKER_REFRESH_LINES
+                 and time.time() - float(cur.get("created", 0)) < PICKER_REFRESH_S)
+    except (KeyError, OSError):
+        pass
+    if not fresh:
+        ver = hashlib.sha1("\n".join(lines).encode()).hexdigest()[:8]
+        tmp = snap_path(ver) + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.write(f"# snapshot {ver}, {len(lines)} memories, cut {now()[:16]}Z\n" + "\n".join(lines) + "\n")
+        os.replace(tmp, snap_path(ver))
+        cur = {"ver": ver, "created": time.time(), "count": len(lines)}
+        tmp = os.path.join(PICKER_DIR, "current.json.tmp")
+        with open(tmp, "w") as fh:
+            json.dump(cur, fh)
+        os.replace(tmp, os.path.join(PICKER_DIR, "current.json"))
+        events.note(picker_snapshot=ver, picker_snapshot_lines=len(lines))
+    for name in sorted(os.listdir(PICKER_DIR)):
+        if not (name.startswith("snap-") and name.endswith(".md")):
+            continue
+        v, path = name[5:-3], os.path.join(PICKER_DIR, name)
+        if v != cur["ver"] and time.time() - os.path.getmtime(path) > PICKER_KEEP_S:
+            for p in (path, os.path.join(PICKER_DIR, f"delta-{v}.md")):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            continue
+        changed, gone = delta(read_snap(v))
+        body = (f"# {len(lines)} memories now. Since snapshot {v}: {len(changed)} added or changed, "
+                f"{len(gone)} no longer active.\n\n## Added or changed since the snapshot (pick from these too)\n\n"
+                + ("\n".join(changed) or "(none)")
+                + "\n\n## No longer active (never pick these ids)\n\n" + (" ".join(gone) or "(none)") + "\n")
+        tmp = os.path.join(PICKER_DIR, f"delta-{v}.md.tmp")
+        with open(tmp, "w") as fh:
+            fh.write(body)
+        os.replace(tmp, os.path.join(PICKER_DIR, f"delta-{v}.md"))
+    return cur["ver"]
 
 
 # How often the session is asked to spawn the memory picker (hooks/picker.py enforces it, agents/memory-picker.md is
