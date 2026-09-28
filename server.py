@@ -2269,8 +2269,10 @@ async def jobs_start(request: Request) -> Response:
         if not sess or not jid:
             return JSONResponse({"error": "session_id and id are required"}, status_code=400)
         what = redact(" ".join(str(b.get("what") or "").split()))[:160]
-        presence.job_start(sess, jid, what, str(b.get("cwd") or ""))
+        listed = presence.job_start(sess, jid, what, str(b.get("cwd") or ""), ttl_s=float(b.get("ttl_s") or 0),
+                                    unless_listed=str(b.get("unless_listed") or "")[:80])
         others = presence.jobs(exclude=sess)
+        events.note(job_listed=listed)
         events.note(job_others=len(others))
         return JSONResponse({"others": [j["line"] for j in others[:JOBS_SHOWN]], "ids": [j["id"] for j in others],
                              "more": max(0, len(others) - JOBS_SHOWN),

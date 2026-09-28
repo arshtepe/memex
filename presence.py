@@ -142,7 +142,12 @@ def clear_root(session: str, path: str | None = None) -> bool:
 JOB_MAX_S = float(os.environ.get("LESSONS_JOB_MAX_S", str(12 * 3600)))
 
 
-def job_start(session: str, jid: str, what: str, cwd: str = "", device: str | None = None) -> None:
+def job_start(session: str, jid: str, what: str, cwd: str = "", device: str | None = None, ttl_s: float = 0,
+              unless_listed: str = "") -> bool:
+    """Put a job on the board, or renew it (same id: keeps its start, pushes its expiry). `ttl_s` > 0: the job drops off
+    unless renewed within that time, for a process that can die without saying so. `unless_listed`: skip it when this
+    session already lists a job whose text contains that string (a script the session's own background command runs,
+    announcing itself from inside). Returns whether the job is on the board."""
     now = time.time()
     with _mu:
         _load()
@@ -150,8 +155,15 @@ def job_start(session: str, jid: str, what: str, cwd: str = "", device: str | No
         e = _s.setdefault(_find(session) or session, {"session": session, "first_seen": now, "updated": 0})
         if device and not e.get("device"):
             e["device"] = device
-        e.setdefault("jobs", {})[jid] = {"what": " ".join(what.split())[:160], "cwd": cwd, "started": now}
+        js = e.setdefault("jobs", {})
+        if unless_listed and jid not in js and any(unless_listed in j["what"] for k, j in js.items() if k != jid):
+            return False
+        j = js.setdefault(jid, {"started": now})
+        j.update(what=" ".join(what.split())[:160], cwd=cwd)
+        if ttl_s > 0:
+            j["expires"] = now + ttl_s
         _save()
+        return True
 
 
 def job_end(jid: str) -> bool:
@@ -177,7 +189,7 @@ def jobs(exclude: str | None = None, device: str | None = None) -> list[dict]:
             if (exclude and locks.same_session(k, exclude)) or (e.get("device") or LOCAL_DEVICE) != device:
                 continue
             for jid, j in e.get("jobs", {}).items():
-                if now - j["started"] < JOB_MAX_S:
+                if now - j["started"] < JOB_MAX_S and j.get("expires", now + 1) > now:
                     where = pathkey.basename(j["cwd"]) if j.get("cwd") else ""
                     out.append({"id": jid, "session": e["session"], "what": j["what"], "started": j["started"],
                                 "line": f"{e['session'][:8]}{' in ' + where if where else ''}: {j['what']} "

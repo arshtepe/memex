@@ -136,6 +136,22 @@ class PresenceJobs(unittest.TestCase):
         presence.job_start("TSTUNIT-J004", "toolu_j4", "x", device="some-other-pc")
         self.assertNotIn("toolu_j4", [j["id"] for j in presence.jobs()])
 
+    def test_a_job_that_stops_renewing_drops_off(self):
+        presence.job_start("TSTUNIT-J005", "proc-5", "x (ComfyUI)", ttl_s=60)
+        self.assertIn("proc-5", [j["id"] for j in presence.jobs()])
+        with mock.patch.object(presence.time, "time", return_value=time.time() + 120):
+            self.assertNotIn("proc-5", [j["id"] for j in presence.jobs()], "not renewed: the process is gone")
+        started = presence._s["TSTUNIT-J005"]["jobs"]["proc-5"]["started"]
+        presence.job_start("TSTUNIT-J005", "proc-5", "x (ComfyUI)", ttl_s=60)
+        self.assertEqual(presence._s["TSTUNIT-J005"]["jobs"]["proc-5"]["started"], started, "a renewal keeps the start")
+
+    def test_a_script_already_listed_by_its_session_is_not_listed_twice(self):
+        presence.job_start("TSTUNIT-J006", "toolu_6", "Render (`node comic_reel_v.js lena --full`)")
+        self.assertFalse(presence.job_start("TSTUNIT-J006", "proc-6", "comic_reel_v.js lena --full (ComfyUI)",
+                                            unless_listed="comic_reel_v.js"))
+        self.assertTrue(presence.job_start("TSTUNIT-J007", "proc-7", "comic_reel_v.js yui (ComfyUI)",
+                                           unless_listed="comic_reel_v.js"), "a run no session listed is shown")
+
 
 class Resources(unittest.TestCase):
     A, B, C = "TSTUNIT-RA01", "TSTUNIT-RB02", "TSTUNIT-RC03"
