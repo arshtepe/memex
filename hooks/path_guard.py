@@ -251,12 +251,24 @@ def main() -> int:
             print(wait[1], file=sys.stderr)
             return 2
     code = check(payload, tool, inp)
+    context = []
     after = [r for r in due if r.get("on_mode") != "before"]
     if code == 0 and after:
         action_rules.mark(sess, after)
         Run("path_guard", payload).done(decision="action_rules_after", ids=[r["id"][:8] for r in after], tool=tool)
+        context.append(action_rules.render(after, before=False))
+    if code == 0 and tool == "Bash" and inp.get("run_in_background"):
+        try:                               # a background job goes on the board; see what else runs here (hooks/jobs.py)
+            import jobs
+            note = jobs.started(payload, inp)
+        except Exception:  # noqa: BLE001
+            note = ""
+        if note:
+            Run("path_guard", payload).done(decision="jobs_shown", tool=tool)
+            context.append(note)
+    if context:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                                 "additionalContext": action_rules.render(after, before=False)}}))
+                                                 "additionalContext": "\n\n".join(context)}}))
     return code
 
 

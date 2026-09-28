@@ -35,7 +35,9 @@ SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added
 # 21 times and a Gmail push-notification lesson 15 times (matched on the word "notification" alone).
 # None of it was addressed to a person and none of it could act on a guardrail.
 MACHINE = re.compile(r"^\s*<(task-notification|ci-monitor-event|scheduled-task|system-reminder|local-command|"
-                     r"command-name|command-message|bash-input|bash-stdout|user-prompt-submit-hook)\b", re.I)
+                     r"command-name|command-message|bash-input|bash-stdout|user-prompt-submit-hook|agent-message)\b", re.I)
+# agent-message added 2026-09-28: a subagent's report (the memory picker's own answer among them) arrives as a prompt,
+# and treated as a new task it asked for another picker spawn and stopped the next tool call twice.
 # scheduled-task added 2026-09-10: the daily memory review's own prompt tripped the guardrail and got the
 # migration-collision and Greptile memories injected into a job that was reviewing the memory store.
 
@@ -211,7 +213,14 @@ if __name__ == "__main__":
         raise SystemExit(0)
     m = MACHINE.match(text)
     if m:                            # not a person asking for anything
-        run.done(decision="skipped_machine", machine_tag=m.group(1))
+        job_done = False
+        if m.group(1).lower() == "task-notification":   # a background job finished: take it off the board
+            try:
+                import jobs
+                job_done = jobs.ended(sess, text)
+            except Exception:  # noqa: BLE001
+                pass
+        run.done(decision="skipped_machine", machine_tag=m.group(1), job_ended=job_done or None)
         raise SystemExit(0)
     scope = f"{repo_for(cwd)},{org_for(cwd)}"
     extra = [s for s in mentioned_scopes(text) if s not in scope.split(",")]

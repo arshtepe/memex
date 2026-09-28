@@ -132,3 +132,55 @@ def clear_root(session: str, path: str | None = None) -> bool:
             _save()
             return True
         return False
+
+
+# Background jobs sessions started (2026-09-28, Artem: shared resources without per-resource rules). Any Bash call run
+# in the background is recorded here by the path guard and ended by its completion notice (hooks/user_prompt.py), so
+# a session about to start its own job sees what else is running on this machine, whatever resource it uses. Nothing
+# is enforced: it is information, like the rest of this board. A job whose end was never seen (a crashed session)
+# drops off after JOB_MAX_S; SessionEnd removes the session and its jobs.
+JOB_MAX_S = float(os.environ.get("LESSONS_JOB_MAX_S", str(12 * 3600)))
+
+
+def job_start(session: str, jid: str, what: str, cwd: str = "", device: str | None = None) -> None:
+    now = time.time()
+    with _mu:
+        _load()
+        # updated=0: a job alone does not make its session look active (tools/jobs.py runs for scheduled tasks)
+        e = _s.setdefault(_find(session) or session, {"session": session, "first_seen": now, "updated": 0})
+        if device and not e.get("device"):
+            e["device"] = device
+        e.setdefault("jobs", {})[jid] = {"what": " ".join(what.split())[:160], "cwd": cwd, "started": now}
+        _save()
+
+
+def job_end(jid: str) -> bool:
+    with _mu:
+        _load()
+        for e in _s.values():
+            if jid in e.get("jobs", {}):
+                e["jobs"].pop(jid)
+                _save()
+                return True
+        return False
+
+
+def jobs(exclude: str | None = None, device: str | None = None) -> list[dict]:
+    """Running jobs, newest first, from every session but `exclude`, on `device` (default: this server's own)."""
+    now = time.time()
+    device = device or LOCAL_DEVICE
+    out = []
+    with _mu:
+        _load()
+        import locks
+        for k, e in _s.items():
+            if (exclude and locks.same_session(k, exclude)) or (e.get("device") or LOCAL_DEVICE) != device:
+                continue
+            for jid, j in e.get("jobs", {}).items():
+                if now - j["started"] < JOB_MAX_S:
+                    where = pathkey.basename(j["cwd"]) if j.get("cwd") else ""
+                    out.append({"id": jid, "session": e["session"], "what": j["what"], "started": j["started"],
+                                "line": f"{e['session'][:8]}{' in ' + where if where else ''}: {j['what']} "
+                                        f"(running {round((now - j['started']) / 60)}m)"})
+    out.sort(key=lambda j: -j["started"])
+    return out

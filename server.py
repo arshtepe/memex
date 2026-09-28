@@ -2247,7 +2247,41 @@ async def presence_board(request: Request) -> Response:
     if busy:
         lines.append("Shared resources in use (resource_acquire before a job that needs one; do not run it while held):")
         lines += ["  - " + resource_text(r).replace("\n", "\n    ") for r in busy]
+    running = presence.jobs(exclude=excl or None)
+    if running:
+        lines.append(JOBS_HEADING)
+        lines += [f"  - {j['line']}" for j in running[:JOBS_SHOWN]]
     return PlainTextResponse("\n".join(lines) + ("\n" if lines else ""))
+
+
+# Background jobs on this machine (presence.job_*). The path guard starts one for every Bash call run in the
+# background and shows the caller what else is running; a completion notice ends it (hooks/user_prompt.py).
+JOBS_HEADING = ("Background jobs other sessions are running on this machine (check they do not use what your job "
+                "needs, e.g. the GPU, a port, a test server, before you start it):")
+JOBS_SHOWN = 5
+
+
+@mcp.custom_route("/jobs/start", methods=["POST"])
+async def jobs_start(request: Request) -> Response:
+    b = await json_body(request)
+    sess, jid = (b.get("session_id") or "")[:12], str(b.get("id") or "")[:64]
+    with events.span("http.jobs_start", session=sess or None):
+        if not sess or not jid:
+            return JSONResponse({"error": "session_id and id are required"}, status_code=400)
+        what = redact(" ".join(str(b.get("what") or "").split()))[:160]
+        presence.job_start(sess, jid, what, str(b.get("cwd") or ""))
+        others = presence.jobs(exclude=sess)
+        events.note(job_others=len(others))
+        return JSONResponse({"others": [j["line"] for j in others[:JOBS_SHOWN]], "ids": [j["id"] for j in others],
+                             "more": max(0, len(others) - JOBS_SHOWN),
+                             "heading": JOBS_HEADING})
+
+
+@mcp.custom_route("/jobs/end", methods=["POST"])
+async def jobs_end(request: Request) -> Response:
+    b = await json_body(request)
+    with events.span("http.jobs_end", session=(b.get("session_id") or "")[:12] or None):
+        return JSONResponse({"ended": presence.job_end(str(b.get("id") or "")[:64])})
 
 
 @mcp.custom_route("/session/end", methods=["POST"])

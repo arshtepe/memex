@@ -377,6 +377,32 @@ class Hooks(unittest.TestCase):
         _, machine, _ = hook("user_prompt.py", {"session_id": s, "cwd": ROOT, "prompt": "<task-notification>done</task-notification>"})
         self.assertEqual(machine.strip(), "")
 
+    def test_background_jobs_are_shown_to_other_sessions_until_they_finish(self):
+        # 2026-09-28: shared resources (the PC GPU first) without a rule per resource: what runs is on the board
+        a, b = api.sid("JA"), api.sid("JB")
+        def bg(sess, tid, what):
+            return hook("path_guard.py", {"session_id": sess, "tool_use_id": tid, "cwd": ROOT, "tool_name": "Bash",
+                                          "tool_input": {"command": "sleep 30", "description": what, "run_in_background": True}})
+        code, out, _ = bg(a, "toolu_ja1", "Render the lena reel")
+        self.assertEqual(code, 0, "never blocks")
+        code, out, _ = bg(b, "toolu_jb1", "Run the persona sim")
+        self.assertEqual(code, 0)
+        ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Render the lena reel", ctx)
+        self.assertNotIn("Run the persona sim", ctx, "not told about its own job")
+        _, again, _ = bg(b, "toolu_jb2", "Run the persona sim again")
+        self.assertEqual(again.strip(), "", "same jobs as last time: nothing printed")
+        with urllib.request.urlopen(api.BASE + f"/presence?session={b}", timeout=5) as r:
+            board = r.read().decode()
+        self.assertIn("Render the lena reel", board)
+        notice = ("<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>toolu_ja1</tool-use-id>\n"
+                  "<status>completed</status>\n<summary>Background command done</summary>\n</task-notification>")
+        code, out, _ = hook("user_prompt.py", {"session_id": a, "cwd": ROOT, "prompt": notice})
+        self.assertEqual((code, out.strip()), (0, ""))
+        with urllib.request.urlopen(api.BASE + f"/presence?session={b}", timeout=5) as r:
+            self.assertNotIn("Render the lena reel", r.read().decode(), "a finished job leaves the board")
+        hook("session_end.py", {"session_id": b, "cwd": ROOT, "reason": "other"})
+
     def test_path_guard_stops_a_second_session_on_the_same_file(self):
         repo = tempfile.mkdtemp(prefix="lessons-guard-test-", dir=os.path.expanduser("~"))   # not /tmp: the guard skips it
         subprocess.run(["git", "init", "-q", repo], check=True)

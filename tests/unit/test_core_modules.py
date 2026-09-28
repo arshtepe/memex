@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TMP = tempfile.mkdtemp(prefix="lessons-unit-")
@@ -105,6 +106,35 @@ class Presence(unittest.TestCase):
         presence.update("TSTUNIT-P002", ask="something old")
         presence.update("TSTUNIT-P002", status="rendering the intro video")
         self.assertIn("rendering the intro video", presence.describe(presence.get("TSTUNIT-P002")))
+
+
+class PresenceJobs(unittest.TestCase):
+    """Background jobs on the board (hooks/jobs.py): shown to other sessions on this machine until they end."""
+
+    def test_a_job_is_seen_by_others_until_it_ends(self):
+        presence.job_start("TSTUNIT-J001", "toolu_j1", "Render reel (`node comic_reel_v.js`)", "/d/llm/face-gen")
+        mine = [j["id"] for j in presence.jobs(exclude="TSTUNIT-J001")]
+        self.assertNotIn("toolu_j1", mine, "a session is not told about its own job")
+        others = presence.jobs(exclude="TSTUNIT-J999")
+        row = next(j for j in others if j["id"] == "toolu_j1")
+        self.assertIn("face-gen: Render reel", row["line"])
+        self.assertTrue(presence.job_end("toolu_j1"))
+        self.assertNotIn("toolu_j1", [j["id"] for j in presence.jobs()])
+        self.assertFalse(presence.job_end("toolu_j1"), "ending twice is a no-op")
+
+    def test_session_end_takes_its_jobs(self):
+        presence.job_start("TSTUNIT-J002", "toolu_j2", "x")
+        presence.end("TSTUNIT-J002")
+        self.assertNotIn("toolu_j2", [j["id"] for j in presence.jobs()])
+
+    def test_a_job_whose_end_was_never_seen_expires(self):
+        presence.job_start("TSTUNIT-J003", "toolu_j3", "x")
+        with mock.patch.object(presence, "JOB_MAX_S", -1):
+            self.assertNotIn("toolu_j3", [j["id"] for j in presence.jobs()])
+
+    def test_another_machines_jobs_are_not_listed(self):
+        presence.job_start("TSTUNIT-J004", "toolu_j4", "x", device="some-other-pc")
+        self.assertNotIn("toolu_j4", [j["id"] for j in presence.jobs()])
 
 
 class Resources(unittest.TestCase):
