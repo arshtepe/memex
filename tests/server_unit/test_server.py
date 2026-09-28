@@ -372,6 +372,31 @@ class StoreRoundTrip(unittest.TestCase):
             for l in written:
                 server.patch(l["id"], status="rejected")
 
+    def test_the_writer_sees_what_its_new_memory_is_close_to(self):
+        """do_record named near matches but lesson_record never printed them, so on 2026-09-27 a tools-only QC rule
+        was saved beside three "read images yourself" rules it was close to, and none was superseded. The reply now
+        carries each near match in full with what to do about it, and memories fetched later carry the precedence
+        line that makes a current request beat an older memory."""
+        when = f"reviewing generated comic panels before they post {time.time()}"
+        written = []
+        try:
+            old = server.do_record("preference", when, "Read every panel yourself at full resolution before it may "
+                                   "post.", "unit test", "repo:test", [], force=True)
+            written.append(old)
+            # another scope, so the same-scope duplicate gate cannot refuse it: this is about what the writer is shown
+            out = server.lesson_record(when, "QC is tools only for now: do not read the panels yourself.",
+                                       "unit test", kind="preference", scope="repo:test-other")
+            self.assertTrue(out.startswith("Recorded "), out[:200])
+            written.append(server.get_lesson(out.split()[1]))
+            self.assertIn("Similar memories already stored", out)
+            self.assertIn(old["id"], out, "the near memory itself must be shown, not just counted")
+            self.assertIn("Read every panel yourself", out, "shown in full, so the writer can see the conflict")
+            self.assertIn("supersede it now", out)
+            self.assertIn(server.PRECEDENCE, server.lessons_get([old["id"]]))
+        finally:
+            for l in written:
+                server.patch(l["id"], status="rejected")
+
     def test_delivery_fields_are_validated(self):
         self.assertEqual(server.delivery_fields([r"bash:\bgit push\b"], "before", None),
                          {"on": [r"bash:\bgit push\b"], "on_mode": "before"})

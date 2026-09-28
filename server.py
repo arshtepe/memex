@@ -167,7 +167,10 @@ DUPLICATE_SCORE = 0.94
 # was forced through unchanged, so blocking there only cost turns; but a near-match is still worth naming,
 # because on 2026-09-11 a writer handed a cross-scope match at 0.911 folded the two memories together instead
 # of storing a second copy. So: refuse from DUPLICATE_SCORE in the same scope, hint from NEAR_SCORE anywhere.
-NEAR_SCORE = 0.85
+# 0.80, not 0.85: replayed 2026-09-28 over 30 real saves, 10 of 74 near matches needed changing after the save and
+# 4 of those scored 0.801-0.837 (among them the old "read images yourself" QC rules a tools-only rule contradicted).
+# The writer is shown each one in full (lesson_record), which costs about 800 tokens on a save that has any.
+NEAR_SCORE = 0.80
 RECALL_MIN_SCORE = 0.55    # nomic-embed-text: real matches 0.62-0.80; unrelated text reaches 0.55-0.60
 RECALL_MAX_GAP = 0.10      # also drop hits more than this far below the best hit
 # The prompt path, while the selector cannot answer, delivers every close match rather than a fixed three: all hits
@@ -203,7 +206,14 @@ FACT_STALE_DAYS = 60       # a fact nobody has confirmed for this long stops bei
 FACT_RETIRE_DAYS = 90      # ... and is retired here, then purged by the rule above
 NEVER_RECALLED_DAYS = 120  # a lesson/finding/fact/reference never recalled since written
 
-GUIDANCE = ("These are memories from past sessions, not the current state of the world. Treat them as "
+# Where a memory and what Artem asks right now disagree, his message wins. Replayed 2026-09-28: with the old
+# "test on the PR preview instead of dev" rule in context, "deploy to dev and test it" still went to the preview in
+# 4 of 4 runs without this line and to dev in 4 of 4 with it; 10 other conflict and control cases did not change.
+PRECEDENCE = ("What Artem asks in his current message beats any memory: where the two conflict, do what he asked. "
+              "Memories still cover everything his message does not address.")
+
+GUIDANCE = (PRECEDENCE + "\n"
+            "These are memories from past sessions, not the current state of the world. Treat them as "
             "guidance: things may have changed since they were written. A memory marked `inferred` was "
             "never checked against a source, so re-check it before acting on it.\n"
             "NEVER take the environment from a memory. Which project, environment, branch, checkout, "
@@ -1191,7 +1201,30 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     problems = [p for p in (when_problem(trigger), rule_problem(rule, res["kind"])) if p] if res["kind"] != "note" else []
     if problems:
         tail += ("\n\nFix before moving on (lesson_supersede with the same content): " + "; ".join(problems) + ".")
+    tail += near_block(res.get("near") or [])
     return f"Recorded {res['id']} ({res['kind']}, scope {res['scope']}, {prov_label(res)}).\n\n{fmt(res)}{tail}"
+
+
+def near_block(near: list[dict]) -> str:
+    """The stored memories a new one is close to, in full, with what to do about them. do_record used to set
+    `near` and lesson_record never showed it, so the writer never saw it: on 2026-09-27 a tools-only QC rule was
+    saved beside three older "read images yourself" rules it named as near, and they stayed until the next day's
+    review. Replayed 2026-09-28 on 30 real saves: shown like this, the writer caught 8 of the 10 that needed
+    changing and changed 1 of 64 that did not; of its rewrites, one dropped still-valid detail and one added a
+    number neither memory had, hence the last sentence."""
+    shown = []
+    for n in near:
+        try:
+            l = get_lesson(resolve_id(n["id"]))
+        except ValueError:
+            continue
+        shown.append(fmt({**l, "score": n.get("score")}, brief=True))
+    if not shown:
+        return ""
+    return ("\n\nSimilar memories already stored. Read each one: if your new memory changes, narrows or contradicts "
+            "it, supersede it now (lesson_supersede) so the two do not disagree; if it says the same thing, fold one "
+            "into the other; otherwise leave it. A rewrite keeps every line of the old memory that is still true and "
+            "adds nothing that neither memory says.\n\n" + "\n\n".join(shown))
 
 
 @mcp.tool()
@@ -1253,8 +1286,8 @@ def lessons_get(ids: list[str] | str) -> str:
         memory.update(l["id"], metadata={"times_recalled": int(l.get("times_recalled") or 0) + 1})
         out.append(fmt(l))
     events.note(n=len(wanted), ids=[w[:8] for w in wanted])
-    return "\n\n".join(out) + ("\n\nThen report with lesson_feedback: helped, confirmed, contradicted or not_used, "
-                                "passing your session id as `session`." if out else "")
+    return "\n\n".join(out) + (f"\n\n{PRECEDENCE}\n\nThen report with lesson_feedback: helped, confirmed, contradicted "
+                                "or not_used, passing your session id as `session`." if out else "")
 
 
 @mcp.tool()
@@ -1794,7 +1827,7 @@ async def _prompt(request: Request) -> Response:
         hits = [h for h in hits if h["kind"] != "note"]
         events.note(injected_ids=[h["id"][:8] for h in hits], dropped_kind_ids=dropped or None)
         if hits:
-            out.append("## From memory, before you act\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits))
+            out.append("## From memory, before you act\n\n" + PRECEDENCE + "\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits))
         if outage.get("down"):
             pres = body.get("presence") or {}
             block = await asyncio.to_thread(prompt_outage_block, (body.get("session_id") or "")[:12], scopes, text,
@@ -2134,7 +2167,7 @@ async def phase(request: Request) -> Response:
                                        timeout=8.0, cosine_fallback=False, purpose="phase")
         hits = [h for h in hits if h["kind"] != "note" and h["id"][:8] not in exclude]
         events.note(injected_ids=[h["id"][:8] for h in hits])
-        text = ("## From memory, for this step\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits)) if hits else ""
+        text = ("## From memory, for this step\n\n" + PRECEDENCE + "\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits)) if hits else ""
         return JSONResponse({"ids": [h["id"] for h in hits], "text": text})
 
 
