@@ -397,6 +397,29 @@ class StoreRoundTrip(unittest.TestCase):
             for l in written:
                 server.patch(l["id"], status="rejected")
 
+    def test_his_own_words_travel_with_the_rule(self):
+        """A one-PR request ("try to use preview env instead of dev to test these changes") became the standing rule
+        "test on the preview instead of dev", and a later "deploy to dev" lost to it. Replayed 2026-09-28, storing his
+        verbatim words beside the rule cut rules written broader than his words from 4 to 1 in 12 real saves. The words
+        are shown wherever the memory is, survive a supersede, and never carry a secret."""
+        when = f"testing an llm PR on a deployed environment {time.time()}"
+        said = "try to use preview env instead of dev to test these changes API_KEY=abc123secret"
+        written = []
+        try:
+            l = server.do_record("procedure", when, "The preview URL is in the bot's sticky comment.", "unit test",
+                                 "repo:test", [], force=True, said=said)
+            written.append(l)
+            self.assertIn("these changes", l["said"])
+            self.assertNotIn("abc123secret", l["said"], "his words are redacted like any other raw prompt text")
+            self.assertIn('SAID:  "try to use preview env', server.fmt(l, brief=True), "shown even in the brief form")
+            new = server.do_supersede(l["id"], "The preview URL is in github-actions[bot]'s sticky comment.", None,
+                                      "unit test", None)
+            written.append(new)
+            self.assertEqual(new["said"], l["said"], "a supersede that does not pass said keeps the old words")
+        finally:
+            for x in written:
+                server.patch(x["id"], status="rejected")
+
     def test_delivery_fields_are_validated(self):
         self.assertEqual(server.delivery_fields([r"bash:\bgit push\b"], "before", None),
                          {"on": [r"bash:\bgit push\b"], "on_mode": "before"})

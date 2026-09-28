@@ -228,7 +228,7 @@ FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "pro
           "created_at", "last_verified_at", "expires_at", "updated_at",
           "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
           "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load", "category", "skill",
-          "ages", "breaks_when", "when_ok", "ages_source")
+          "ages", "breaks_when", "when_ok", "ages_source", "said")
 
 # ---- secret redaction (auto-written notes carry raw prompt text) --------------
 REDACTIONS = [
@@ -410,6 +410,8 @@ def fmt(l: dict, brief: bool = False) -> str:
     lines = [f"- [{l['id']}] ({', '.join(meta)})",
              f"  WHEN:  {l['trigger']}",
              f"  {label + ':':6s} {l['rule']}"]
+    if l.get("said"):
+        lines.append(f"  SAID:  \"{l['said']}\" (Artem's own words; the rule reaches as far as these do)")
     if l.get("wrong_prior"):
         # Was "NOT:", which reads as a prohibition: a session and a reviewer model both took "NOT: never drive prod" as
         # an order, while it records the belief that proved false (2026-09-15 re-ask for an approved prod token,
@@ -630,7 +632,7 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
               verify: str = "", force: bool = False, expires_at: str | None = None,
               provenance: str = "observed", wrong_prior: str = "", status: str = "active",
               category: str | None = None, ages: str | None = None, breaks_when: str = "",
-              ages_source: str | None = None) -> dict | list[dict]:
+              ages_source: str | None = None, said: str = "") -> dict | list[dict]:
     if kind not in KINDS:
         raise ValueError(f"kind must be one of: {', '.join(KINDS)}")
     category = check_category(category, canonical_scope(scope))
@@ -669,6 +671,7 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
         "times_recalled": 0, "times_helped": 0, "times_contradicted": 0, "status": status,
         "superseded_by": "", "created_at": ts, "last_verified_at": ts, "expires_at": expires_at or "",
         "category": category, "ages": ages_of(kind, ages), "breaks_when": breaks_when.strip(),
+        "said": redact((said or "").strip())[:1500],
         # "kind" = the kind's default, nobody judged it; "session" = the writer said; "review" = lesson_classify.
         # Without this a defaulted class looks decided and never reaches the hygiene worklist.
         "ages_source": ages_source or ("session" if ages else "kind"),
@@ -941,7 +944,7 @@ def delivery_fields(on: list[str] | None, mode: str | None, load: str | None) ->
 def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: str | None,
                  kind: str | None = None, scope: str | None = None, provenance: str | None = None,
                  wrong_prior: str | None = None, category: str | None = None, ages: str | None = None,
-                 breaks_when: str | None = None) -> dict:
+                 breaks_when: str | None = None, said: str | None = None) -> dict:
     # Follow a replaced memory to the one that carries it now. Superseding the old id again forked it: on 2026-09-17 three
     # memories whose WHEN had just been rewritten were superseded by their old ids and ended up with two active copies.
     mid = current_version(resolve_id(mid))
@@ -955,7 +958,8 @@ def do_supersede(mid: str, rule: str, trigger: str | None, reason: str, verify: 
                       wrong_prior=wrong_prior if wrong_prior is not None else (old["wrong_prior"] or ""),
                       category=category or old["category"], ages=ages or old.get("ages"),
                       ages_source="session" if ages else (old.get("ages_source") or "unknown") if old.get("ages") else "kind",
-                      breaks_when=breaks_when if breaks_when is not None else (old.get("breaks_when") or ""))
+                      breaks_when=breaks_when if breaks_when is not None else (old.get("breaks_when") or ""),
+                      said=said if said is not None else (old.get("said") or ""))
     # A replacement keeps what the old version earned from feedback (never below the starting value): folding a
     # session's "worth adding" note into d79a1666 on 2026-09-10 otherwise reset its 0.80 to 0.50. Recalls and the
     # unused/judge counters carry too: on 2026-09-13 five supersedes kept helped but dropped recalls, and the store's
@@ -1071,7 +1075,7 @@ def do_gc(dry_run: bool = False) -> dict:
 mcp = MCPServer("lessons")
 
 
-LONG_ARGS = {"situation", "trigger", "rule", "evidence", "text", "note", "reason", "wrong_prior", "why"}
+LONG_ARGS = {"situation", "trigger", "rule", "evidence", "text", "note", "reason", "wrong_prior", "why", "said"}
 
 
 def tool_args(a: tuple, kw: dict) -> dict:
@@ -1133,7 +1137,7 @@ def lessons_recall(situation: str, scope: str = "global", limit: int = 8, kind: 
 def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", scope: str = "global",
                   tags: list[str] | None = None, verify: str = "", provenance: str = "observed",
                   wrong_prior: str = "", force: bool = False, on: list[str] | None = None, on_mode: str = "after",
-                  load: str = "", category: str = "", ages: str = "", breaks_when: str = "") -> str:
+                  load: str = "", category: str = "", ages: str = "", breaks_when: str = "", said: str = "") -> str:
     """Store a durable memory.
 
     Choosing kind, hardest call first. THE TEST FOR `lesson` vs `finding`: would this still change what I
@@ -1155,6 +1159,13 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     global for how to work anywhere / facts about this machine. Choose it by the project the memory is
     ABOUT, not by the directory this session started in; a comma list is accepted and the most specific
     entry wins.
+
+    said = Artem's exact words this memory rests on, copied verbatim, never paraphrased; it is stored and shown
+    beside the rule wherever the memory is delivered. Leave it empty when he said nothing (a finding you
+    measured). The rule claims exactly what those words support, no more and no less: "always", "never" and
+    corrections of how you work stay general; words about one task ("these changes", "this PR", "this time")
+    describe how to do that kind of task when it comes up, not a default that replaces what he asks for later.
+    Do not add exceptions, limits or conditions he did not state.
 
     provenance is required to be honest: `verified:<doc URL or command>` when checked against a source in
     this session, `observed` when it is something that happened here, `inferred` when it is reasoning that
@@ -1184,7 +1195,7 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     try:
         res = do_record(kind, trigger, rule, evidence, scope, tags or [], verify, force,
                         provenance=provenance, wrong_prior=wrong_prior, category=category,
-                        ages=ages or None, breaks_when=breaks_when)
+                        ages=ages or None, breaks_when=breaks_when, said=said)
     except PersonalOff as e:
         return str(e)
     if not isinstance(res, list) and extra:
@@ -1371,14 +1382,16 @@ def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "", ses
 def lesson_supersede(id: str, rule: str, trigger: str | None = None, reason: str = "",
                      verify: str | None = None, scope: str | None = None, provenance: str | None = None,
                      wrong_prior: str | None = None, category: str | None = None, ages: str | None = None,
-                     breaks_when: str | None = None) -> str:
+                     breaks_when: str | None = None, said: str | None = None) -> str:
     """Replace a memory with a corrected one, keeping history. Use when the world moved on (a fact changed,
     a tool was upgraded), the old wording was wrong, or the scope was too broad. When the old content was
     an inference that turned out wrong, pass it as wrong_prior on the replacement. category (work, project,
-    personal) defaults to the old memory's; personal is refused while personal memories are off."""
+    personal) defaults to the old memory's; personal is refused while personal memories are off. said (Artem's
+    verbatim words, see lesson_record) is kept from the old memory unless you pass it; add his new words to it
+    when a correction of his is what the replacement records."""
     try:
         l = do_supersede(id, rule, trigger, reason, verify, scope=scope, provenance=provenance,
-                         wrong_prior=wrong_prior, category=category, ages=ages, breaks_when=breaks_when)
+                         wrong_prior=wrong_prior, category=category, ages=ages, breaks_when=breaks_when, said=said)
     except PersonalOff as e:
         return str(e)
     return f"Superseded {id} with {l['id']}.\n\n{fmt(l)}"
