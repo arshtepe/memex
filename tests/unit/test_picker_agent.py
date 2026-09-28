@@ -53,7 +53,7 @@ class Install(unittest.TestCase):
         self.target = os.path.join(self.dir, "agents", "memory-picker.md")
         self.picker = os.path.join(self.dir, "picker")
         os.makedirs(self.picker)
-        self.patches = [mock.patch.object(picker_agent, "TARGET", self.target),
+        self.patches = [mock.patch.object(picker_agent, "targets", lambda: [self.target]),
                         mock.patch.object(picker_agent, "PICKER_DIR", self.picker)]
         for p in self.patches:
             p.start()
@@ -69,13 +69,34 @@ class Install(unittest.TestCase):
     def test_a_snapshot_is_installed_once(self):
         json.dump({"ver": "abcd1234"}, open(os.path.join(self.picker, "current.json"), "w"))
         open(os.path.join(self.picker, "snap-abcd1234.md"), "w").write(SNAP)
-        self.assertEqual(picker_agent.install(), "snapshot abcd1234 (installed)")
+        self.assertEqual(picker_agent.install(), f"snapshot abcd1234 (installed: {self.target})")
         self.assertIn(os.path.join(self.picker, "delta-abcd1234.md"), open(self.target).read())
         self.assertEqual(picker_agent.install(), "snapshot abcd1234", "unchanged: not rewritten")
 
     def test_a_missing_snapshot_file_falls_back_to_plain(self):
         json.dump({"ver": "gone0000"}, open(os.path.join(self.picker, "current.json"), "w"))
         self.assertIn("plain", picker_agent.install())
+
+
+class Targets(unittest.TestCase):
+    """Every config dir the hooks run from gets the agent (2026-09-28: the Mac CLI's ~/.claude-speechify had none)."""
+
+    def test_hooked_config_dirs_and_the_running_one(self):
+        home = tempfile.mkdtemp()
+        for d, settings in ((".claude", '{"hooks": "lessons-mem0"}'), (".claude-work", '{"x": ".claude/lessons-mem0/hooks"}'),
+                            (".claude-other", '{"hooks": {}}'), ("custom", "{}")):
+            os.makedirs(os.path.join(home, d))
+            open(os.path.join(home, d, "settings.json"), "w").write(settings)
+        env = {"HOME": home, "CLAUDE_CONFIG_DIR": os.path.join(home, "custom")}
+        with mock.patch.dict(os.environ, env), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LESSONS_PICKER_AGENT", None)
+            got = [os.path.relpath(t, home) for t in picker_agent.targets()]
+        self.assertEqual(got, [".claude/agents/memory-picker.md", "custom/agents/memory-picker.md",
+                               ".claude-work/agents/memory-picker.md"])
+
+    def test_tests_pin_a_single_target(self):
+        with mock.patch.dict(os.environ, {"LESSONS_PICKER_AGENT": "/tmp/x/memory-picker.md"}):
+            self.assertEqual(picker_agent.targets(), ["/tmp/x/memory-picker.md"])
 
 
 if __name__ == "__main__":

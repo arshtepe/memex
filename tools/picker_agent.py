@@ -13,6 +13,7 @@ usage: picker_agent.py [--check]      # --check: print what is installed, change
 """
 from __future__ import annotations  # hooks may run under macOS system python 3.9
 
+import glob
 import json
 import os
 import sys
@@ -20,9 +21,34 @@ import sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 TEMPLATE = os.path.join(ROOT, "agents", "memory-picker.md")
 PICKER_DIR = os.path.join(ROOT, "logs", "picker")
-# tests/run.sh points this elsewhere: hooks run in the tests must never rewrite the live agent file.
-TARGET = os.environ.get("LESSONS_PICKER_AGENT") or os.path.join(os.path.expanduser("~"), ".claude", "agents",
-                                                              "memory-picker.md")
+
+
+def targets() -> list:
+    """The agent file in every Claude Code config dir these hooks run from. A config dir has its own agents/, so a dir
+    without the file gets no memory-picker type: on 2026-09-28 the Mac CLI (`claude` alias, ~/.claude-speechify) always
+    fell back to a general-purpose agent and fetched about a third as many memories per prompt as the desktop app.
+    ~/.claude, the running session's CLAUDE_CONFIG_DIR, and any other ~/.claude-* dir whose settings.json runs these
+    hooks. tests/run.sh sets LESSONS_PICKER_AGENT so hooks run in the tests never rewrite a live agent file."""
+    if os.environ.get("LESSONS_PICKER_AGENT"):
+        return [os.environ["LESSONS_PICKER_AGENT"]]
+    home = os.path.expanduser("~")
+    dirs = [os.path.join(home, ".claude")]
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        dirs.append(os.environ["CLAUDE_CONFIG_DIR"])
+    for d in sorted(glob.glob(os.path.join(home, ".claude-*"))):
+        try:
+            with open(os.path.join(d, "settings.json"), encoding="utf-8") as fh:
+                if "lessons-mem0" in fh.read():
+                    dirs.append(d)
+        except OSError:
+            pass
+    out, seen = [], set()
+    for d in dirs:
+        real = os.path.realpath(d)
+        if os.path.isdir(d) and real not in seen:
+            seen.add(real)
+            out.append(os.path.join(d, "agents", "memory-picker.md"))
+    return out
 
 READ_STEP = ("1. Read the INDEX file once, all of it, with the Read tool. Each line is one memory:\n"
              "   `id [kind/scope] WHEN: situation | rule`. Its second line states how many memories it holds.")
@@ -61,32 +87,39 @@ def wanted() -> tuple[str, str]:
 
 
 def install() -> str:
-    """Write the agent file if it differs; returns what is installed. Never raises."""
+    """Write the agent file into every target that differs; returns what is installed where. Never raises."""
     try:
         text, what = wanted()
-        try:
-            with open(TARGET, encoding="utf-8", newline="") as fh:
-                if fh.read() == text:
-                    return what
-        except OSError:
-            pass
-        os.makedirs(os.path.dirname(TARGET), exist_ok=True)
-        tmp = TARGET + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        os.replace(tmp, TARGET)
-        return what + " (installed)"
     except Exception as e:  # noqa: BLE001  a session start must never fail over this
         return f"error: {type(e).__name__}: {e}"[:200]
+    done = []
+    for target in targets():
+        try:
+            try:
+                with open(target, encoding="utf-8", newline="") as fh:
+                    if fh.read() == text:
+                        continue
+            except OSError:
+                pass
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            tmp = target + ".tmp"
+            with open(tmp, "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+            os.replace(tmp, target)
+            done.append(target)
+        except Exception as e:  # noqa: BLE001
+            done.append(f"{target}: error {type(e).__name__}")
+    return what + (f" (installed: {', '.join(done)})" if done else "")
 
 
 if __name__ == "__main__":
     if "--check" in sys.argv:
         text, what = wanted()
-        try:
-            same = open(TARGET, encoding="utf-8", newline="").read() == text
-        except OSError:
-            same = False
-        print(f"{what}: {'installed' if same else 'NOT installed'} at {TARGET}")
+        for target in targets():
+            try:
+                same = open(target, encoding="utf-8", newline="").read() == text
+            except OSError:
+                same = False
+            print(f"{what}: {'installed' if same else 'NOT installed'} at {target}")
     else:
         print(install())
