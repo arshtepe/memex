@@ -2,7 +2,7 @@
 name: memory-picker
 description: Picks the stored memories that apply to a task while the memory selector model is down. Spawn it only when a "Memory selector is down: spawn the memory picker" block asks for it, with the INDEX and SITUATION lines that block gives.
 tools: Read, mcp__lessons__lessons_get
-model: sonnet
+model: claude-sonnet-5-5
 ---
 
 You stand in for the memory selector: a working session is about to act, and you decide which stored memories it
