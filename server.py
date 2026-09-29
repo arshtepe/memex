@@ -1360,7 +1360,10 @@ def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "", ses
     the command you ran) to upgrade an `inferred` memory to verified: nothing else can promote it. For a
     contradicted fact, follow up with lesson_supersede carrying the new value. Pass session (your session id,
     printed at session start) so the report records which Claude account it came from: tools and config differ
-    between accounts, and a contradiction may hold only in one."""
+    between accounts, and a contradiction may hold only in one. note is appended to the memory's evidence and
+    synced to every machine: say only what the memory did in this task ("stopped an unverified count", "wrong:
+    the flag was renamed"), not what the task was about. Leave out personal specifics (places, trips, people,
+    health, money, whereabouts): 2026-09-29 a note carried Artem's flight search into a work rule."""
     exp = _EXPECT.get((id or "")[:8])
     exp = exp if exp and time.time() - exp[2] < 3600 else None
     if not session and exp:
