@@ -13,7 +13,7 @@ This is different from docs/other-devices.md, where a device runs no server and 
 - Both sides can edit the same memory. Edited fields: the later write wins per field. Feedback counters and
   confidence: both sides' feedback adds up. Evidence notes: both are kept. Delete: wins over older edits.
 - If both machines supersede the same memory before syncing, both successors are kept and the old memory gets
-  `needs_review` listing them; the daily review resolves it.
+  `needs_review` listing them; resolve it by superseding one into the other (`lessons_review` lists them).
 - The owner id (`LESSONS_USER`) and coordination state (sessions, locks, resources) are per machine and never sync.
 
 ## Security
@@ -34,7 +34,8 @@ Ask the user: the name for each machine (e.g. `mac`, `pc`), each machine's LAN a
 trusted. On an untrusted network use a VPN such as Tailscale and its addresses; the protocol is safe on an open
 network, but a VPN keeps the ports off it.
 
-On EACH machine, after it runs as a host:
+On EACH machine, after it runs as a host (docs/SETUP.md sections 2 to 6, including `tools/install_gate.py`: each
+machine runs its own native gate on 8765, which also repairs that machine's Docker when it breaks):
 
 1. In `.env` next to docker-compose.yml, set a unique name and open the ports to the LAN:
 
@@ -55,7 +56,8 @@ memories they are merged, which is fine but can leave near-duplicates for the da
 3. On the machine that has the memories: `python3 tools/pair.py code`. Ask the user to read you the code (or run the
    next step yourself if you have a session on both machines). The code expires in 60 seconds; get a fresh one if needed.
 4. On the other machine: `python3 tools/pair.py connect https://<first machine's address>:8767 --code '<code>'`
-   (quote it: it contains a special character). If the first machine cannot reach this one at the address it
+   (quote it: it contains a special character; on Windows run this from PowerShell, because cmd expands a `%` in the
+   code). If the first machine cannot reach this one at the address it
    guesses, add `--my-url https://<this machine's address>:8767`.
 
 Check on both machines: `python3 tools/pair.py status` lists the other one with a recent `last good sync`, and
@@ -67,4 +69,12 @@ Check on both machines: `python3 tools/pair.py status` lists the other one with 
 - `pair.py now`: sync immediately. `pair.py remove <peer>`: stop syncing and forget its key (run it on both).
 - If an address changes, pair again with the new address (it replaces the old link).
 - "pairing is locked": 5 wrong codes; wait 10 minutes or restart the server on that machine.
-- Deploy code changes to both machines (`tools/deploy.sh` on each). Both must run the same sync protocol version.
+- Deploy code changes to both machines. Both must run the same sync protocol version. macOS: `tools/deploy.sh`
+  (tests, then rebuild). Windows: `git pull`, then `docker build -t lessons-mem0-lessons:latest .` and
+  `docker compose up -d --force-recreate lessons`, and confirm the new code by reading a constant out of the running
+  container (`docker exec -i lessons-mem0-lessons-1 python3 -c "import server; print(server.NEAR_SCORE)"`): compose
+  reports "Running" and `/health` answers ok even when it kept the old image. After changing `gate/gate.py`, restart
+  the native gate (macOS `launchctl kickstart -k gui/$(id -u)/com.lessons-mem0.gate`; Windows: end the process
+  listening on 127.0.0.1:8765, then `schtasks /Run /TN LessonsGate`).
+- One machine can pick memories for both: if only one has the selector model, set `LESSONS_SELECTOR_VIA=<that peer's
+  name>` in the other's `.env`, and it asks its peer to select.

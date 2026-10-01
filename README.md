@@ -1,15 +1,30 @@
 # lessons-mem0
 
-Setting it up on a new machine (written for an LLM agent to follow, with the questions to ask first):
-[docs/SETUP.md](docs/SETUP.md). Other devices on the network: [docs/other-devices.md](docs/other-devices.md). A second server
-that keeps its own copy and syncs (e.g. a PC): [docs/two-servers.md](docs/two-servers.md).
+Local, personal memory for Claude Code: what Artem wants, what broke before, what is true about each machine and
+project, and what a session was in the middle of. It runs on the machine itself (Docker plus a small native gate), on
+macOS and Windows; two machines can each keep a full copy and sync. Nothing leaves them.
 
-Local, personal memory for Claude Code: what Artem wants, what broke before, what is true about this
-machine and these projects, and what a session was in the middle of. Everything runs in Docker on this
-Mac; nothing leaves it.
+## Start here: set it up with Claude Code
+
+Clone the repo to `~/.claude/lessons-mem0` (Windows: `%USERPROFILE%\.claude\lessons-mem0`), open Claude Code in any
+folder on that machine, and give it this prompt:
+
+```text
+Set up the lessons-mem0 memory system on this machine. Read ~/.claude/lessons-mem0/docs/SETUP.md in full first and
+follow it exactly: ask me the questions in section 1 in one message and wait for my answers, then do each section in
+order and run every check it lists before moving on. Never read or print secrets or .env contents, merge into my
+existing Claude Code config instead of overwriting it, and ask before installing any software. Stop and tell me when a
+check fails instead of working around it. Finish with the report the guide asks for.
+```
+
+The guide asks about the machine's role, a model to pick memories (local, an API, or none), Claude Code accounts,
+projects and scopes, personal memories, a second machine to sync with, and whether to learn from past sessions
+(section 10). Other devices on the network: [docs/other-devices.md](docs/other-devices.md). A second server that keeps
+its own copy and syncs (e.g. a Mac and a PC): [docs/two-servers.md](docs/two-servers.md).
 
 ```
-Claude Code (desktop + CLI)                    docker compose (lessons-mem0)
+Claude Code (desktop + CLI)    native gate 127.0.0.1:8765 (launchd / LessonsGate task): holds calls, replays the MCP
+                               handshake, repairs Docker  ──▶  container gate :8764  ──▶  docker compose (lessons-mem0)
   SessionStart   ──read──▶ /context      ┌────────────────────────────────────────┐
   UserPromptSubmit ──────▶ /prompt       │ lessons  :8765   /mcp /context         │
   PreCompact ────write───▶ /note         │                  /prompt /note /health │
@@ -18,8 +33,9 @@ Claude Code (desktop + CLI)                    docker compose (lessons-mem0)
   MCP tools ─────────────▶ /mcp          │ ollama :11434      qdrant :6333        │
                                          └────────────────────────────────────────┘
   tools/recent_sessions.py reads ~/.claude/projects/*.jsonl directly (no writes, no model)
-  tools/mine.sh proposes memories from correction episodes, offline, for review
-  local model: LM Studio on :1234 (MLX). The container's ollama serves embeddings only.
+  tools/mine_episodes.py + tools/propose.py: past sessions' corrections -> proposed memories (SETUP.md section 10)
+  selector model (picks memories per prompt): LM Studio or an API; while it is down, the memory-picker subagent
+  (Sonnet 5.5) picks from the index. The container's ollama serves embeddings only.
 ```
 
 ## Layout
@@ -30,7 +46,9 @@ Claude Code (desktop + CLI)                    docker compose (lessons-mem0)
 | `sync/` | replication between servers, store-agnostic: operation log and merge (`engine`), pairing and signed pinned HTTPS (`transport`), `worker`, `routes` |
 | `memory_sync.py` | the memory store's side of sync: field merge rules, the recording wrapper, writing peers' changes into Qdrant (`tools/pair.py` pairs) |
 | `hooks/` | `session_start` · `user_prompt` · `write_handoff` (PreCompact + SessionEnd) · `stop_check` · shared `scopes.py`, `patterns.py` |
-| `tools/` | `recent_sessions.py` · `mine_episodes.py` · `mine.sh` · `import_memories.py` |
+| `gate/gate.py` | the front door on 8765 (native) and 8764 (container): hold, MCP handshake copy, Docker recovery; installed by `tools/install_gate.py` |
+| `agents/memory-picker.md` | the fallback picker subagent, installed into every config dir by `tools/picker_agent.py` at session start |
+| `tools/` | `install_gate.py` · `deploy.sh` · `pair.py` · `recent_sessions.py` · `mine_episodes.py` · `propose.py` · `import_memories.py` · `volatile_sweep.py` · `memory_hygiene.py` |
 | `docker-compose.yml` | qdrant v1.19.1 · ollama 0.33.3 (nomic-embed-text) · lessons (python 3.12) |
 | `~/.claude/CLAUDE.md` | the two rules memory cannot enforce: cite your source, say what actually ran |
 
@@ -41,7 +59,7 @@ Claude Code (desktop + CLI)                    docker compose (lessons-mem0)
 | `note` | short-term: constraints in force, decisions, artifacts, next step. Expires (default 3 days) | first, newest first, cap 8 |
 | `preference` | how Artem wants me to work | always, cap 15 |
 | `lesson` | something broke, falsifiable rule | by scope, confidence ≥ 0.30, cap 10 |
-| `fact` | environment or project truth when written; carries a `verify` command | by scope, cap 10; STALE after 30d unconfirmed |
+| `fact` | environment or project truth when written; carries a `verify` command | by scope, cap 10; flagged after 30d unconfirmed, not delivered after 60d, retired at 90d |
 | `procedure` | non-obvious steps that worked | recall only |
 | `reference` | pointer to a skill, path or URL, and when to reach for it | recall only |
 
@@ -83,7 +101,8 @@ into a code comment, re-derived and defended by the next session.
 
 Confidence starts at 0.50. `helped` +0.15, `confirmed` +0.10, `contradicted` −0.30, `noise` −0.20.
 Auto-retires at ≤ 0.15, or after two contradictions outnumbering helps. Only ≥ 0.30 is injected.
-Near-duplicates (≥ 0.85) are refused at write time and returned instead. Notes expire on their own;
+A same-scope near-duplicate (≥ 0.94) is refused at write time and returned instead; anything from 0.80 is written and
+shown in full in the save reply, so the writer updates a memory the new one contradicts. Notes expire on their own;
 `lesson_promote` turns one that kept mattering into a fact or lesson. Miner output lands as `proposed`
 and is never recalled until `lesson_approve`.
 
@@ -100,10 +119,11 @@ Slash commands: `/lesson` (durable), `/note` (short-term).
 ```bash
 cd ~/.claude/lessons-mem0
 docker compose up -d --build          # first run pulls images and the embedding model (~1 GB)
+python3 tools/install_gate.py         # native gate on 8765, container gate moves to 8764, Docker starts at login
 curl -s localhost:8765/health
 curl -sG localhost:8765/context --data-urlencode scope=repo:mobile-app,org:wywallet
 docker compose logs -f lessons
-./tools/mine.sh 7                     # weekly: propose memories from correction episodes
+tools/deploy.sh                       # later changes: full test suite, then rebuild and restart
 docker compose down                   # add -v to wipe everything
 ```
 
@@ -112,7 +132,7 @@ Qdrant dashboard: http://localhost:6333/dashboard
 ## Tuning (server.py)
 
 `START_CONF`, `DELTA`, `RETIRE_BELOW`, `INJECT_MIN_CONF`, `STALE_DAYS`, `NOTE_TTL_DAYS`,
-`DUPLICATE_SCORE`, `RECALL_MIN_SCORE` (0.55), `RECALL_MAX_GAP` (0.10), `GUARDRAIL_MIN_SCORE` (0.60),
+`DUPLICATE_SCORE` (0.94), `NEAR_SCORE` (0.80), `RECALL_MIN_SCORE` (0.55), `RECALL_MAX_GAP` (0.10),
 per-kind caps in `KINDS`, and the rank formula in `do_recall`. Hook triggers: `patterns.py`.
 Rebuild with `docker compose up -d --build lessons`; hooks are plain files, no restart needed.
 

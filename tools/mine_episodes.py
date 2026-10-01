@@ -5,7 +5,7 @@ A correction episode is: what I said, what Artem said back that reads like a cor
 next turn recovered. These are where every good memory in this store came from, so they are what the
 miner reads. No LLM here: this only selects and formats.
 
-usage: mine_episodes.py [days] [--json] [--skip <session_id>]
+usage: mine_episodes.py [days] [--json] [--skip <session_id>] [--root <config dir>/projects ...]
 """
 from __future__ import annotations  # hooks may run under macOS system python 3.9
 
@@ -23,7 +23,8 @@ try:
 except (AttributeError, ValueError):
     pass
 
-days = float(next((a for a in sys.argv[1:] if not a.startswith("-")), 7))
+_values = {i + 1 for i, a in enumerate(sys.argv) if a in ("--root", "--skip")}
+days = float(next((a for i, a in enumerate(sys.argv) if i and i not in _values and not a.startswith("-")), 7))
 as_json = "--json" in sys.argv
 skip = sys.argv[sys.argv.index("--skip") + 1] if "--skip" in sys.argv else ""
 
@@ -44,15 +45,18 @@ def clean(t, n):
     return (lambda s: s[:n] + ("…" if len(s) > n else ""))(re.sub(r"\s+", " ", t).strip())
 
 
-root = os.path.expanduser("~/.claude/projects")
+# Every Claude Code config dir keeps its own transcripts: --root <dir>/projects for each one besides ~/.claude
+# (a work account behind CLAUDE_CONFIG_DIR, for instance). A projects dir symlinked to another is read once.
+roots = [os.path.expanduser("~/.claude/projects")] + [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a == "--root"]
+roots = list(dict.fromkeys(os.path.realpath(os.path.expanduser(r)) for r in roots))
 cutoff = time.time() - days * 86400
 out, seen_first = [], set()
-for f in sorted(glob.glob(f"{root}/*/*.jsonl"), key=os.path.getmtime):
+for f in sorted((g for root in roots for g in glob.glob(os.path.join(root, "*", "*.jsonl"))), key=os.path.getmtime):
     if os.path.getmtime(f) < cutoff or (skip and skip in f):
         continue
     proj = os.path.basename(os.path.dirname(f)).replace("-Users-artem-Projects-", "")
     turns, entry = [], "?"
-    for line in open(f, errors="ignore"):
+    for line in open(f, encoding="utf-8", errors="ignore"):   # Windows would read cp1252 otherwise
         try:
             m = json.loads(line)
         except Exception:

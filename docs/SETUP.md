@@ -20,8 +20,17 @@ Ground rules while you do this:
   (`docs/two-servers.md`). Both stay bound to loopback until opened on purpose.
 - Claude Code hooks (`hooks/`): session start block, per-prompt memory selection, the path guard (coordination
   between sessions and memories delivered at their action), Stop checks, handoff notes on session end.
-- An optional local LLM (LM Studio) that picks which memories fit each prompt. Without it everything still works:
-  sessions get an index to pick from and a strict similarity-search safety net.
+- A native gate on `127.0.0.1:8765` (*host*), installed by `tools/install_gate.py`: `gate/gate.py` run outside Docker
+  (launchd on macOS, the `LessonsGate` logon task on Windows), forwarding to the container gate on `127.0.0.1:8764`.
+  It answers before Docker is up, holds calls while the server restarts instead of refusing them, replays the MCP
+  handshake from a saved copy so a session that connects during an outage keeps its tools, and repairs Docker under
+  it: after 3 minutes of failed `/health` it starts Docker Desktop, runs `docker compose up -d`, or recreates the
+  `gate` and `lessons` containers, whichever applies (`logs/gate-native.log`, `logs/gate-recovery.json`).
+- An optional model that picks which memories fit each prompt (the "selector": LM Studio, another local server, or an
+  API). Without it everything still works: each prompt gets the closest memories by embedding, and the session is
+  asked to spawn the `memory-picker` subagent (Sonnet 5.5, `agents/memory-picker.md`), which reads the memory index
+  and returns the ids that apply. Session start installs that agent into every Claude Code config dir by itself
+  (`tools/picker_agent.py`).
 
 Two roles: a HOST runs the Docker stack; a CLIENT device only has the repo (hooks and tools) and talks to a host over
 the LAN. Two hosts can also sync with each other, each keeping a full copy (`docs/two-servers.md`). Sections marked *(host)* or *(client)* apply to one role only.
@@ -41,12 +50,15 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
    bring loosely related memories and miss ones worded differently. Then ask which kind:
    - **Local** (no data leaves the machine, no per-call cost): LM Studio, Ollama or vLLM on this machine or the LAN.
      Its address [`http://127.0.0.1:1234/v1`] and the loaded model id [`swift-qwen3.8-27b`]. Needs a model that
-     holds the whole memory index in context (about 25k tokens for ~190 memories in 2026-09, growing with the store).
+     holds the whole memory index in context (about 35k tokens for ~470 memories in 2026-10, growing with the store),
+     and a GPU that stays free for it: a selector that is down falls back to the picker subagent on every prompt.
    - **API** (no hardware, but every prompt sends the memory index and the task text to that provider):
      - any **OpenAI-compatible Chat Completions** API (OpenAI, OpenRouter, CoreWeave, a hosted vLLM): its base URL
        (e.g. `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.inference.wandb.ai/v1`) and
        the model id;
-     - or **Anthropic** (Messages API): the model id [`claude-opus-5`; `claude-haiku-4-5` costs less per prompt].
+     - or **Anthropic** (Messages API): the model id [`claude-sonnet-5-5`; `claude-opus-5-5` picks better and costs
+       twice as much, `claude-haiku-4-5` costs half]. Check the current ids at
+       https://platform.claude.com/docs/en/models/overview before writing one down.
    - **None** (embedding fallbacks only).
 
    More than one is fine, in order of preference: e.g. the local model first and an API as its fallback for when
@@ -71,25 +83,47 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
 11. **A second server** *(host)*. Should this machine keep its own full copy and sync with another host (e.g. a Mac
     and a PC, each working when the other is off)? If yes, follow `docs/two-servers.md` after section 6 instead of
     making one machine a client of the other. The names for both machines and their LAN addresses.
-12. **Daily review** (optional). Schedule the daily memory review in the Claude desktop app? It runs a Claude
-    session, so it uses that account's usage. Which account and what time [12:07]?
+12. **Daily review** [no]. Schedule the daily memory review in the Claude desktop app? It runs a full Claude
+    session every day on that account: measured 2026-09 at about 1 to 1.5M weighted tokens a run (2 to 5% of a busy
+    day). The store already catches most of what it fixed at write time (similar memories are shown when a session
+    saves one). If yes: which account and what time [12:07]?
 13. **Personal memories** [no]. Besides work (any occupation, in any field) and side projects, should the memory also
     keep things about the user's private life: family, health, their own money, home and whereabouts, beliefs,
     feelings, tastes unrelated to work? With no, nothing personal is ever saved, received from a syncing server, or
     shown. Credentials, identity documents and health, religion, politics or sexuality are never stored either way.
 14. **Development tooling.** Install the test suite's linter (`pyflakes` in a repo-local `.venv`) and the git
     pre-commit hook [yes]?
+15. **Learn from past sessions** [yes, last 30 days]. Read this machine's Claude Code transcripts
+    (`~/.claude/projects`, plus each other config dir's `projects/`) for the moments the user corrected a session, and
+    turn them into proposed memories the user approves one by one (section 10)? Nothing leaves the machine except
+    what the installing session itself reads; it runs on this session's account, roughly 0.5 to 1M tokens for 30
+    days of history (an estimate: 30 days on one busy machine held 730 correction episodes, ~134k tokens of text).
+    A shorter window costs less.
 
 ## 2. Prerequisites
 
 Check what is there; install nothing without saying what and why.
 
-- *(host)* Docker with Compose: `docker compose version`. Ports 8765, 8766, 8767 and 6333 free on loopback:
-  `lsof -nP -iTCP -sTCP:LISTEN | grep -E ':(8765|8766|8767|6333) '` prints nothing.
+- *(host)* Docker with Compose: `docker compose version`. Ports 8764, 8765, 8766, 8767 and 6333 free on loopback:
+  `lsof -nP -iTCP -sTCP:LISTEN | grep -E ':(876[4-7]|6333) '` prints nothing (Windows:
+  `netstat -ano | findstr LISTENING | findstr ":876 :6333"`).
 - Python 3 on PATH as `python3` (hooks must run on Python 3.9+; macOS `/usr/bin/python3` is fine): `python3 --version`.
 - git: `git --version`. Claude Code: `claude --version`.
 
 Check: all commands above succeed.
+
+**Windows hosts.** Everything below works on Windows with Docker Desktop (WSL2 backend) and Python 3 from python.org
+(`py -3` or `python`; use it wherever this guide says `python3`). Differences that matter:
+- Run commands from `%USERPROFILE%\.claude\lessons-mem0` in cmd or PowerShell; `chmod 600` has no equivalent and is
+  skipped. Never print `.env` to change one line in it: edit the line in a script (PowerShell `[IO.File]` read,
+  regex replace, write) so secrets in the file never reach the conversation.
+- The native gate starts from `tools/gate-native.cmd`, registered as the `LessonsGate` logon task by
+  `tools/install_gate.py`. It runs only while the user is logged in, so Docker Desktop must start at login too (the
+  installer sets that).
+- Over ssh (a session on another machine doing the work remotely), `docker compose build` fails on the Windows
+  credential helper; build with `docker build -t lessons-mem0-lessons:latest .` instead, then `docker compose up -d
+  --force-recreate lessons`. Compose on Windows names things with hyphens (`lessons-mem0-lessons-1`); on macOS it may
+  use underscores.
 
 ## 3. Get the repo
 
@@ -134,6 +168,8 @@ Edit only what the answers require.
 Check: `python3 -c "import json;[json.load(open(f)) for f in ('scopes.json','policy.json','resources.json')]"`
 prints nothing, and `docker compose config --quiet` succeeds.
 
+`.env` also gets `GATE_HOST_PORT=8764`, written by `tools/install_gate.py` in section 5; do not add it by hand.
+
 ## 5. Start the server *(host)*
 
     cd ~/.claude/lessons-mem0
@@ -143,6 +179,13 @@ prints nothing, and `docker compose config --quiet` succeeds.
 
 Check: `/health` returns `"ok": true`, and `"selector": {... "box_up": true}` if a local model was configured (false
 with `box_reason` explaining why, when it is not reachable: fix the address or key before continuing).
+
+Then install the native gate (it moves the container gate to 8764 and takes 8765 itself):
+
+    python3 tools/install_gate.py          # safe to rerun; --check only reports
+
+Check: it prints `127.0.0.1:8765 answers; container gate on 8764 answers`, and `logs/gate-native.log` ends with
+`recovery on: ...` and `backend answers MCP`.
 
 Migrating memories (answer 3): on the OLD host, stop the stack and archive the Qdrant volume; on this host, restore
 it into the same volume name before `docker compose up`, keeping `LESSONS_USER` identical:
@@ -216,7 +259,7 @@ Only with answer 14:
 
     python3 -m venv .venv && .venv/bin/pip install pyflakes
     sh tools/install-git-hooks.sh          # pre-commit runs the fast test stages
-    tests/run.sh                           # static, unit, server-unit, integration (~4 minutes)
+    tests/run.sh                           # static, unit, server-unit, integration (5 to 8 minutes)
 
 The suite starts its own test server (port 18765/18766, collection `lessons_test`, a fake LLM on 127.0.0.1:18799)
 and never touches the live store. Always deploy later changes through `tools/deploy.sh`, which runs the suite first.
@@ -237,6 +280,37 @@ steps (on 2026-09-16 it was two steps behind): `cp config/memory-daily-review.SK
 ~/.claude/scheduled-tasks/memory-daily-review/SKILL.md`.
 
 Check: `diff config/memory-daily-review.SKILL.md ~/.claude/scheduled-tasks/memory-daily-review/SKILL.md` prints nothing.
+
+## 10. Optional: learn from past sessions
+
+With answer 15. This reads the user's own transcripts, so do it yourself in this session; do not hand it to a
+scheduled job, `claude -p` or a script that calls a model.
+
+1. Collect the correction episodes (no model; it only selects and formats):
+
+       python3 tools/mine_episodes.py 30 --json [--root <other config dir>/projects ...] > /tmp/episodes.json
+
+   Use the window from answer 15. Count them first; above ~300, ask the user whether to shorten the window.
+2. Read them in batches of about 40 with Sonnet subagents (`general-purpose`, model `sonnet`), several at once. Give
+   each subagent only its batch file and these rules, so nothing else leaks in:
+   - one proposal per lesson the user actually taught (a correction, an "always/never", a preference), not per
+     episode; skip one-off task details;
+   - each proposal: `kind` (lesson, preference, finding, fact, procedure), `scope` (from `scopes.json`: the project
+     the episode is about), `trigger` (the situation, so a future session can match it), `rule` (opening with the
+     one-sentence instruction), `evidence` (session id and date), `said` (the user's exact words, copied), `ages`;
+   - never a secret, token, password or identity document; nothing personal unless answer 13 was yes;
+   - output a JSON list only.
+3. Merge the batches, drop near-identical proposals, and store them as proposed:
+
+       python3 tools/propose.py /tmp/proposals.json
+
+   Proposed memories are never shown to a session until approved, and a duplicate of a stored memory is refused
+   and listed.
+4. Show the user the list (`lessons_proposed`), grouped by project, and approve only what they keep
+   (`lesson_approve` / `lesson_reject`). Delete `/tmp/episodes.json` and the batch files afterwards.
+
+Check: `lessons_proposed` is empty at the end (everything approved or rejected), and the report states how many
+episodes were read, how many proposals were made, and how many the user kept.
 
 ## Final report to the user
 
