@@ -18,9 +18,9 @@ This is different from docs/other-devices.md, where a device runs no server and 
 
 ## Security
 
-- Pairing uses a 6-character code shown on one machine and typed on the other: letters, digits and one special
-  character. It lives 60 seconds and works once; a wrong code burns it, and 5 wrong codes lock pairing for 10
-  minutes. The code never crosses the network: each side proves it knows it (PBKDF2 + HMAC over both keys and both
+- Pairing uses a 7-character code shown on one machine and typed on the other: letters and digits, with at most
+  3 special characters. It lives 60 seconds and works once; a wrong code burns it, and 5 wrong codes lock pairing for 10
+  minutes. The code never crosses the network: each side proves it knows it (Argon2id, 64 MiB, + HMAC over both keys and both
   certificates), so someone in between can neither learn it nor insert their own key.
 - Pairing swaps public keys. Nothing secret is copied between the machines and no token is stored in a file you edit.
 - Afterwards every request is signed with the machine's Ed25519 key (timestamp, nonce, body hash; replays refused)

@@ -3,7 +3,8 @@
 Each server has an Ed25519 identity key and a self-signed TLS certificate in its private data volume. To pair, one
 machine shows a short code (valid 60 seconds, single use) and it is typed on the other; both sides prove knowledge of it
 over HTTPS while exchanging public keys, with the TLS certificate each saw bound into the proof, so nobody in between
-can take part. Wrong codes burn the code and lock pairing after a few. Afterwards every request is signed with the
+can take part. The proof key comes from the code through Argon2id (64 MiB, 3 passes), so a captured exchange cannot be
+guessed offline within the code's minute: about 4.4 trillion codes at roughly 1,700 guesses a second on an RTX 4090. Wrong codes burn the code and lock pairing after a few. Afterwards every request is signed with the
 sender's key (with a nonce; replays refused) and the peer's certificate is pinned.
 """
 from __future__ import annotations
@@ -26,7 +27,11 @@ TLS_DIR = os.environ.get("LESSONS_TLS_DIR", "/data/tls")
 CODE_TTL = float(os.environ.get("LESSONS_PAIR_CODE_TTL_S", "60"))
 MAX_FAILS = int(os.environ.get("LESSONS_PAIR_MAX_FAILS", "5"))
 LOCK_WINDOW_S = float(os.environ.get("LESSONS_PAIR_LOCK_S", "600"))
-PBKDF2_ROUNDS = int(os.environ.get("LESSONS_PAIR_PBKDF2_ROUNDS", "300000"))
+# Argon2id (RFC 9106) for the code: memory-hard, so a GPU cannot run thousands of guesses side by side the way it does
+# with PBKDF2 (300,000 PBKDF2-SHA256 rounds until 2026-10-01: ~29,500 guesses/s on an RTX 4090 against ~1,700 here).
+KDF_MEMORY_KIB = int(os.environ.get("LESSONS_PAIR_KDF_MEMORY_KIB", str(64 * 1024)))
+KDF_PASSES = int(os.environ.get("LESSONS_PAIR_KDF_PASSES", "3"))
+CODE_LEN, CODE_MAX_SPECIAL = 7, 3
 MAX_SKEW_S = 300
 # Sync is off unless the user asked for a second machine (docs/two-servers.md). Off: no sync listener, no pairing, no
 # outgoing sync, and docker-compose publishes no sync port, so a single-computer install has nothing reachable from
@@ -91,10 +96,12 @@ def ensure_identity() -> dict:
 
 # ---- pairing code: shown on one machine, typed on the other --------------------------------
 def new_code() -> str:
-    """6 characters: exactly one special, the rest letters and digits without look-alikes."""
-    chars = [secrets.choice(CODE_ALNUM) for _ in range(5)]
-    chars.insert(secrets.randbelow(6), secrets.choice(CODE_SPECIAL))
-    return "".join(chars)
+    """7 characters: letters and digits without look-alikes, and at most 3 specials (they are slower to type). Drawn
+    uniformly from all such codes (about 4.4 trillion) by redrawing the rare one with more specials."""
+    while True:
+        code = "".join(secrets.choice(CODE_ALNUM + CODE_SPECIAL) for _ in range(CODE_LEN))
+        if sum(c in CODE_SPECIAL for c in code) <= CODE_MAX_SPECIAL:
+            return code
 
 
 def current_code() -> dict:
@@ -108,8 +115,10 @@ def current_code() -> dict:
 
 
 def _proof_key(code: str, salt: str) -> bytes:
-    # slow on purpose: a captured exchange cannot be brute-forced offline in any useful time
-    return hashlib.pbkdf2_hmac("sha256", code.encode(), salt.encode(), PBKDF2_ROUNDS)
+    # slow and memory-hard on purpose: a captured exchange cannot be brute-forced offline in any useful time
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    return Argon2id(salt=salt.encode(), length=32, iterations=KDF_PASSES, lanes=1,
+                    memory_cost=KDF_MEMORY_KIB).derive(code.encode())
 
 
 def _proof(key: bytes, label: str, parts: list[str]) -> str:

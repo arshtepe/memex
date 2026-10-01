@@ -2,7 +2,7 @@
 """Pair this memory server with another one so they sync (see docs/two-servers.md). Run on the machine, talks to its own server.
 
 On the machine that already has memories (e.g. the Mac):
-    python3 tools/pair.py code                                  # shows a 6-character code, valid 60 seconds, one use
+    python3 tools/pair.py code                                  # shows a 7-character code, valid 60 seconds, one use
 On the other machine (e.g. the PC), within those 60 seconds:
     python3 tools/pair.py connect https://<first machine's IP>:8767 --code <code>
 

@@ -2,7 +2,7 @@
 certificates need `cryptography`.
 
 Two servers are simulated in one process by importing the sync package once per server, each with its own node name,
-database and key directory. PBKDF2 rounds are lowered for speed; the protocol is the same.
+database and key directory. Argon2id memory is lowered for speed; the protocol is the same.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def node(name: str):
     """A separate copy of sync.transport (and the engine it is bound to) for one simulated server."""
     d = tempfile.mkdtemp(prefix=f"lessons-{name}-")
     os.environ.update({"LESSONS_SYNC_DB": os.path.join(d, "sync.sqlite"), "LESSONS_TLS_DIR": os.path.join(d, "tls"),
-                       "LESSONS_NODE_ID": name, "LESSONS_PAIR_PBKDF2_ROUNDS": "1000"})
+                       "LESSONS_NODE_ID": name, "LESSONS_PAIR_KDF_MEMORY_KIB": "64"})
     ours = lambda k: k == "sync" or k.startswith("sync.")  # noqa: E731
     saved = {k: sys.modules.pop(k) for k in list(sys.modules) if ours(k)}
     try:
@@ -55,13 +55,23 @@ class Code(unittest.TestCase):
     def setUp(self):
         self.mac = node("mac")
 
-    def test_shape_one_special_rest_alnum(self):
-        for _ in range(200):
+    def test_shape_seven_characters_at_most_three_specials(self):
+        specials = set()
+        for _ in range(2000):
             c = self.mac.new_code()
-            self.assertEqual(len(c), 6)
-            self.assertEqual(sum(ch in self.mac.CODE_SPECIAL for ch in c), 1, c)
+            self.assertEqual(len(c), 7)
+            n = sum(ch in self.mac.CODE_SPECIAL for ch in c)
+            self.assertLessEqual(n, 3, c)
+            specials.add(n)
             self.assertTrue(all(ch in self.mac.CODE_ALNUM + self.mac.CODE_SPECIAL for ch in c))
             self.assertFalse(set(c) & set("0Oo1Il"), c)
+        self.assertTrue({0, 1, 2} <= specials, "specials are optional and can repeat")
+
+    def test_the_code_key_is_argon2id(self):
+        from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+        want = Argon2id(salt=b"n" * 64 + b"f" * 64, length=32, iterations=3, lanes=1, memory_cost=64).derive(b"k7#Qm2x")
+        self.assertEqual(self.mac._proof_key("k7#Qm2x", "n" * 64 + "f" * 64), want)
+        self.assertEqual((self.mac.KDF_PASSES, self.mac.KDF_MEMORY_KIB), (3, 64), "the test lowers only the memory")
 
     def test_code_is_stable_within_its_minute_then_rotates(self):
         a = self.mac.current_code()

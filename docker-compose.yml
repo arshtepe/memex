@@ -135,7 +135,6 @@ services:
       - LESSONS_AUTH_BLOCK_S=3
       - LESSONS_NODE_ID=test-a
       - LESSONS_SYNC_EVERY=1
-      - LESSONS_PAIR_PBKDF2_ROUNDS=1000
       - LESSONS_LOG_DIR=/logs
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -176,7 +175,6 @@ services:
       - LESSONS_AUTH_BLOCK_S=3
       - LESSONS_NODE_ID=test-b
       - LESSONS_SYNC_EVERY=1
-      - LESSONS_PAIR_PBKDF2_ROUNDS=1000
       - LESSONS_LOG_DIR=/logs
     extra_hosts:
       - "host.docker.internal:host-gateway"
