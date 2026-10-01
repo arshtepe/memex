@@ -50,13 +50,11 @@ services:
 
   lessons:
     build: .
-    ports:
-      # 8765 is published by `gate` above, which stays up across deploys; here it is reachable only inside the
-      # compose network (gate -> lessons:8765).
-      # 8766, the device port (plain HTTP, token required), is not published: both machines run their own server and
-      # sync over 8767. A device without its own server needs it opened, see docs/other-devices.md.
-      # 8767, sync with another memory server (HTTPS, signed, paired by code), is published only on a machine that syncs:
-      # tools/install_gate.py writes docker-compose.override.yml for it when .env has LESSONS_SYNC=on.
+    # No ports published here. 8765 is published by `gate` above, which stays up across deploys; here it is reachable
+    # only inside the compose network (gate -> lessons:8765). 8766, the device port (plain HTTP, token required), is not
+    # published: both machines run their own server; a device without one needs it opened, see docs/other-devices.md.
+    # 8767, sync with another memory server (HTTPS, signed, paired by code), is published only on a machine that syncs:
+    # tools/install_gate.py writes docker-compose.override.yml for it when .env has LESSONS_SYNC=on.
     environment:
       - LESSONS_USER=artem
       - QDRANT_HOST=qdrant
