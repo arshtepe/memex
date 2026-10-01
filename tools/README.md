@@ -5,7 +5,7 @@ Manual loop used for the first import (2026-09-07), rerunnable weekly.
 1. Extract human-authored user messages from the last 7 days of Claude Code transcripts
    (skips tool results, system reminders, subagent logs):
 
-       python3 ~/.claude/lessons-mem0/tools/extract_user.py     # writes user_msgs.txt in cwd
+       python3 ~/.memex/memex/tools/extract_user.py     # writes user_msgs.txt in cwd
 
    Filter to likely-lesson messages (corrections, rules, "don't", "why", "instead", long messages)
    before reading; a session model then distills them into memories by kind.
@@ -15,7 +15,7 @@ Manual loop used for the first import (2026-09-07), rerunnable weekly.
 
 3. Import through the server's own do_record so the duplicate check applies:
 
-       cat memories.json | docker exec -i lessons-mem0_lessons_1 python -c "$(cat ~/.claude/lessons-mem0/tools/import_memories.py)"
+       cat memories.json | docker exec -i lessons-mem0_lessons_1 python -c "$(cat ~/.memex/memex/tools/import_memories.py)"
 
    Rows refused as duplicates are printed with the existing memory they matched.
 

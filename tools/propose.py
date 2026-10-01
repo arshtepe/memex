@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROJECT = os.path.basename(os.path.dirname(HERE))      # compose project name: the repo folder, lessons-mem0
+PROJECT = os.environ.get("COMPOSE_PROJECT_NAME") or "lessons-mem0"     # pinned in .env (COMPOSE_PROJECT_NAME)
 
 
 def container() -> str:

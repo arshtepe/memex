@@ -10,7 +10,7 @@ Paste this into Claude Code:
 
 ```text
 Set up the memex memory system for Claude Code on this machine. Clone https://github.com/arshtepe/memex into
-~/.claude/lessons-mem0 (on Windows %USERPROFILE%\.claude\lessons-mem0) unless it is already there, then read
+~/.memex/memex (on Windows %USERPROFILE%\.memex\memex) unless it is already there, then read
 docs/SETUP.md from it and follow it to the end on your own: ask me its questions in one message, then do every step and
 run every check yourself. Never print secrets, merge into my existing Claude Code config instead of replacing it, and
 ask me before installing any software.

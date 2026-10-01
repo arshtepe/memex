@@ -134,7 +134,7 @@ try:
             head = [l for l in open(rep).read().splitlines() if l.startswith("# ")]
             open(seen, "w").write(mtime)
             emit(f"\n_New memory review: {head[0][2:] if head else 'reports/latest.md'} "
-                  f"(`cat ~/.claude/lessons-mem0/reports/latest.md`)._\n")
+                  f"(`cat ~/.memex/memex/reports/latest.md`)._\n")
             run.set(report_announced=True)
 except Exception:
     pass

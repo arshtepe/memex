@@ -44,7 +44,7 @@ MACHINE = re.compile(r"^\s*<(task-notification|ci-monitor-event|scheduled-task|s
 
 def seen_path(session_id: str) -> str:
     """Per-session record of memory ids already injected, so the same one is never paid for twice."""
-    d = os.path.join(os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.expanduser("~/.claude/lessons-mem0/state"), "seen")
+    d = os.path.join(os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.expanduser("~/.memex/memex/state"), "seen")
     os.makedirs(d, exist_ok=True)
     cutoff = time.time() - 7 * 86400          # these are per-session and tiny; do not let them pile up
     try:

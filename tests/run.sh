@@ -17,7 +17,7 @@ if [ "${*:-}" != "static" ]; then
   hold test-server "tests ${*:-all} on $(git -C "$(dirname "$0")" branch --show-current 2>/dev/null) in $(cd "$(dirname "$0")/.." && pwd)" "$@"
 fi
 cd "$(dirname "$0")/.."
-# A review worktree (~/.claude/lessons-mem0-review-*) must reuse the live stack's Qdrant and Ollama, never start a
+# A review worktree (~/.memex/memex-review-*) must reuse the live stack's Qdrant and Ollama, never start a
 # second stack or recreate them: same compose project, and only the test container is (re)built (--no-deps).
 export COMPOSE_PROJECT_NAME=lessons-mem0
 # Git exports these to hooks. Inherited by a test that runs `git init <tmp>`, GIT_DIR makes git re-initialise the

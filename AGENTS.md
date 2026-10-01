@@ -101,7 +101,7 @@ Slash commands: `/lesson` (durable), `/note` (short-term).
 ## Run
 
 ```bash
-cd ~/.claude/lessons-mem0
+cd ~/.memex/memex
 docker compose up -d --build          # first run pulls images and the embedding model (~1 GB)
 python3 tools/install_gate.py         # native gate on 8765, container gate moves to 8764, Docker starts at login
 curl -s localhost:8765/health

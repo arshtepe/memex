@@ -1979,7 +1979,7 @@ def denial_text(d: dict) -> str:
         lines += [f"  - {l}" for l in holder_lines(d["holders"])]
         lines += ["", f"If your change belongs on `{d.get('branch')}` too, join it first: path_lock(session, \"{d['root']}\", \"<what you are doing>\"), then retry.",
                   "Otherwise do your branch elsewhere:",
-                  "  - a free checkout of your own: python3 ~/.claude/lessons-mem0/tools/workspace.py acquire "
+                  "  - a free checkout of your own: python3 ~/.memex/memex/tools/workspace.py acquire "
                   "--repo <repo> --branch <branch> --session <your id> --purpose \"...\"",
                   "  - or a worktree: git worktree add ../wt-<branch> <branch>"]
         idle = [c for c in d.get("free_checkouts") or [] if not c.get("busy_by")]
@@ -1991,7 +1991,7 @@ def denial_text(d: dict) -> str:
     lines += [f"  - {l}" for l in holder_lines(d["holders"])]
     lines += ["", "Do not force it. Options, ask Artem if unsure:",
               "  1. wait until they finish: a session stops counting here after 15m without changes, or when it ends",
-              "  2. get a free checkout of your own: python3 ~/.claude/lessons-mem0/tools/workspace.py acquire "
+              "  2. get a free checkout of your own: python3 ~/.memex/memex/tools/workspace.py acquire "
               "--repo <repo> --branch <branch> --session <your id> --purpose \"...\"",
               "  3. or a worktree: git worktree add ../wt-<branch> <branch>"]
     idle = [c for c in d.get("free_checkouts") or [] if not c.get("busy_by")]

@@ -315,7 +315,7 @@ def resource_wait(session: str, command: str):
                     f"WAIT: `{name}` is held by session {h.get('session', '?')[:8]} for {h.get('held_min', '?')} min: "
                     f"{h.get('purpose') or 'no purpose given'}. Running this now would break their run and yours.\n"
                     f"Queue for it instead; this waits, holds it while the command runs and releases it after:\n"
-                    f"  python3 ~/.claude/lessons-mem0/tools/resource.py run {name} --session <your session id> "
+                    f"  python3 ~/.memex/memex/tools/resource.py run {name} --session <your session id> "
                     f"--purpose \"<what>\" -- <the command>\n"
                     f"Tell Artem if the wait matters.")
     except Exception:  # noqa: BLE001

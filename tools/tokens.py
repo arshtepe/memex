@@ -8,7 +8,7 @@
 
 Tokens are 256-bit random (secrets.token_urlsafe(32)); only their SHA-256 is stored, in secrets/tokens.json
 (chmod 600, gitignored, mounted read-only into the server, which re-reads it when it changes). On the device, put the
-token in ~/.claude/lessons-mem0/.server_token (chmod 600) and set LESSONS_SERVER=http://<this-mac>:8766.
+token in ~/.memex/memex/.server_token (chmod 600) and set LESSONS_SERVER=http://<this-mac>:8766.
 Never paste a token into a chat.
 """
 from __future__ import annotations
@@ -75,7 +75,7 @@ def main() -> int:
             fh.write(token + "\n")
         print(f"created a token for {a.name}, written to {path} (not shown)")
     else:
-        print(f"token for {a.name} (shown once; copy it to that device's ~/.claude/lessons-mem0/.server_token):", file=sys.stderr)
+        print(f"token for {a.name} (shown once; copy it to that device's ~/.memex/memex/.server_token):", file=sys.stderr)
         print(token)
     return 0
 

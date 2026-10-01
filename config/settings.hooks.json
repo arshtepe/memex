@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/session_start.py\"",
+            "command": "python3 \"$HOME/.memex/memex/hooks/session_start.py\"",
             "timeout": 25
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/user_prompt.py\"",
+            "command": "python3 \"$HOME/.memex/memex/hooks/user_prompt.py\"",
             "timeout": 30
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/write_handoff.py\"",
+            "command": "python3 \"$HOME/.memex/memex/hooks/write_handoff.py\"",
             "timeout": 20
           }
         ]
@@ -38,12 +38,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/write_handoff.py\"",
+            "command": "python3 \"$HOME/.memex/memex/hooks/write_handoff.py\"",
             "timeout": 20
           },
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/session_end.py\"",
+            "command": "python3 \"$HOME/.memex/memex/hooks/session_end.py\"",
             "timeout": 8
           }
         ]
@@ -54,17 +54,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/stop_check.py\"",
+            "command": "python3 \"$HOME/.memex/memex/hooks/stop_check.py\"",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/stop_feedback.py\"",
+            "command": "python3 \"$HOME/.memex/memex/hooks/stop_feedback.py\"",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/stop_gate.py\"",
+            "command": "python3 \"$HOME/.memex/memex/hooks/stop_gate.py\"",
             "timeout": 10
           }
         ]
@@ -76,12 +76,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/path_guard.py\"",
+            "command": "python3 \"$HOME/.memex/memex/hooks/path_guard.py\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/phase_recall.py\" pre",
+            "command": "python3 \"$HOME/.memex/memex/hooks/phase_recall.py\" pre",
             "timeout": 5
           }
         ]
@@ -93,7 +93,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$HOME/.claude/lessons-mem0/hooks/phase_recall.py\" fail",
+            "command": "python3 \"$HOME/.memex/memex/hooks/phase_recall.py\" fail",
             "timeout": 5
           }
         ]

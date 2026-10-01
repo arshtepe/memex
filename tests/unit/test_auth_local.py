@@ -94,10 +94,10 @@ class Clients(unittest.TestCase):
     def test_the_memex_token_wins_and_the_device_file_is_the_fallback(self):
         hook = "import sys; sys.path.insert(0, 'hooks'); import server_auth; print(server_auth._token())"
         helper = "import runpy; runpy.run_path('tools/mcp_headers.py')"
-        both = {".memex/token": "A\n", ".claude/lessons-mem0/.server_token": "B\n"}
+        both = {".memex/token": "A\n", ".memex/memex/.server_token": "B\n"}
         self.assertEqual(self.run_with_home(both, hook), "A")
         self.assertEqual(json.loads(self.run_with_home(both, helper)), {"Authorization": "Bearer A"})
-        device = {".claude/lessons-mem0/.server_token": "B\n"}
+        device = {".memex/memex/.server_token": "B\n"}
         self.assertEqual(self.run_with_home(device, hook), "B")
         self.assertEqual(json.loads(self.run_with_home({}, helper)), {})
 

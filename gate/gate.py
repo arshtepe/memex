@@ -64,7 +64,9 @@ STEP_GAP = {"start_docker": float(os.environ.get("GATE_RECOVER_DOCKER_GAP", "600
             "recreate": float(os.environ.get("GATE_RECOVER_RECREATE_GAP", "900"))}
 RECOVER_STATUS = os.environ.get("GATE_RECOVER_STATUS", "") or (
     os.path.join(RECOVER_DIR, "logs", "gate-recovery.json") if RECOVER_DIR else "")
-COMPOSE_PROJECT = os.environ.get("GATE_COMPOSE_PROJECT", "") or os.path.basename(RECOVER_DIR)
+# pinned (COMPOSE_PROJECT_NAME in .env), not the folder name: the repo moved to ~/.memex/memex on 2026-10-01 and the
+# containers and the memory volume kept the old project name
+COMPOSE_PROJECT = os.environ.get("GATE_COMPOSE_PROJECT") or os.environ.get("COMPOSE_PROJECT_NAME") or "lessons-mem0"
 # The gate's own calls (handshake copy, health probe) carry this machine's token like any other local caller; callers'
 # requests pass through with their own headers untouched. Unset in the container gate, which only forwards.
 TOKEN_FILE = os.environ.get("GATE_TOKEN_FILE", "")

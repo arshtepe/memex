@@ -48,19 +48,60 @@ def sh(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, **kw)
 
 
-def ensure_host_port() -> bool:
-    """GATE_HOST_PORT=8764 in .env, so the container gate stops holding 8765. Never prints the file."""
+PINNED_ENV = {
+    "GATE_HOST_PORT": "8764",                  # the container gate stops holding 8765
+    # Containers and the memory volume are named after the compose project, which defaults to the folder name. The
+    # repo moved from ~/.claude/lessons-mem0 to ~/.memex/memex on 2026-10-01; the name stays, so nothing is recreated
+    # empty.
+    "COMPOSE_PROJECT_NAME": "lessons-mem0",
+}
+
+
+def ensure_host_port() -> list[str]:
+    """The PINNED_ENV lines in .env. Never prints the file."""
     path = os.path.join(ROOT, ".env")
     try:
         lines = open(path).read().splitlines()
     except OSError:
         lines = []
-    if any(l.strip() == "GATE_HOST_PORT=8764" for l in lines):
-        return False
-    lines = [l for l in lines if not l.strip().startswith("GATE_HOST_PORT=")] + ["GATE_HOST_PORT=8764"]
-    with open(path, "w") as fh:
+    added = [k for k, v in PINNED_ENV.items() if f"{k}={v}" not in (l.strip() for l in lines)]
+    if not added:
+        return []
+    lines = [l for l in lines if l.split("=", 1)[0].strip() not in added] + [f"{k}={PINNED_ENV[k]}" for k in added]
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
         fh.write("\n".join(lines) + "\n")
-    return True
+    return [f".env: {k}={PINNED_ENV[k]} set" for k in added]
+
+
+def ensure_hook_paths() -> list[str]:
+    """Point the memex hooks in every Claude config's settings.json at this checkout. Before 2026-10-01 the repo lived at
+    ~/.claude/lessons-mem0. Backs each file up first and changes nothing else in it."""
+    home = os.path.expanduser("~")
+    new = "/" + os.path.relpath(ROOT, home).replace(os.sep, "/") + "/hooks/"
+    out = []
+    dirs = [os.path.join(home, ".claude")] + [os.path.join(home, d) for d in sorted(os.listdir(home)) if d.startswith(".claude-")]
+    seen = set()
+    for d in dirs:
+        path = os.path.join(d, "settings.json")
+        real = os.path.realpath(path)
+        if real in seen or not os.path.isfile(path):
+            continue
+        seen.add(real)
+        text = open(path, encoding="utf-8").read()
+        win = new.replace("/", "\\\\")                      # the same path as a JSON string with backslashes
+        fixed = text.replace("/.claude/lessons-mem0/hooks/", new).replace("\\\\.claude\\\\lessons-mem0\\\\hooks\\\\", win)
+        if fixed == text:
+            continue
+        backup = f"{path}.bak-memex-{time.strftime('%Y%m%d%H%M%S')}"
+        with open(backup, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        with open(path + ".tmp-memex", "w", encoding="utf-8") as fh:
+            fh.write(fixed)
+        os.chmod(path + ".tmp-memex", os.stat(path).st_mode & 0o777)
+        os.replace(path + ".tmp-memex", path)
+        out.append(f"hooks in {path} now run from {ROOT} (backup {os.path.basename(backup)})")
+    return out
 
 
 def ensure_qdrant_key() -> bool:
@@ -225,12 +266,13 @@ def main() -> int:
     check = "--check" in sys.argv
     report = []
     if "--keys" in sys.argv:
+        report += ensure_host_port()
         report.append(".env: QDRANT_API_KEY added" if ensure_qdrant_key() else ".env: QDRANT_API_KEY present")
         print("\n".join(report + ensure_token()))
         return 0
     if not check:
-        if ensure_host_port():
-            report.append(".env: GATE_HOST_PORT=8764 added")
+        report += ensure_host_port()
+        report += ensure_hook_paths()
         if ensure_qdrant_key():
             sh(["docker", "compose", "up", "-d", "qdrant", "lessons"])     # both pick up the new key together
             report.append(".env: QDRANT_API_KEY added; qdrant and lessons recreated with it")

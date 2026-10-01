@@ -16,12 +16,12 @@ working when the host is off, run a second server that syncs instead: docs/two-s
 
 ## On the device
 
-1. `git clone <this repo> ~/.claude/lessons-mem0` (hooks and tools; the device runs no server).
-2. Save the token: `~/.claude/lessons-mem0/.server_token`, then `chmod 600` it.
+1. `git clone <this repo> ~/.memex/memex` (hooks and tools; the device runs no server).
+2. Save the token: `~/.memex/memex/.server_token`, then `chmod 600` it.
 3. `export LESSONS_SERVER=http://<host LAN IP>:8766` in the shell profile Claude Code starts from.
-4. Hooks: copy the `hooks` section of the host's `~/.claude/settings.json` (paths under `$HOME/.claude/lessons-mem0`).
+4. Hooks: copy the `hooks` section of the host's `~/.claude/settings.json` (paths under `$HOME/.memex/memex`).
 5. MCP: in `~/.claude.json`, the `lessons` server entry:
-   `{"type": "http", "url": "http://<host LAN IP>:8766/mcp", "headersHelper": "python3 $HOME/.claude/lessons-mem0/tools/mcp_headers.py"}`
+   `{"type": "http", "url": "http://<host LAN IP>:8766/mcp", "headersHelper": "python3 $HOME/.memex/memex/tools/mcp_headers.py"}`
 
 Check: a new session's start shows "# Memories from past sessions" and the board lists it as "on <device>".
 

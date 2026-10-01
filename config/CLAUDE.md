@@ -70,7 +70,7 @@ id and who else is active, where, and on what.
   `path_lock(session, <checkout>, purpose)` only when your change belongs on that same branch. Otherwise use
   another checkout or a worktree.
 - Need your own checkout (a new task on its own branch, or the one here is busy)? Do not switch someone
-  else's. Run `python3 ~/.claude/lessons-mem0/tools/workspace.py acquire --repo <platform|wynwallet-app>
+  else's. Run `python3 ~/.memex/memex/tools/workspace.py acquire --repo <platform|wynwallet-app>
   --branch <branch> --session <your id> --purpose "<task>"`: it hands you a free checkout (reusing an idle one,
   or cloning into ~/.memex/workspaces), reserves it, and prints the path to work in. `workspace.py release` when
   done. Repos and limits are in ~/.memex/workspaces/config.json.
@@ -79,9 +79,9 @@ id and who else is active, where, and on what.
   Keep your line current with `status_set(session, "...")`.
 - Machine resources that are not folders (the GPU for video generation or local inference, the LAN LLM box for
   batch jobs, a device) are shared too: `resource_acquire(session, "gpu", purpose)` before a job that saturates
-  one, `resource_release` after. For a shell job, `python3 ~/.claude/lessons-mem0/tools/resource.py run gpu
+  one, `resource_release` after. For a shell job, `python3 ~/.memex/memex/tools/resource.py run gpu
   --session <id> --purpose "..." -- <command>` waits its turn, holds, renews and releases. Names and capacities
-  are in ~/.claude/lessons-mem0/resources.json; an unlisted name works as exclusive.
+  are in ~/.memex/memex/resources.json; an unlisted name works as exclusive.
 - If a tool call comes back WAIT, BLOCKED or STOP, do not work around it and do not force it. Tell Artem who
   is there and what they are doing, and follow the options in the message.
 

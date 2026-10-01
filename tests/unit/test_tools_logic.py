@@ -223,7 +223,7 @@ class VolatileSweep(unittest.TestCase):
     def test_the_result_says_where_it_ran_and_what_came_back(self):
         r = volatile_sweep.run_check({"scope": "repo:lessons-mem0", "verify": "test -f server.py"})
         self.assertEqual((r["ran"], r["ok"]), (True, True))
-        self.assertTrue(r["cwd"].endswith("lessons-mem0"))
+        self.assertTrue(r["cwd"].endswith(os.path.join(".memex", "memex")))
         r = volatile_sweep.run_check({"scope": "repo:lessons-mem0", "verify": "test -f no-such-file-here"})
         self.assertEqual((r["ran"], r["ok"]), (True, False))
         r = volatile_sweep.run_check({"scope": "global", "verify": "rm -rf /tmp/x"})

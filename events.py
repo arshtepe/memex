@@ -14,7 +14,7 @@ line instead of three lines nobody can join.
 Text fields are redacted and truncated before they are written; a sha1 of the full text is kept so the
 same prompt can be matched across events without storing it.
 
-Logs go to $LESSONS_LOG_DIR/events.jsonl (bind-mounted to ~/.claude/lessons-mem0/logs on the host), rotated
+Logs go to $LESSONS_LOG_DIR/events.jsonl (bind-mounted to ~/.memex/memex/logs on the host), rotated
 by size. Never raises: a logging failure must not become a tool failure.
 """
 from __future__ import annotations

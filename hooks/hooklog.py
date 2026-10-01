@@ -4,7 +4,7 @@ The server can only log what reaches it. Most of what went wrong on 2026-09-09 n
 decided not to fire, a handoff skipped as too thin, a Stop hook blocking a report. Those decisions are made
 here, so they are logged here. This file is also the only witness when the server itself is down.
 
-One JSON line per hook run in ~/.claude/lessons-mem0/logs/hooks.jsonl. Never raises.
+One JSON line per hook run in ~/.memex/memex/logs/hooks.jsonl. Never raises.
 """
 from __future__ import annotations  # hooks may run under macOS system python 3.9
 

@@ -10,7 +10,7 @@ previous conversation, so everything you need is below.
 
 ## What the system is
 
-A personal memory store for Claude Code, at `~/.claude/lessons-mem0`. A Docker stack (Qdrant + an MCP server on
+A personal memory store for Claude Code, at `~/.memex/memex`. A Docker stack (Qdrant + an MCP server on
 127.0.0.1:8765) holds records of kinds: `preference`, `lesson`, `finding`, `fact`, `procedure`, `reference`, `note`.
 Hooks inject a block at session start (`/context`), memories at prompt time (`/prompt`), rules at their action (path
 guard), and at a stop a gate checks required steps. Two hooks currently run logged-only (shadow): `phase_recall` (memory
@@ -23,25 +23,25 @@ The test when recording: would this still change what I do in a repo I have neve
 
 ## Step 1: get the numbers
 
-    python3 ~/.claude/lessons-mem0/tools/daily_review.py --no-llm --stdout
+    python3 ~/.memex/memex/tools/daily_review.py --no-llm --stdout
 
-It writes `~/.claude/lessons-mem0/reports/<yesterday>.md` and `latest.md`. If it fails because the Docker stack is
+It writes `~/.memex/memex/reports/<yesterday>.md` and `latest.md`. If it fails because the Docker stack is
 down, say so in one line and stop. Do not start it.
 
-Also summarise yesterday's shadow hooks from `~/.claude/lessons-mem0/logs/hooks.jsonl` (JSON lines; `hook`, `decision`,
+Also summarise yesterday's shadow hooks from `~/.memex/memex/logs/hooks.jsonl` (JSON lines; `hook`, `decision`,
 `ts`): for `stop_gate`, how many stops were `would_block` and which `rules` fired; for `phase_recall`, lookups by `kind`,
 how many returned `ids` (`would_show`), and any `server_error` or `skipped` decisions. One short paragraph.
 
 Then bring skill memories in line with the skills installed on this machine (one reference memory per skill, so memory
 selection can suggest it):
 
-    python3 ~/.claude/lessons-mem0/tools/sync_skills.py --apply
+    python3 ~/.memex/memex/tools/sync_skills.py --apply
 
 Report its record / adopt / refresh / retire lines in one sentence in Step 6.
 
 ## Step 2: compare against history
 
-Read the two or three previous reports in `~/.claude/lessons-mem0/reports/`. A direction means more than one day's number.
+Read the two or three previous reports in `~/.memex/memex/reports/`. A direction means more than one day's number.
 
 ## Step 3: find what Artem had to correct yesterday
 
@@ -63,7 +63,7 @@ For each correction, decide in this order:
 
 ## Step 3b: check the memories that can have stopped being true
 
-    python3 ~/.claude/lessons-mem0/tools/volatile_sweep.py
+    python3 ~/.memex/memex/tools/volatile_sweep.py
 
 Every memory carries a class (`ages`) saying how it can stop being true: `durable` (a practice, does not rot),
 `source-bound` (true while some code, config or version stays put), `snapshot` (a moment that drifts on its own),
@@ -85,7 +85,7 @@ Also look at memories whose class looks wrong (a standing rule marked `snapshot`
 
 ## Step 3c: memory hygiene
 
-    python3 ~/.claude/lessons-mem0/tools/memory_hygiene.py
+    python3 ~/.memex/memex/tools/memory_hygiene.py
 
 It lists what in the store needs a judgement: memories with no `ages` class, WHENs that read like a title or hold the
 rule instead of the situation, rules over the length limit or cut off at import, odd scopes, and memories written or
@@ -135,10 +135,10 @@ Rules for every change:
 
 If a code change has a clear fix (a hook, `server.py`, `selector.py`, a tool), prepare at most two:
 
-    cd ~/.claude/lessons-mem0
-    git worktree add -B review/<yesterday> ~/.claude/lessons-mem0-review-<yesterday> main
+    cd ~/.memex/memex
+    git worktree add -B review/<yesterday> ~/.memex/memex-review-<yesterday> main
 
-Edit ONLY inside that worktree: files under `~/.claude/lessons-mem0` are live in every open session the moment they
+Edit ONLY inside that worktree: files under `~/.memex/memex` are live in every open session the moment they
 change. Add tests, then run `tests/run.sh` from the worktree. Commit on the branch only if every stage passes; plain
 commit messages, no co-author or Claude attribution. Do not merge, deploy, or restart the live server.
 
@@ -164,7 +164,7 @@ broken, what is ready to merge. A few sentences plus a short list.
 - Allowed writes: the two report files, `tools/sync_skills.py --apply` in Step 1, `lesson_supersede`, `lesson_record` and `lesson_classify` within Steps 3c and 4, the review worktree and its
   branch, and the test server that `tests/run.sh` starts. Nothing else. (`tools/volatile_sweep.py` in Step 3b writes
   nothing and runs only read-only commands.)
-- Never edit `~/.claude/lessons-mem0` directly, `CLAUDE.md`, settings, or the live Docker stack; never deploy or merge.
+- Never edit `~/.memex/memex` directly, `CLAUDE.md`, settings, or the live Docker stack; never deploy or merge.
 - Do not run `claude` or any nested Claude CLI invocation, and do not set `CLAUDE_CONFIG_DIR`.
 - Do not read credentials, keys, tokens or `.env` values into the output. Redact any that would appear.
 - No cloud CLI (gcloud, gsutil, bq, firebase): check against local repos, transcripts and logs only.

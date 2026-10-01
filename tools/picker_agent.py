@@ -38,7 +38,8 @@ def targets() -> list:
     for d in sorted(glob.glob(os.path.join(home, ".claude-*"))):
         try:
             with open(os.path.join(d, "settings.json"), encoding="utf-8") as fh:
-                if "lessons-mem0" in fh.read():
+                text = fh.read()
+                if "memex/hooks" in text or "lessons-mem0" in text:
                     dirs.append(d)
         except OSError:
             pass

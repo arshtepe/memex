@@ -83,7 +83,7 @@ class Targets(unittest.TestCase):
 
     def test_hooked_config_dirs_and_the_running_one(self):
         home = tempfile.mkdtemp()
-        for d, settings in ((".claude", '{"hooks": "lessons-mem0"}'), (".claude-work", '{"x": ".claude/lessons-mem0/hooks"}'),
+        for d, settings in ((".claude", '{"hooks": "lessons-mem0"}'), (".claude-work", '{"x": ".memex/memex/hooks"}'),
                             (".claude-other", '{"hooks": {}}'), ("custom", "{}")):
             os.makedirs(os.path.join(home, d))
             open(os.path.join(home, d, "settings.json"), "w").write(settings)

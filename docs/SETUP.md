@@ -10,7 +10,7 @@ Ground rules while you do this:
   belongs in (chmod 600) and stop repeating it.
 - Merge into the user's existing Claude Code config (`settings.json`, `CLAUDE.md`, `.claude.json`); never overwrite.
   Back each file up first (`cp file file.bak.$(date +%s)`).
-- The repo must live at `~/.claude/lessons-mem0`. Hooks, CLAUDE.md and several defaults use that path.
+- The repo must live at `~/.memex/memex`. Hooks, CLAUDE.md and several defaults use that path.
 
 ## What you are installing
 
@@ -81,9 +81,9 @@ Workspace pool (9) and coordination policy (8) keep their defaults unless the us
 
 1. **Role.** Is this machine the host that runs the server, or a client that connects to an existing host? If a
    client: the host's LAN address, and the device name to use (e.g. `macbook-air`).
-2. **Where the repo comes from.** Skip this when the repo is already at `~/.claude/lessons-mem0` (the README's start
+2. **Where the repo comes from.** Skip this when the repo is already at `~/.memex/memex` (the README's start
    prompt clones it there before you read this file). Otherwise: usually a clone of the private GitHub repo [`git@github.com:arshtepe/memex.git`,
-   which needs that account's access], or a copy from the host (e.g. `rsync`/AirDrop of `~/.claude/lessons-mem0`
+   which needs that account's access], or a copy from the host (e.g. `rsync`/AirDrop of `~/.memex/memex`
    without `logs/ state/ secrets/ .venv/`).
 3. **Existing memories.** Start empty, or migrate the store from an old host? If migrating: can the user run a
    command on the old host (to export the Qdrant volume), and should the memory owner id stay the same [`artem`]?
@@ -105,7 +105,7 @@ Workspace pool (9) and coordination policy (8) keep their defaults unless the us
    More than one is fine, in order of preference: e.g. the local model first and an API as its fallback for when
    the local box is off. Ask for the order.
 
-   If the choice needs an API key, ask the user to put it into `~/.claude/lessons-mem0/.llm_key` themselves, or to
+   If the choice needs an API key, ask the user to put it into `~/.memex/memex/.llm_key` themselves, or to
    tell you where the key file already is. Never ask for the key in chat.
 5. **Claude accounts on this machine.** Which Claude Code config dirs are in use: the default (`~/.claude`,
    `~/.claude.json`) and any `CLAUDE_CONFIG_DIR=...` ones (e.g. a work account behind a shell alias)? Hooks and the
@@ -155,7 +155,7 @@ Check: all commands above succeed.
 
 **Windows hosts.** Everything below works on Windows with Docker Desktop (WSL2 backend) and Python 3 from python.org
 (`py -3` or `python`; use it wherever this guide says `python3`). Differences that matter:
-- Run commands from `%USERPROFILE%\.claude\lessons-mem0` in cmd or PowerShell; `chmod 600` has no equivalent and is
+- Run commands from `%USERPROFILE%\.memex\memex` in cmd or PowerShell; `chmod 600` has no equivalent and is
   skipped. Never print `.env` to change one line in it: edit the line in a script (PowerShell `[IO.File]` read,
   regex replace, write) so secrets in the file never reach the conversation.
 - The native gate starts from `tools/gate-native.cmd`, registered as the `LessonsGate` logon task by
@@ -168,15 +168,15 @@ Check: all commands above succeed.
 
 ## 3. Get the repo
 
-Put it at `~/.claude/lessons-mem0` from the source the user gave (question 2). Then:
+Put it at `~/.memex/memex` from the source the user gave (question 2). Then:
 
-    cd ~/.claude/lessons-mem0
+    cd ~/.memex/memex
     git init -q 2>/dev/null; git status --short | head     # it should already be a repo; this only confirms it
     mkdir -p secrets logs state
     touch .llm_key && chmod 600 .llm_key                   # must exist: compose mounts it, empty means "no key"
     cp .env.example .env                                   # then edit LM_STUDIO_URL (section 4)
 
-Check: `ls ~/.claude/lessons-mem0/server.py ~/.claude/lessons-mem0/hooks/path_guard.py` both exist.
+Check: `ls ~/.memex/memex/server.py ~/.memex/memex/hooks/path_guard.py` both exist.
 
 ## 4. Configure *(host)*
 
@@ -213,7 +213,7 @@ prints nothing, and `docker compose config --quiet` succeeds.
 
 ## 5. Start the server *(host)*
 
-    cd ~/.claude/lessons-mem0
+    cd ~/.memex/memex
     python3 tools/install_gate.py --keys  # Qdrant's key into .env and this machine's token into ~/.memex/token
     docker compose up -d --build          # first run pulls images and the embedding model (a few hundred MB)
     for i in $(seq 1 120); do curl -sf localhost:8765/health >/dev/null && break; sleep 2; done
@@ -247,7 +247,7 @@ Do this for EVERY config dir from answer 5.
 
 **Hooks.** Merge the `hooks` object from `config/settings.hooks.json` into that config dir's `settings.json`: add
 each entry, keep the user's own hooks, do not duplicate an entry that is already there. The commands use
-`$HOME/.claude/lessons-mem0/hooks/...` and `python3`. Hooks take effect in running sessions at once.
+`$HOME/.memex/memex/hooks/...` and `python3`. Hooks take effect in running sessions at once.
 
 **MCP server.** Register the server at user scope, in that config dir's `.claude.json`:
 
@@ -258,7 +258,7 @@ each entry, keep the user's own hooks, do not duplicate an entry that is already
 On a *client*, edit `.claude.json` directly so no token is written into it (the helper reads the token file):
 
     "lessons": {"type": "http", "url": "http://<host>:8766/mcp",
-                "headersHelper": "python3 $HOME/.claude/lessons-mem0/tools/mcp_headers.py"}
+                "headersHelper": "python3 $HOME/.memex/memex/tools/mcp_headers.py"}
 
 **CLAUDE.md.** Merge `config/CLAUDE.md` into `~/.claude/CLAUDE.md` (answer 6): it explains to every session how
 memory reaches it and how to record. Replace the user's name throughout. If the user keeps their own rules there,
@@ -289,7 +289,7 @@ cuts a device off.
 *(client)*, after sections 2, 3 and 6:
 
     # the user puts the token here (you do not open it)
-    touch ~/.claude/lessons-mem0/.server_token && chmod 600 ~/.claude/lessons-mem0/.server_token
+    touch ~/.memex/memex/.server_token && chmod 600 ~/.memex/memex/.server_token
     # in the shell profile Claude Code starts from
     export LESSONS_SERVER=http://<host LAN IP or VPN address>:8766
 

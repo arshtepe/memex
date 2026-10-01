@@ -64,7 +64,7 @@ class Failures(unittest.TestCase):
 
     def test_exploration_misses_are_not_failures(self):
         self.assertIsNone(phases.failure("Exit code 1\nls: /Users/artem/.claude/code-review: No such file or directory",
-                                         command="cd ~/.claude/lessons-mem0 && ls ~/.claude/code-review"))
+                                         command="cd ~/.memex/memex && ls ~/.claude/code-review"))
         self.assertIsNone(phases.failure("Exit code 1\n(eval):1: no matches found: ../eslint.config.*", command="ls ../eslint.config.*"))
         self.assertIsNotNone(phases.failure("Exit code 127\n(eval):12: command not found: psql", command="set -a; psql -h localhost"))
 

@@ -26,7 +26,7 @@ import sys
 import urllib.request
 
 HOME = os.path.expanduser("~")
-ROOT = os.path.join(HOME, ".claude", "lessons-mem0")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qdrant_key  # noqa: E402
