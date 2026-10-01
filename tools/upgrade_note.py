@@ -15,7 +15,9 @@ import subprocess
 import sys
 import urllib.request
 
-SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")   # tests point hooks at the test server
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+import server_auth  # noqa: E402  adds this machine's token to memory-server requests
+SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NOISE = re.compile(r"<system-reminder>.*?</system-reminder>|<local-command-[^>]*>.*?</local-command-[^>]*>|"

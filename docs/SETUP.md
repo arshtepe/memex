@@ -243,7 +243,7 @@ SessionStart, UserPromptSubmit, PreCompact, SessionEnd, Stop, PreToolUse and Pos
 *(host)*, for each device from answer 10:
 
     python3 tools/tokens.py create --name <device>     # prints the token ONCE on stderr/stdout; the user copies it
-    LESSONS_LAN_BIND=0.0.0.0 docker compose up -d lessons   # opens 8766 to the LAN; put LESSONS_LAN_BIND in .env
+    LESSONS_DEVICE_BIND=0.0.0.0 docker compose up -d lessons   # opens 8766 (plain HTTP: prefer a VPN address); put it in .env
 
 Do not copy the token into the conversation or any file other than the device's token file. `tokens.py revoke --name`
 cuts a device off.

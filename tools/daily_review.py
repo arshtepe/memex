@@ -30,7 +30,9 @@ ROOT = os.path.join(HOME, ".claude", "lessons-mem0")
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qdrant_key  # noqa: E402
-SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+import server_auth  # noqa: E402  adds this machine's token to memory-server requests
+SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
 PROJECTS = os.path.join(HOME, ".claude", "projects")
 REPORTS = os.path.join(ROOT, "reports")
 

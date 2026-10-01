@@ -23,6 +23,8 @@ import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+import server_auth  # noqa: E402  this machine's token (~/.memex/token), which its own server requires
 
 LOCAL = os.environ.get("LESSONS_LOCAL_SERVER", "http://127.0.0.1:8765")
 SYNC_PORT = int(os.environ.get("LESSONS_SYNC_PORT", "8767"))
@@ -30,7 +32,9 @@ SYNC_PORT = int(os.environ.get("LESSONS_SYNC_PORT", "8767"))
 
 def local(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
     req = urllib.request.Request(LOCAL + path, data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"Content-Type": "application/json"}, method=method)
+                                 headers={"Content-Type": "application/json",
+                                          **({"Authorization": "Bearer " + server_auth.TOKEN} if server_auth.TOKEN else {})},
+                                 method=method)
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, json.loads(r.read().decode() or "{}")

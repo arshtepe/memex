@@ -5,15 +5,13 @@ mounted read-only (LESSONS_TOKENS_FILE), re-read when it changes, and compares i
 cannot be guessed; on top of that an address that fails LESSONS_AUTH_MAX_FAILS times within the window is refused
 outright for LESSONS_AUTH_BLOCK_S, so even trying costs the caller.
 
-Two listening ports. The TRUSTED port (8765) is reached only from this machine (the native gate on loopback). Since
-2026-10-01 it also takes a token: the machine's own one in ~/.memex/token, a device token like any other, sent by the
-hooks, the tools and Claude Code's MCP connection (tools/mcp_headers.py). LESSONS_LOCAL_TOKEN=optional lets calls
-without it through and logs them (auth.local_no_token), so sessions started before the change keep working;
-LESSONS_LOCAL_TOKEN=required refuses them. Either way the trusted port refuses what only a web browser sends: a Host
-that is not this machine, or any Origin header. The 2026-10-01 audit got a 200 from a page-style cross-site POST and
-from a foreign Host (DNS rebinding), which would let any web page reach the memories. Every other port (the LAN port, 8766)
-requires a valid token for everything, WebSockets included. /health answers on every port so a monitor can tell
-"down" from "refused", but says nothing beyond {"ok": true} to an unauthenticated caller on the LAN port.
+Every port requires a token for everything, WebSockets included. The TRUSTED port (8765) is reached only from this
+machine (the native gate on loopback) and takes the machine's own token, ~/.memex/token, a device token like any
+other, sent by the hooks, the tools and Claude Code's MCP connection (tools/mcp_headers.py). Before 2026-10-01 it took
+no token, and the audit that day reached the memories from any local process and from a web page (a cross-site POST,
+DNS rebinding); a page cannot know the token, so requiring it closes both. LESSONS_LOCAL_TOKEN=optional (test servers
+only) lets calls without it through and logs them (auth.local_no_token). /health answers on every port so a monitor
+can tell "down" from "refused", but says nothing beyond {"ok": true} without a token.
 """
 from __future__ import annotations
 
@@ -33,8 +31,7 @@ BLOCK_S = float(os.environ.get("LESSONS_AUTH_BLOCK_S", "900"))
 OPEN_PATHS = ("/health",)
 SYNC_PORT = int(os.environ.get("LESSONS_SYNC_PORT", "8767"))
 SYNC_PATHS = ("/sync/pair/hello", "/sync/pair", "/sync/ops", "/sync/select")
-LOCAL_TOKEN = os.environ.get("LESSONS_LOCAL_TOKEN", "optional").strip().lower()      # optional | required
-LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "lessons", "gate", "host.docker.internal"}
+LOCAL_TOKEN = os.environ.get("LESSONS_LOCAL_TOKEN", "required").strip().lower()      # required | optional (tests)
 _noted: dict[str, float] = {}
 
 _mu = threading.Lock()
@@ -100,24 +97,6 @@ def failed(ip: str) -> bool:
         return False
 
 
-def header(headers: list[tuple[bytes, bytes]], name: str) -> str | None:
-    for k, v in headers:
-        if k.decode("latin-1").lower() == name:
-            return v.decode("latin-1")
-    return None
-
-
-def browser_like(headers: list[tuple[bytes, bytes]]) -> str | None:
-    """Why a request to the trusted port looks like it came from a web page, or None. Claude Code, the hooks and the
-    tools send no Origin and address the machine itself; a page sends an Origin on every cross-site request and, after
-    DNS rebinding, its own host name in Host."""
-    if header(headers, "origin") is not None:
-        return "origin"
-    host = (header(headers, "host") or "").strip().lower()
-    name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
-    return None if name in LOCAL_HOSTS else "host"
-
-
 def token_from(headers: list[tuple[bytes, bytes]]) -> str | None:
     for k, v in headers:
         key = k.decode("latin-1").lower()
@@ -158,11 +137,7 @@ class TokenAuth:
         device = device_for(token_from(headers))
         state["device"], state["trusted"] = device, port in TRUSTED_PORTS
         if port in TRUSTED_PORTS:
-            why = browser_like(headers)
-            if why:
-                self.emit("auth.browser_refused", path=path, why=why)
-                return await self._refuse(send, 403, "requests from web pages are not accepted", {})
-            if device or LOCAL_TOKEN != "required":
+            if device or LOCAL_TOKEN == "optional":
                 if not device and time.time() - _noted.get(path, 0.0) > 60:     # at most one line a minute per route
                     _noted[path] = time.time()
                     self.emit("auth.local_no_token", path=path)

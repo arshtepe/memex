@@ -53,8 +53,9 @@ services:
     ports:
       # 8765 is published by `gate` above, which stays up across deploys; here it is reachable only inside the
       # compose network (gate -> lessons:8765).
-      # other devices: token required for everything (auth.py). Loopback until LESSONS_LAN_BIND=0.0.0.0 opens it.
-      - "${LESSONS_LAN_BIND:-127.0.0.1}:8766:8766"
+      # other devices (plain HTTP, token required for everything, auth.py). Loopback unless LESSONS_DEVICE_BIND opens
+      # it: only needed for a device without its own server (docs/other-devices.md), ideally a Tailscale address.
+      - "${LESSONS_DEVICE_BIND:-127.0.0.1}:8766:8766"
       # sync with another memory server (HTTPS, signed requests, pairing by code: tools/pair.py)
       - "${LESSONS_LAN_BIND:-127.0.0.1}:8767:8767"
     environment:
@@ -112,6 +113,7 @@ services:
       - LESSONS_PERSONAL_MEMORIES=false        # the shipped default; server unit tests toggle it in-process
       - QDRANT_HOST=qdrant
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - LESSONS_LOCAL_TOKEN=optional       # the tests call the trusted port without a token
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text
       - EMBED_DIMS=768
@@ -158,6 +160,7 @@ services:
       - LESSONS_COLLECTION=lessons_test_b
       - QDRANT_HOST=qdrant
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      - LESSONS_LOCAL_TOKEN=optional
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text
       - EMBED_DIMS=768

@@ -46,7 +46,9 @@ FORK = os.path.join(ROOT, "state", "judge-fork")
 CORRECTION = re.compile(r"\b(you should (already )?know|should know|are you sure|why (did|didn'?t) you|you (didn'?t|did not)|"
                         r"not what i|that'?s wrong|it is wrong|wrong|check (it )?yourself|you missed|don'?t|stop|be careful|"
                         r"i told you|i asked)\b", re.I)
-SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+import server_auth  # noqa: E402  adds this machine's token to memory-server requests
+SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qdrant_key  # noqa: E402

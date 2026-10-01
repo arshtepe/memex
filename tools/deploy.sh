@@ -43,7 +43,9 @@ for i in $(seq 1 45); do
     echo "deployed: healthy after ${i}s"
     # The new server cuts the picker's index snapshot on /context; install the agent from it now, not at the next
     # session start.
-    curl -sf -m 10 "localhost:8765/context?scope=global&hook=deploy" >/dev/null 2>&1 || true
+    # the token goes in on stdin, never on the command line where ps would show it
+    printf 'Authorization: Bearer %s' "$(cat ~/.memex/token 2>/dev/null)" | \
+      curl -sf -m 10 -H @- "localhost:8765/context?scope=global&hook=deploy" >/dev/null 2>&1 || true
     echo "picker agent: $(python3 tools/picker_agent.py)"
     exit 0
   fi

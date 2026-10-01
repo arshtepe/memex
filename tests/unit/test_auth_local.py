@@ -1,5 +1,5 @@
-"""auth.py on the trusted (loopback) port: the machine's own token, the grace mode for sessions started before it,
-and the refusal of anything a web page can send (an Origin header, a Host that is not this machine)."""
+"""auth.py on the trusted (loopback) port: the machine's own token is required for everything (a web page cannot know
+it, which is what closes cross-site POSTs and DNS rebinding); optional mode exists only for the test servers."""
 from __future__ import annotations
 
 import asyncio
@@ -54,32 +54,27 @@ class TrustedPort(unittest.TestCase):
             auth.LOCAL_TOKEN = mode
             self.assertEqual(ask({"Host": "127.0.0.1:8765", "Authorization": "Bearer " + TOKEN}), 200, mode)
 
-    def test_without_a_token_only_the_grace_mode_lets_it_through(self):
-        auth.LOCAL_TOKEN = "optional"
-        self.assertEqual(ask({"Host": "127.0.0.1:8765"}), 200)
+    def test_without_the_token_nothing_gets_in(self):
         auth.LOCAL_TOKEN = "required"
         self.assertEqual(ask({"Host": "127.0.0.1:8765"}), 401)
         self.assertEqual(ask({"Host": "127.0.0.1:8765", "Authorization": "Bearer wrong"}), 401)
+        self.assertEqual(ask({"Host": "evil.example:8765", "Origin": "https://evil.example"}), 401, "a web page")
         self.assertEqual(ask({"Host": "127.0.0.1:8765"}, path="/health"), 200, "health still tells down from refused")
 
-    def test_what_a_web_page_sends_is_refused_even_with_the_token(self):
-        for mode in ("optional", "required"):
-            auth.LOCAL_TOKEN = mode
-            self.assertEqual(ask({"Host": "127.0.0.1:8765", "Origin": "https://evil.example"}), 403)
-            self.assertEqual(ask({"Host": "127.0.0.1:8765", "Origin": "null", "Authorization": "Bearer " + TOKEN}), 403)
-            self.assertEqual(ask({"Host": "evil.example:8765"}), 403, "DNS rebinding")
-            self.assertEqual(ask({}), 403, "no Host at all")
+    def test_required_is_the_default(self):
+        import subprocess
+        out = subprocess.run([sys.executable, "-c", "import auth; print(auth.LOCAL_TOKEN)"], cwd=ROOT, capture_output=True,
+                             text=True, env={k: v for k, v in os.environ.items() if k != "LESSONS_LOCAL_TOKEN"}).stdout.strip()
+        self.assertEqual(out, "required")
 
-    def test_the_names_this_machine_answers_to(self):
+    def test_optional_mode_for_the_test_servers(self):
         auth.LOCAL_TOKEN = "optional"
-        for host in ("127.0.0.1:8765", "localhost:18765", "localhost", "[::1]:8765", "lessons:8765", "gate", "host.docker.internal:8765"):
-            self.assertEqual(ask({"Host": host}), 200, host)
-        self.assertEqual(ask({"Host": "127.0.0.1.evil.example"}), 403)
+        self.assertEqual(ask({"Host": "localhost:18765"}), 200)
 
     def test_the_lan_port_is_unchanged(self):
         auth.LOCAL_TOKEN = "optional"
         self.assertEqual(ask({"Host": "100.90.162.25:8766", "Authorization": "Bearer " + TOKEN}, port=8766), 200)
-        self.assertEqual(ask({"Host": "100.90.162.25:8766", "Origin": "x", "Authorization": "Bearer " + TOKEN}, port=8766), 200)
+        self.assertEqual(ask({"Host": "100.90.162.25:8766"}, port=8766), 401)
 
 
 class Clients(unittest.TestCase):

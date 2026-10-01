@@ -7,7 +7,7 @@ working when the host is off, run a second server that syncs instead: docs/two-s
 
 ## On the host, once
 
-1. Open the LAN port: `LESSONS_LAN_BIND=0.0.0.0 docker compose up -d lessons` (add it to your shell profile or a
+1. Open the device port: `LESSONS_DEVICE_BIND=<host Tailscale IP or 0.0.0.0> docker compose up -d lessons` (8766 is plain HTTP, so prefer a VPN address) (add it to your shell profile or a
    `.env` next to docker-compose.yml so it survives restarts). Allow Docker through the macOS firewall if asked.
 2. For each device: `python3 tools/tokens.py create --name <device>`. It prints the token once. Copy it to the
    device by hand (AirDrop, a password manager). Never paste it into a chat. `tools/tokens.py revoke --name <device>`

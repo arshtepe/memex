@@ -82,6 +82,8 @@ def ensure_qdrant_key() -> bool:
 
 def ensure_token() -> list[str]:
     """~/.memex/token for this machine, readable only by this user. Prints nothing secret."""
+    if platform.system() != "Windows" and os.path.exists(os.path.join(ROOT, ".env")):
+        os.chmod(os.path.join(ROOT, ".env"), 0o600)          # it holds the Qdrant key; an old .env may be 644
     os.makedirs(MEMEX, exist_ok=True)
     out = []
     if not (os.path.exists(TOKEN) and open(TOKEN).read().strip()):
