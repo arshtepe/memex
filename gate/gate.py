@@ -21,6 +21,8 @@ from __future__ import annotations  # the Mac's launchd runs it with /usr/bin/py
 import asyncio
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 
@@ -46,6 +48,23 @@ REFRESH = float(os.environ.get("GATE_MCP_REFRESH", "30"))
 CACHED_METHODS = ("initialize", "tools/list", "prompts/list", "resources/list", "resources/templates/list")
 _cache: dict = {}
 _backend = {"up": False}
+# Recovery, native gate only (GATE_RECOVER_DIR = the repo holding docker-compose.yml; unset in the container gate).
+# On 2026-10-01 a Microsoft Store update of WSL restarted Docker's engine on the PC; the containers came back but
+# Docker's port forwarding did not: 8764 accepted every connection and answered nothing, so every session timed out
+# on memory for three hours while the server ran fine inside its container. `docker compose up --force-recreate gate
+# lessons` fixed it. This gate probes /health through the backend every RECOVER_EVERY seconds and, after
+# RECOVER_AFTER seconds of failure, takes the first step that applies: start Docker Desktop when its engine does not
+# answer, `compose up` when the containers are not running, recreate gate and lessons when they run but the port
+# does not answer. Each step is rate-limited, and the state goes to GATE_RECOVER_STATUS for the server to show.
+RECOVER_DIR = os.path.abspath(os.environ["GATE_RECOVER_DIR"]) if os.environ.get("GATE_RECOVER_DIR") else ""
+RECOVER_EVERY = float(os.environ.get("GATE_RECOVER_EVERY", "60"))
+RECOVER_AFTER = float(os.environ.get("GATE_RECOVER_AFTER", "180"))
+STEP_GAP = {"start_docker": float(os.environ.get("GATE_RECOVER_DOCKER_GAP", "600")),
+            "compose_up": float(os.environ.get("GATE_RECOVER_UP_GAP", "300")),
+            "recreate": float(os.environ.get("GATE_RECOVER_RECREATE_GAP", "900"))}
+RECOVER_STATUS = os.environ.get("GATE_RECOVER_STATUS", "") or (
+    os.path.join(RECOVER_DIR, "logs", "gate-recovery.json") if RECOVER_DIR else "")
+COMPOSE_PROJECT = os.environ.get("GATE_COMPOSE_PROJECT", "") or os.path.basename(RECOVER_DIR)
 
 
 def log(msg: str) -> None:
@@ -148,6 +167,137 @@ async def refresher() -> None:
                 _cache.update(fresh)
                 save_cache()
         await asyncio.sleep(REFRESH)
+
+
+async def probe_health(timeout: float = 8.0) -> str:
+    """"ok" when GET /health through the backend answers ok, "refused" when nothing listens, "silent" when the port
+    accepts but no healthy answer comes (the 2026-10-01 failure: Docker's port proxy alive, nothing behind it)."""
+    try:
+        r, w = await asyncio.wait_for(asyncio.open_connection(BACKEND_HOST, BACKEND_PORT), 5)
+    except (OSError, asyncio.TimeoutError):
+        return "refused"
+    try:
+        w.write(b"GET /health HTTP/1.1\r\nHost: gate\r\nConnection: close\r\n\r\n")
+        await w.drain()
+        raw = await asyncio.wait_for(r.read(4096), timeout)
+    except (OSError, asyncio.TimeoutError):
+        raw = b""
+    finally:
+        try:
+            w.close()
+        except OSError:
+            pass
+    body = raw.replace(b" ", b"")
+    return "ok" if raw.startswith(b"HTTP/1.1 200") and b'"ok":true' in body else "silent"
+
+
+def decide(now: float, failing_since: float | None, docker_up: bool, containers_up: bool, last: dict) -> str | None:
+    """The recovery step to take now, or None: nothing has failed long enough, or that step ran too recently."""
+    if failing_since is None or now - failing_since < RECOVER_AFTER:
+        return None
+    step = "start_docker" if not docker_up else "compose_up" if not containers_up else "recreate"
+    return step if now - last.get(step, 0.0) >= STEP_GAP[step] else None
+
+
+def docker_bin() -> str:
+    found = shutil.which("docker")
+    if found:
+        return found
+    for p in ("/usr/local/bin/docker", "/opt/homebrew/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/docker",
+              r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"):
+        if os.path.exists(p):
+            return p
+    return "docker"
+
+
+def run(cmd: list, timeout: float) -> tuple:
+    """(returncode, last line of output) for a blocking command; never raises. No console window on Windows."""
+    flags = 0x08000000 if os.name == "nt" else 0          # CREATE_NO_WINDOW: the native gate runs under pythonw
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=RECOVER_DIR or None,
+                           creationflags=flags)
+        out = (p.stdout + p.stderr).strip().splitlines()
+        return p.returncode, (out[-1] if out else "")[:200]
+    except (OSError, subprocess.SubprocessError) as e:
+        return -1, f"{type(e).__name__}: {e}"[:200]
+
+
+def docker_state() -> tuple:
+    """(engine answers, gate and lessons containers both running)."""
+    d = docker_bin()
+    if run([d, "info", "--format", "{{.ServerVersion}}"], 30)[0] != 0:
+        return False, False
+    names = []
+    for svc in ("gate", "lessons"):
+        rc, out = run([d, "ps", "--filter", f"label=com.docker.compose.project={COMPOSE_PROJECT}",
+                       "--filter", f"label=com.docker.compose.service={svc}", "--format", "{{.Names}}"], 30)
+        names.append(rc == 0 and bool(out))
+    return True, all(names)
+
+
+def take_step(step: str) -> tuple:
+    d = docker_bin()
+    if step == "start_docker":
+        if sys.platform == "darwin":
+            return run(["open", "-a", "Docker"], 30)
+        if os.name == "nt":
+            exe = r"C:\Program Files\Docker\Docker\Docker Desktop.exe"
+            try:
+                subprocess.Popen([exe], creationflags=0x00000008 | 0x00000200)   # DETACHED_PROCESS | NEW_PROCESS_GROUP
+                return 0, "started Docker Desktop"
+            except OSError as e:
+                return -1, f"{type(e).__name__}: {e}"[:200]
+        return -1, "no way to start Docker on this platform"
+    if step == "compose_up":
+        return run([d, "compose", "up", "-d", "--no-build"], 300)
+    return run([d, "compose", "up", "-d", "--no-build", "--force-recreate", "gate", "lessons"], 300)
+
+
+def write_status(doc: dict) -> None:
+    if not RECOVER_STATUS:
+        return
+    try:
+        tmp = RECOVER_STATUS + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(doc, fh)
+        os.replace(tmp, RECOVER_STATUS)
+    except OSError:
+        pass
+
+
+async def recoverer() -> None:
+    loop = asyncio.get_event_loop()
+    failing_since = None
+    last: dict = {}
+    status: dict = {"state": "starting"}
+    while True:
+        kind = await probe_health()
+        now = time.time()
+        if kind == "ok":
+            if failing_since is not None:
+                log(f"recovery: healthy again after {now - failing_since:.0f}s")
+            failing_since = None
+            status = {"state": "ok", "since": status.get("since") if status.get("state") == "ok" else now,
+                      "last_step": status.get("last_step"), "last_step_at": status.get("last_step_at")}
+        else:
+            if failing_since is None:
+                failing_since = now
+                log(f"recovery: /health through {BACKEND_HOST}:{BACKEND_PORT} failed ({kind})")
+            step = None
+            if now - failing_since >= RECOVER_AFTER:
+                docker_up, containers_up = await loop.run_in_executor(None, docker_state)
+                step = decide(now, failing_since, docker_up, containers_up, last)
+            status = {"state": "failing", "since": failing_since, "kind": kind,
+                      "last_step": status.get("last_step"), "last_step_at": status.get("last_step_at")}
+            if step:
+                last[step] = now
+                log(f"recovery: {kind} for {now - failing_since:.0f}s, running {step}")
+                rc, out = await loop.run_in_executor(None, take_step, step)
+                log(f"recovery: {step} -> rc={rc} {out}")
+                status.update(last_step=step, last_step_at=now, last_step_rc=rc)
+        status["updated"] = now
+        write_status(status)
+        await asyncio.sleep(RECOVER_EVERY)
 
 
 async def read_request(r: asyncio.StreamReader):
@@ -322,6 +472,10 @@ async def main() -> None:
     if CACHE_FILE:
         load_cache()
         asyncio.ensure_future(refresher())
+    if RECOVER_DIR:
+        log(f"recovery on: probing /health every {RECOVER_EVERY:.0f}s, acting after {RECOVER_AFTER:.0f}s of failure "
+            f"(compose project {COMPOSE_PROJECT} in {RECOVER_DIR})")
+        asyncio.ensure_future(recoverer())
     async with server:
         await server.serve_forever()
 

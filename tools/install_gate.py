@@ -32,6 +32,7 @@ ENV = {
     "GATE_HOLD_SECONDS": "900",
     "GATE_LOG": os.path.join(ROOT, "logs", "gate-native.log"),
     "GATE_MCP_CACHE": os.path.join(ROOT, "logs", "gate-mcp-cache.json"),
+    "GATE_RECOVER_DIR": ROOT,                  # recovery: restart Docker / recreate the containers (gate/gate.py)
 }
 
 
