@@ -248,9 +248,12 @@ def take_step(step: str) -> tuple:
             except OSError as e:
                 return -1, f"{type(e).__name__}: {e}"[:200]
         return -1, "no way to start Docker on this platform"
+    # No --no-build: the Mac's Compose 2.0.0-beta.4 rejects `up --no-build` for a service that has only `build:`
+    # ("invalid service lessons. Must specify either image or build", 2026-10-01). Without it, Compose builds only
+    # when the image is missing, which beats staying down.
     if step == "compose_up":
-        return run([d, "compose", "up", "-d", "--no-build"], 300)
-    return run([d, "compose", "up", "-d", "--no-build", "--force-recreate", "gate", "lessons"], 300)
+        return run([d, "compose", "up", "-d"], 600)
+    return run([d, "compose", "up", "-d", "--force-recreate", "gate", "lessons"], 600)
 
 
 def write_status(doc: dict) -> None:
