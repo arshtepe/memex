@@ -125,8 +125,11 @@ def ensure_headers_helper() -> list[str]:
         os.chmod(backup, 0o600)
         entry["headersHelper"] = helper
         tmp = path + ".tmp-memex"
-        with open(tmp, "w") as fh:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
             json.dump(doc, fh, indent=2)
+        if platform.system() != "Windows":
+            os.chmod(tmp, os.stat(path).st_mode & 0o777 & ~0o077)     # keep it private, as Claude Code writes it
         os.replace(tmp, path)
         out.append(f"headersHelper set on the lessons MCP entry in {path} (backup {os.path.basename(backup)}); "
                    "sessions started from now on send the token")

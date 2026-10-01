@@ -61,6 +61,9 @@ services:
       - LESSONS_USER=artem
       - QDRANT_HOST=qdrant
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
+      # required (the default). LESSONS_LOCAL_TOKEN=optional in .env lets sessions started before ~/.memex/token
+      # existed keep their memory tools; keep it only while such sessions run (auth.local_no_token events show them)
+      - LESSONS_LOCAL_TOKEN=${LESSONS_LOCAL_TOKEN:-required}
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text
       - EMBED_DIMS=768
