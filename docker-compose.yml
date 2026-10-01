@@ -53,9 +53,8 @@ services:
     ports:
       # 8765 is published by `gate` above, which stays up across deploys; here it is reachable only inside the
       # compose network (gate -> lessons:8765).
-      # other devices (plain HTTP, token required for everything, auth.py). Loopback unless LESSONS_DEVICE_BIND opens
-      # it: only needed for a device without its own server (docs/other-devices.md), ideally a Tailscale address.
-      - "${LESSONS_DEVICE_BIND:-127.0.0.1}:8766:8766"
+      # 8766, the device port (plain HTTP, token required), is not published: both machines run their own server and
+      # sync over 8767. A device without its own server needs it opened, see docs/other-devices.md.
       # sync with another memory server (HTTPS, signed requests, pairing by code: tools/pair.py)
       - "${LESSONS_LAN_BIND:-127.0.0.1}:8767:8767"
     environment:

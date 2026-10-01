@@ -16,10 +16,11 @@ Ground rules while you do this:
 
 - A Docker stack: Qdrant (vector store, `127.0.0.1:6333`, every call needs `QDRANT_API_KEY` from `.env`), Ollama
   (embeddings only, `nomic-embed-text`), and the `lessons` server: MCP at `/mcp` plus the HTTP routes the hooks call.
-  Port 8765 is loopback-only and takes this machine's token, `~/.memex/token` (readable only by the user; the hooks
-  and Claude Code's MCP connection send it); it refuses anything a web page sends (an `Origin` header, a foreign
-  `Host`). Port 8766 is for other devices and needs a per-device token; port 8767 is for syncing with a second server
-  (`docs/two-servers.md`). Both stay bound to loopback until opened on purpose.
+  Every call needs a token. Port 8765 is loopback-only and takes this machine's token, `~/.memex/token` (readable
+  only by the user; the hooks, the tools and Claude Code's MCP connection send it). Port 8767 syncs with a second
+  server over HTTPS with signed requests, paired by a one-time code (`docs/two-servers.md`); it stays on loopback
+  until opened on purpose. Port 8766 (plain HTTP, per-device token) is only for a device without its own server and
+  is not published unless you add it (`docs/other-devices.md`).
 - Claude Code hooks (`hooks/`): session start block, per-prompt memory selection, the path guard (coordination
   between sessions and memories delivered at their action), Stop checks, handoff notes on session end.
 - A native gate on `127.0.0.1:8765` (*host*), installed by `tools/install_gate.py`: `gate/gate.py` run outside Docker
@@ -243,7 +244,7 @@ SessionStart, UserPromptSubmit, PreCompact, SessionEnd, Stop, PreToolUse and Pos
 *(host)*, for each device from answer 10:
 
     python3 tools/tokens.py create --name <device>     # prints the token ONCE on stderr/stdout; the user copies it
-    LESSONS_DEVICE_BIND=0.0.0.0 docker compose up -d lessons   # opens 8766 (plain HTTP: prefer a VPN address); put it in .env
+    # publish 8766 on a VPN address with docker-compose.override.yml, see docs/other-devices.md (plain HTTP)
 
 Do not copy the token into the conversation or any file other than the device's token file. `tokens.py revoke --name`
 cuts a device off.
