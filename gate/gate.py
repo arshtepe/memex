@@ -65,6 +65,20 @@ STEP_GAP = {"start_docker": float(os.environ.get("GATE_RECOVER_DOCKER_GAP", "600
 RECOVER_STATUS = os.environ.get("GATE_RECOVER_STATUS", "") or (
     os.path.join(RECOVER_DIR, "logs", "gate-recovery.json") if RECOVER_DIR else "")
 COMPOSE_PROJECT = os.environ.get("GATE_COMPOSE_PROJECT", "") or os.path.basename(RECOVER_DIR)
+# The gate's own calls (handshake copy, health probe) carry this machine's token like any other local caller; callers'
+# requests pass through with their own headers untouched. Unset in the container gate, which only forwards.
+TOKEN_FILE = os.environ.get("GATE_TOKEN_FILE", "")
+
+
+def auth_header() -> str:
+    if not TOKEN_FILE:
+        return ""
+    try:
+        with open(TOKEN_FILE) as fh:
+            token = fh.read().strip()
+    except OSError:
+        return ""
+    return f"Authorization: Bearer {token}\r\n" if token else ""
 
 
 def log(msg: str) -> None:
@@ -123,7 +137,7 @@ def save_cache() -> None:
 async def backend_call(method: str, params: dict | None = None) -> dict | None:
     """One MCP request straight to the backend; its `result`, or None if the backend did not answer it."""
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}).encode()
-    head = (f"POST /mcp HTTP/1.1\r\nHost: gate\r\nContent-Type: application/json\r\n"
+    head = (f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth_header()}Content-Type: application/json\r\n"
             f"Accept: application/json, text/event-stream\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n")
     try:
         r, w = await asyncio.wait_for(asyncio.open_connection(BACKEND_HOST, BACKEND_PORT), 5)
@@ -177,7 +191,7 @@ async def probe_health(timeout: float = 8.0) -> str:
     except (OSError, asyncio.TimeoutError):
         return "refused"
     try:
-        w.write(b"GET /health HTTP/1.1\r\nHost: gate\r\nConnection: close\r\n\r\n")
+        w.write(f"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth_header()}Connection: close\r\n\r\n".encode())
         await w.drain()
         raw = await asyncio.wait_for(r.read(4096), timeout)
     except (OSError, asyncio.TimeoutError):

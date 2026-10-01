@@ -2,7 +2,11 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.19.1
     ports:
-      - "127.0.0.1:6333:6333"   # dashboard at http://localhost:6333/dashboard
+      - "127.0.0.1:6333:6333"   # dashboard at http://localhost:6333/dashboard (asks for the key: QDRANT_API_KEY in .env)
+    environment:
+      # Every call needs the `api-key` header, so neither a local process nor a web page (DNS rebinding) can read the
+      # store. tools/install_gate.py writes the key into .env; the servers and tools/qdrant_key.py read it from there.
+      - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY:?QDRANT_API_KEY missing in .env, run tools/install_gate.py}
     volumes:
       - qdrant_data:/qdrant/storage
     restart: unless-stopped
@@ -56,6 +60,7 @@ services:
     environment:
       - LESSONS_USER=artem
       - QDRANT_HOST=qdrant
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text
       - EMBED_DIMS=768
@@ -106,6 +111,7 @@ services:
       - LESSONS_COLLECTION=lessons_test
       - LESSONS_PERSONAL_MEMORIES=false        # the shipped default; server unit tests toggle it in-process
       - QDRANT_HOST=qdrant
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text
       - EMBED_DIMS=768
@@ -151,6 +157,7 @@ services:
       - LESSONS_USER=test
       - LESSONS_COLLECTION=lessons_test_b
       - QDRANT_HOST=qdrant
+      - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text
       - EMBED_DIMS=768

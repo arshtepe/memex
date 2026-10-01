@@ -10,7 +10,12 @@ The only per-machine part is the starter: a launchd agent on macOS, a logon sche
 must also start at login, since the containers only come back (restart: unless-stopped) once Docker runs; this
 checks that setting and turns it on if it is off.
 
+It also gives this machine its local token: ~/.memex/token, readable only by this user (chmod 600; on Windows an ACL
+with only this user). The hooks, the gate's own calls and Claude Code's MCP connection (headersHelper, set on the
+`lessons` entry of every .claude.json it finds) send it; the server's loopback port asks for it (auth.py).
+
     python3 tools/install_gate.py          # install or refresh; safe to run again
+    python3 tools/install_gate.py --keys   # only the Qdrant key and the local token: run before the first `compose up`
     python3 tools/install_gate.py --check  # report only
 """
 from __future__ import annotations
@@ -23,6 +28,8 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MEMEX = os.path.join(os.path.expanduser("~"), ".memex")
+TOKEN = os.path.join(MEMEX, "token")
 LABEL = "com.lessons-mem0.gate"
 ENV = {
     "GATE_LISTEN": "8765",
@@ -33,6 +40,7 @@ ENV = {
     "GATE_LOG": os.path.join(ROOT, "logs", "gate-native.log"),
     "GATE_MCP_CACHE": os.path.join(ROOT, "logs", "gate-mcp-cache.json"),
     "GATE_RECOVER_DIR": ROOT,                  # recovery: restart Docker / recreate the containers (gate/gate.py)
+    "GATE_TOKEN_FILE": TOKEN,                  # the gate's own calls (handshake copy, health probe) carry the token
 }
 
 
@@ -53,6 +61,74 @@ def ensure_host_port() -> bool:
     with open(path, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     return True
+
+
+def ensure_qdrant_key() -> bool:
+    """QDRANT_API_KEY in .env (see tools/qdrant_key.py). Generated once, never printed."""
+    import secrets
+    path = os.path.join(ROOT, ".env")
+    try:
+        lines = open(path).read().splitlines()
+    except OSError:
+        lines = []
+    if any(l.startswith("QDRANT_API_KEY=") and l.split("=", 1)[1].strip() for l in lines):
+        return False
+    lines = [l for l in lines if not l.startswith("QDRANT_API_KEY=")] + [f"QDRANT_API_KEY={secrets.token_urlsafe(32)}"]
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return True
+
+
+def ensure_token() -> list[str]:
+    """~/.memex/token for this machine, readable only by this user. Prints nothing secret."""
+    os.makedirs(MEMEX, exist_ok=True)
+    out = []
+    if not (os.path.exists(TOKEN) and open(TOKEN).read().strip()):
+        name = "local-" + "".join(c if c.isalnum() or c in "-_." else "-" for c in platform.node().split(".")[0].lower())
+        sh([sys.executable, "tools/tokens.py", "revoke", "--name", name])     # a lost file: retire its old hash
+        r = sh([sys.executable, "tools/tokens.py", "create", "--name", name, "--write-to", TOKEN])
+        out.append(r.stdout.strip() or r.stderr.strip())
+    if platform.system() == "Windows":
+        user = os.environ.get("USERNAME", "")
+        for path in (MEMEX, TOKEN):
+            sh(["icacls", path, "/inheritance:r", "/grant:r", f"{user}:F"])
+    else:
+        os.chmod(MEMEX, 0o700)
+        os.chmod(TOKEN, 0o600)
+    out.append(f"local token: {TOKEN} (only this user can read it)")
+    return out
+
+
+def ensure_headers_helper() -> list[str]:
+    """Point the `lessons` MCP entry of every Claude config at tools/mcp_headers.py, so its connection carries the
+    token. Backs each file up first; changes nothing else in it and never prints it."""
+    python = "/usr/bin/python3" if platform.system() == "Darwin" else sys.executable
+    helper = f'"{python}" "{os.path.join(ROOT, "tools", "mcp_headers.py")}"'
+    home = os.path.expanduser("~")
+    files = [os.path.join(home, ".claude.json")]
+    files += [os.path.join(home, d, ".claude.json") for d in sorted(os.listdir(home)) if d.startswith(".claude-")]
+    out = []
+    for path in files:
+        try:
+            doc = json.load(open(path))
+        except (OSError, ValueError):
+            continue
+        entry = (doc.get("mcpServers") or {}).get("lessons")
+        if not isinstance(entry, dict) or entry.get("type") != "http" or entry.get("headersHelper") == helper:
+            continue
+        backup = f"{path}.bak-memex-{time.strftime('%Y%m%d%H%M%S')}"
+        with open(backup, "w") as fh:
+            fh.write(open(path).read())
+        os.chmod(backup, 0o600)
+        entry["headersHelper"] = helper
+        tmp = path + ".tmp-memex"
+        with open(tmp, "w") as fh:
+            json.dump(doc, fh, indent=2)
+        os.replace(tmp, path)
+        out.append(f"headersHelper set on the lessons MCP entry in {path} (backup {os.path.basename(backup)}); "
+                   "sessions started from now on send the token")
+    return out
 
 
 def plist(python: str) -> str:
@@ -143,9 +219,18 @@ def install_windows() -> list[str]:
 def main() -> int:
     check = "--check" in sys.argv
     report = []
+    if "--keys" in sys.argv:
+        report.append(".env: QDRANT_API_KEY added" if ensure_qdrant_key() else ".env: QDRANT_API_KEY present")
+        print("\n".join(report + ensure_token()))
+        return 0
     if not check:
         if ensure_host_port():
             report.append(".env: GATE_HOST_PORT=8764 added")
+        if ensure_qdrant_key():
+            sh(["docker", "compose", "up", "-d", "qdrant", "lessons"])     # both pick up the new key together
+            report.append(".env: QDRANT_API_KEY added; qdrant and lessons recreated with it")
+        report += ensure_token()
+        report += ensure_headers_helper()
         report += install_mac() if platform.system() == "Darwin" else install_windows()
         for _ in range(30):
             if listening(8765):

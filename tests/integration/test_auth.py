@@ -1,4 +1,5 @@
-"""The LAN port requires a device token for everything; the trusted (loopback) port keeps working without one.
+"""The LAN port requires a device token for everything; the trusted (loopback) port keeps working without one (the
+test server runs LESSONS_LOCAL_TOKEN=optional) but refuses what a web page sends.
 Every route the app actually registers is probed, not a hand-written list, so a new route cannot slip through."""
 from __future__ import annotations
 
@@ -89,6 +90,11 @@ class LanPort(unittest.TestCase):
         self.assertEqual(call(api.BASE, "GET", "/presence")[0], 200)
         code, body = call(api.BASE, "GET", "/health")
         self.assertIn("points", json.loads(body))
+
+    def test_trusted_port_refuses_what_a_web_page_sends(self):
+        self.assertEqual(call(api.BASE, "GET", "/presence", headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(call(api.BASE, "POST", "/mcp", body={}, headers={"Origin": "null", "Content-Type": "text/plain"})[0], 403)
+        self.assertEqual(call(api.BASE, "GET", "/presence", headers={"Host": "evil.example"})[0], 403, "DNS rebinding")
 
     def test_websocket_upgrade_is_refused_without_a_token(self):
         code, _ = call(api.LAN, "GET", "/mcp", headers={"Connection": "Upgrade", "Upgrade": "websocket",

@@ -28,6 +28,8 @@ import urllib.request
 HOME = os.path.expanduser("~")
 ROOT = os.path.join(HOME, ".claude", "lessons-mem0")
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import qdrant_key  # noqa: E402
 SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")
 PROJECTS = os.path.join(HOME, ".claude", "projects")
 REPORTS = os.path.join(ROOT, "reports")
@@ -51,7 +53,8 @@ MACHINE_TURN = re.compile(r"^\s*<(task-notification|ci-monitor-event|system-remi
 def http_json(url: str, body: dict | None = None, timeout: float = 20.0):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data,
-                                 headers={"Content-Type": "application/json"} if data else {})
+                                 headers={**({"Content-Type": "application/json"} if data else {}),
+                                          **(qdrant_key.headers() if url.startswith(QDRANT) else {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode())
 

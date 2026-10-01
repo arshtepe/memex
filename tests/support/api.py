@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -14,6 +15,9 @@ BASE = os.environ.get("LESSONS_TEST_SERVER", "http://127.0.0.1:18765")
 LAN = "http://127.0.0.1:18766"                     # the test server's token-required port
 TOKENS = {"dev-a": "test-token-dev-a-not-a-secret-0000000000000000", "dev-b": "test-token-dev-b-not-a-secret-1111111111111111"}
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tools"))
+import qdrant_key  # noqa: E402
+QDRANT_HEADERS = qdrant_key.headers({"Content-Type": "application/json"})
 COLLECTION = "lessons_test"
 CONTAINER = "lessons-mem0_lessons-test_1"
 # the second test server, for replication tests (tests/integration/test_sync.py)
@@ -91,7 +95,7 @@ def reset_store(collection: str = COLLECTION, container: str = CONTAINER, base: 
     body = json.dumps({"filter": {"must": [{"is_empty": {"key": "__never_set__"}}]}}).encode()
     try:
         urllib.request.urlopen(urllib.request.Request(f"{QDRANT}/collections/{collection}/points/delete?wait=true",
-                                                      data=body, headers={"Content-Type": "application/json"}), timeout=20).read()
+                                                      data=body, headers=QDRANT_HEADERS), timeout=20).read()
     except urllib.error.HTTPError as e:
         if e.code != 404:                         # no collection yet is fine: the server creates it
             raise
@@ -105,7 +109,7 @@ def reset_store(collection: str = COLLECTION, container: str = CONTAINER, base: 
 def count_points(collection: str = COLLECTION) -> int:
     body = json.dumps({"exact": True}).encode()
     r = json.loads(urllib.request.urlopen(urllib.request.Request(f"{QDRANT}/collections/{collection}/points/count", data=body,
-                                                                headers={"Content-Type": "application/json"}), timeout=10).read())
+                                                                headers=QDRANT_HEADERS), timeout=10).read())
     return r["result"]["count"]
 
 
@@ -113,5 +117,5 @@ def point(mem: str, collection: str = COLLECTION) -> dict | None:
     """One memory's stored payload, straight from Qdrant, or None."""
     body = json.dumps({"ids": [mem], "with_payload": True}).encode()
     r = json.loads(urllib.request.urlopen(urllib.request.Request(f"{QDRANT}/collections/{collection}/points", data=body,
-                                                                headers={"Content-Type": "application/json"}), timeout=10).read())
+                                                                headers=QDRANT_HEADERS), timeout=10).read())
     return r["result"][0]["payload"] if r["result"] else None

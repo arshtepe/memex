@@ -14,9 +14,11 @@ Ground rules while you do this:
 
 ## What you are installing
 
-- A Docker stack: Qdrant (vector store, `127.0.0.1:6333`), Ollama (embeddings only, `nomic-embed-text`), and the
-  `lessons` server: MCP at `/mcp` plus the HTTP routes the hooks call. Port 8765 is loopback-only and needs no token;
-  port 8766 is for other devices and needs a per-device token; port 8767 is for syncing with a second server
+- A Docker stack: Qdrant (vector store, `127.0.0.1:6333`, every call needs `QDRANT_API_KEY` from `.env`), Ollama
+  (embeddings only, `nomic-embed-text`), and the `lessons` server: MCP at `/mcp` plus the HTTP routes the hooks call.
+  Port 8765 is loopback-only and takes this machine's token, `~/.memex/token` (readable only by the user; the hooks
+  and Claude Code's MCP connection send it); it refuses anything a web page sends (an `Origin` header, a foreign
+  `Host`). Port 8766 is for other devices and needs a per-device token; port 8767 is for syncing with a second server
   (`docs/two-servers.md`). Both stay bound to loopback until opened on purpose.
 - Claude Code hooks (`hooks/`): session start block, per-prompt memory selection, the path guard (coordination
   between sessions and memories delivered at their action), Stop checks, handoff notes on session end.
@@ -174,6 +176,7 @@ prints nothing, and `docker compose config --quiet` succeeds.
 ## 5. Start the server *(host)*
 
     cd ~/.claude/lessons-mem0
+    python3 tools/install_gate.py --keys  # Qdrant's key into .env and this machine's token into ~/.memex/token
     docker compose up -d --build          # first run pulls images and the embedding model (a few hundred MB)
     for i in $(seq 1 120); do curl -sf localhost:8765/health >/dev/null && break; sleep 2; done
     curl -s localhost:8765/health
@@ -186,7 +189,8 @@ Then install the native gate (it moves the container gate to 8764 and takes 8765
     python3 tools/install_gate.py          # safe to rerun; --check only reports
 
 Check: it prints `127.0.0.1:8765 answers; container gate on 8764 answers`, and `logs/gate-native.log` ends with
-`recovery on: ...` and `backend answers MCP`.
+`recovery on: ...` and `backend answers MCP`. It also sets `headersHelper` on the `lessons` MCP entry of every
+`.claude.json` it finds (run it again after section 6 adds the entry), so the MCP connection sends the token.
 
 Migrating memories (answer 3): on the OLD host, stop the stack and archive the Qdrant volume; on this host, restore
 it into the same volume name before `docker compose up`, keeping `LESSONS_USER` identical:
@@ -211,6 +215,7 @@ each entry, keep the user's own hooks, do not duplicate an entry that is already
 
     # host (and any session on the host)
     CLAUDE_CONFIG_DIR=<dir or unset> claude mcp add --transport http --scope user lessons http://127.0.0.1:8765/mcp
+    python3 tools/install_gate.py           # adds the headersHelper that sends ~/.memex/token to that entry
 
 On a *client*, edit `.claude.json` directly so no token is written into it (the helper reads the token file):
 

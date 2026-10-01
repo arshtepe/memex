@@ -111,7 +111,7 @@ tools/deploy.sh                       # later changes: full test suite, then reb
 docker compose down                   # add -v to wipe everything
 ```
 
-Qdrant dashboard: http://localhost:6333/dashboard
+Qdrant dashboard: http://localhost:6333/dashboard (it asks for the API key: `QDRANT_API_KEY` in `.env`)
 
 ## Tuning (server.py)
 

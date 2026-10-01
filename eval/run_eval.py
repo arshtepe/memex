@@ -31,6 +31,8 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+import qdrant_key  # noqa: E402
 
 def canonical_prompt() -> str | None:
     """The production prompt, imported rather than copied: a divergence here is how the scope-filter bug
@@ -61,7 +63,8 @@ def post(url: str, body: dict, headers: dict | None = None, timeout: float = 900
 def build_index(trigger_chars: int, rule_chars: int) -> tuple[str, int]:
     """Uses the production builder when it can be imported. A hand-rolled copy here once omitted the
     scope field while the prompt talked about scope, and the eval passed a case production failed."""
-    pts = post(f"{QDRANT}/collections/lessons/points/scroll", {"limit": 1000, "with_payload": True})["result"]["points"]
+    pts = post(f"{QDRANT}/collections/lessons/points/scroll", {"limit": 1000, "with_payload": True},
+               headers=qdrant_key.headers())["result"]["points"]
     rows = [{"id": p["id"], **p["payload"]} for p in pts]
     try:
         sys.path.insert(0, ROOT)

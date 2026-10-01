@@ -48,6 +48,8 @@ CORRECTION = re.compile(r"\b(you should (already )?know|should know|are you sure
                         r"i told you|i asked)\b", re.I)
 SERVER = os.environ.get("LESSONS_SERVER", "http://127.0.0.1:8765")
 QDRANT = os.environ.get("LESSONS_QDRANT", "http://127.0.0.1:6333")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import qdrant_key  # noqa: E402
 LLM_URL = os.environ.get("LESSONS_JUDGE_URL") or __import__("selector").lm_studio_url()
 LLM_MODEL = os.environ.get("LESSONS_JUDGE_MODEL", "qwen/qwen3.8-27b")
 KEY_FILE = os.path.join(ROOT, ".llm_key")
@@ -159,7 +161,8 @@ def norm(t: str) -> str:
 
 def memories() -> dict:
     body = json.dumps({"limit": 2000, "with_payload": True}).encode()
-    req = urllib.request.Request(f"{QDRANT}/collections/lessons/points/scroll", data=body, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(f"{QDRANT}/collections/lessons/points/scroll", data=body,
+                                 headers=qdrant_key.headers({"Content-Type": "application/json"}))
     pts = json.load(urllib.request.urlopen(req, timeout=20))["result"]["points"]
     return {p["id"][:8]: p["payload"] for p in pts}
 

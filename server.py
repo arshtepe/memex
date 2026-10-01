@@ -48,6 +48,8 @@ CONFIG = {
         "config": {
             "host": os.environ.get("QDRANT_HOST", "qdrant"),
             "port": int(os.environ.get("QDRANT_PORT", "6333")),
+            "api_key": os.environ.get("QDRANT_API_KEY") or None,      # Qdrant requires it (tools/qdrant_key.py)
+            "https": False,                                          # inside the compose network; the key alone
             "collection_name": COLLECTION,
             "embedding_model_dims": EMBED_DIMS,
         },

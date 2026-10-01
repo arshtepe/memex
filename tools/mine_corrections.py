@@ -87,7 +87,7 @@ def main() -> int:
     mems = {}
     body = json.dumps({"limit": 3000, "with_payload": True}).encode()
     for p in json.load(urllib.request.urlopen(urllib.request.Request(f"{J.QDRANT}/collections/lessons/points/scroll", data=body,
-                                                                    headers={"Content-Type": "application/json"}), timeout=30))["result"]["points"]:
+                                                                    headers=J.qdrant_key.headers({"Content-Type": "application/json"})), timeout=30))["result"]["points"]:
         if p["payload"].get("kind") != "note":
             mems[p["id"][:8]] = p["payload"]
     cands = [t for t in turns(files[0], a.since) if PREFILTER.search(t["human"])][: a.limit]

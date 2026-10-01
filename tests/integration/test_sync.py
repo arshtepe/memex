@@ -52,7 +52,7 @@ def on_b(mem):
 def vector(mem, collection):
     body = json.dumps({"ids": [mem], "with_vector": True}).encode()
     r = json.loads(urllib.request.urlopen(urllib.request.Request(f"{api.QDRANT}/collections/{collection}/points", data=body,
-                                                                headers={"Content-Type": "application/json"}), timeout=10).read())
+                                                                headers=api.QDRANT_HEADERS), timeout=10).read())
     return [round(x, 5) for x in r["result"][0]["vector"]]
 
 
