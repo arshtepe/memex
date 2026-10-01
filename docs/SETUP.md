@@ -40,7 +40,37 @@ the LAN. Two hosts can also sync with each other, each keeping a full copy (`doc
 
 ## 1. Ask the user first
 
-Ask these in one message, grouped, and wait for the answers. Offer the default in brackets so a short reply works.
+The user is not expected to know any of the technical parts. Ask in plain words, in one short message, and wait for
+the reply:
+
+- Everyday language only: no ports, Docker, tokens, scopes, config dirs or model ids. Say "your computer", "the AI
+  that picks memories", "your past Claude chats".
+- One line per question, with the default in brackets, so "defaults" or "1 yes, 3 no" is a full answer.
+- Do not ask what you can find out yourself. Look first, then only confirm: which Claude accounts and config dirs
+  exist (5), whether hooks or a CLAUDE.md are already there (6), which projects and organisations their git remotes
+  show (7, propose the mapping), whether the repo is already cloned (2). Development tooling (14) defaults to yes
+  without asking; the daily review (12) stays off unless they ask for it.
+- Ask a follow-up only when an answer needs one (an address, a model, an old computer to copy from), again in one
+  short message.
+
+Send roughly this, adjusted to what you already found:
+
+> Before I set up memory for Claude, a few quick questions. Reply "defaults" to take what's in brackets.
+>
+> A. Should this computer keep the memory, or connect to another computer that already has it? [this one keeps it]
+> B. Start fresh, or bring memories over from another computer? [fresh]
+> C. Memory works better when an AI picks the right notes for each message. Use one running on this computer
+>    (private, needs a strong graphics card), a paid online one (a small cost per message), or none for now? [none for now]
+> D. Should it also remember personal things (family, health, money, home), or only work and projects? [only work]
+> E. Is there another computer of yours that should share the same memory? [no]
+> F. Can I look through your past Claude chats on this computer for times you corrected Claude, and suggest notes
+>    from them? You approve each one. [yes, last 30 days]
+> G. What name should Claude use for you? [your first name]
+
+How the replies map to the decisions below: A is 1 (and 10), B is 3, C is 4, D is 13, E is 11, F is 15, G is 6.
+Workspace pool (9) and coordination policy (8) keep their defaults unless the user brings them up.
+
+### What each answer decides (for you, not for the user)
 
 1. **Role.** Is this machine the host that runs the server, or a client that connects to an existing host? If a
    client: the host's LAN address, and the device name to use (e.g. `macbook-air`).
