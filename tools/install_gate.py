@@ -134,8 +134,11 @@ def ensure_token() -> list[str]:
         out.append(r.stdout.strip() or r.stderr.strip())
     if platform.system() == "Windows":
         user = os.environ.get("USERNAME", "")
-        for path in (MEMEX, TOKEN):
-            sh(["icacls", path, "/inheritance:r", "/grant:r", f"{user}:F"])
+        # The folder: this user and SYSTEM, inherited by everything in it (the repo and workspaces live here, and
+        # Docker Desktop and the gate run unelevated, so a folder left to Administrators only cannot be read). The
+        # token: this user alone.
+        sh(["icacls", MEMEX, "/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F", "SYSTEM:(OI)(CI)F"])
+        sh(["icacls", TOKEN, "/inheritance:r", "/grant:r", f"{user}:F"])
     else:
         os.chmod(MEMEX, 0o700)
         os.chmod(TOKEN, 0o600)
