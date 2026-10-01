@@ -40,8 +40,15 @@ the LAN. Two hosts can also sync with each other, each keeping a full copy (`doc
 
 ## 1. Ask the user first
 
-The user is not expected to know any of the technical parts. Ask in plain words, in one short message, and wait for
-the reply:
+The user is not expected to know any of the technical parts, and is not asked about them. Decide and set up all of
+it yourself, with the defaults in this guide: ports and free ports, Docker and the containers, tokens and keys,
+addresses, scopes, which model picks memories and how it is reached. For answer C: with "on this computer", find a
+local model server yourself (LM Studio, Ollama) and pick a model it has loaded; with "online", use Anthropic and
+`claude-sonnet-5-5` (check the current id), and only ask the user to put their API key into the key file. The one
+thing to ask before doing is installing software, and then in one plain sentence ("I need to install Docker
+Desktop, the program that runs the memory server. OK?").
+
+Ask only the questions below, in plain words, in one short message, and wait for the reply:
 
 - Everyday language only: no ports, Docker, tokens, scopes, config dirs or model ids. Say "your computer", "the AI
   that picks memories", "your past Claude chats".
