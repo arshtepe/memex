@@ -241,3 +241,44 @@ class VolatileSweep(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SyncPort(unittest.TestCase):
+    """tools/install_gate.py publishes the sync port only on a machine that syncs."""
+
+    def setUp(self):
+        import importlib
+        import tempfile
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        self.ig = importlib.import_module("install_gate")
+        self.dir = tempfile.mkdtemp()
+        self.saved = self.ig.ROOT, self.ig.OVERRIDE
+        self.ig.ROOT, self.ig.OVERRIDE = self.dir, os.path.join(self.dir, "docker-compose.override.yml")
+
+    def tearDown(self):
+        self.ig.ROOT, self.ig.OVERRIDE = self.saved
+
+    def env(self, text):
+        with open(os.path.join(self.dir, ".env"), "w") as fh:
+            fh.write(text)
+
+    def test_off_by_default_publishes_nothing(self):
+        self.env("GATE_HOST_PORT=8764\n")
+        self.assertEqual(self.ig.ensure_sync_port(), [])
+        self.assertFalse(os.path.exists(self.ig.OVERRIDE))
+
+    def test_on_publishes_then_off_removes(self):
+        self.env("LESSONS_SYNC=on\nLESSONS_LAN_BIND=100.64.0.9\n")
+        self.assertTrue(self.ig.ensure_sync_port())
+        self.assertIn("8767:8767", open(self.ig.OVERRIDE).read())
+        self.assertEqual(self.ig.ensure_sync_port(), [], "nothing to do the second time")
+        self.env("LESSONS_SYNC=off\n")
+        self.assertTrue(self.ig.ensure_sync_port())
+        self.assertFalse(os.path.exists(self.ig.OVERRIDE))
+
+    def test_a_users_own_override_is_left_alone(self):
+        self.env("LESSONS_SYNC=off\n")
+        with open(self.ig.OVERRIDE, "w") as fh:
+            fh.write("services: {}\n")
+        self.assertEqual(self.ig.ensure_sync_port(), [])
+        self.assertTrue(os.path.exists(self.ig.OVERRIDE))

@@ -28,6 +28,10 @@ MAX_FAILS = int(os.environ.get("LESSONS_PAIR_MAX_FAILS", "5"))
 LOCK_WINDOW_S = float(os.environ.get("LESSONS_PAIR_LOCK_S", "600"))
 PBKDF2_ROUNDS = int(os.environ.get("LESSONS_PAIR_PBKDF2_ROUNDS", "300000"))
 MAX_SKEW_S = 300
+# Sync is off unless the user asked for a second machine (docs/two-servers.md). Off: no sync listener, no pairing, no
+# outgoing sync, and docker-compose publishes no sync port, so a single-computer install has nothing reachable from
+# outside the machine. Writes are still recorded (memory_sync.SyncedMemory), so turning it on later catches up.
+ENABLED = os.environ.get("LESSONS_SYNC", "off").strip().lower() in ("on", "1", "true", "yes")
 CODE_ALNUM = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz"     # no 0 O o 1 I l
 CODE_SPECIAL = "#$%*+=?@"
 

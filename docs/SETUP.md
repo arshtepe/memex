@@ -123,7 +123,9 @@ Workspace pool (9) and coordination policy (8) keep their defaults unless the us
     the network trusted, or should they connect over a VPN such as Tailscale (the LAN port is plain HTTP)?
 11. **A second server** *(host)*. Should this machine keep its own full copy and sync with another host (e.g. a Mac
     and a PC, each working when the other is off)? If yes, follow `docs/two-servers.md` after section 6 instead of
-    making one machine a client of the other. The names for both machines and their LAN addresses.
+    making one machine a client of the other. The names for both machines and their LAN addresses. With no, leave
+    sync off (the default, `LESSONS_SYNC=off`): the server then has no sync port and nothing reachable from outside
+    this computer.
 12. **Daily review** [no]. Schedule the daily memory review in the Claude desktop app? It runs a full Claude
     session every day on that account: measured 2026-09 at about 1 to 1.5M weighted tokens a run (2 to 5% of a busy
     day). The store already catches most of what it fixed at write time (similar memories are shown when a session

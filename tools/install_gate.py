@@ -121,6 +121,41 @@ def ensure_qdrant_key() -> bool:
     return True
 
 
+OVERRIDE = os.path.join(ROOT, "docker-compose.override.yml")
+OVERRIDE_BODY = """# Written by tools/install_gate.py because .env has LESSONS_SYNC=on: publishes the sync port (HTTPS, signed requests,
+# paired by code) on LESSONS_LAN_BIND, the Tailscale address. Removed again when sync is off.
+services:
+  lessons:
+    ports:
+      - "${LESSONS_LAN_BIND:-127.0.0.1}:8767:8767"
+"""
+
+
+def env_value(key: str) -> str:
+    try:
+        for line in open(os.path.join(ROOT, ".env")):
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def ensure_sync_port() -> list[str]:
+    """docker-compose.override.yml publishes 8767 only when LESSONS_SYNC=on; a single-computer install publishes nothing
+    beyond loopback. Returns what changed (the lessons container must be recreated for it)."""
+    on = env_value("LESSONS_SYNC").lower() in ("on", "1", "true", "yes")
+    current = open(OVERRIDE).read() if os.path.exists(OVERRIDE) else None
+    if on and current != OVERRIDE_BODY:
+        with open(OVERRIDE, "w") as fh:
+            fh.write(OVERRIDE_BODY)
+        return [f"sync on: port 8767 published on {env_value('LESSONS_LAN_BIND') or '127.0.0.1'} (docker-compose.override.yml)"]
+    if not on and current is not None and current.startswith("# Written by tools/install_gate.py"):
+        os.remove(OVERRIDE)
+        return ["sync off: docker-compose.override.yml removed, no sync port"]
+    return []
+
+
 def ensure_token() -> list[str]:
     """~/.memex/token for this machine, readable only by this user. Prints nothing secret."""
     if platform.system() != "Windows" and os.path.exists(os.path.join(ROOT, ".env")):
@@ -281,6 +316,10 @@ def main() -> int:
             report.append(".env: QDRANT_API_KEY added; qdrant and lessons recreated with it")
         report += ensure_token()
         report += ensure_headers_helper()
+        sync = ensure_sync_port()
+        if sync:
+            sh(["docker", "compose", "up", "-d", "lessons"])
+            report += sync
         report += install_mac() if platform.system() == "Darwin" else install_windows()
         for _ in range(30):
             if listening(8765):

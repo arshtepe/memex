@@ -41,11 +41,17 @@ def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
         except Exception:  # noqa: BLE001
             return {}
 
+    def sync_off() -> Response:
+        return JSONResponse({"error": "sync is off on this machine: set LESSONS_SYNC=on in .env, then run "
+                                      "python3 tools/install_gate.py (docs/two-servers.md)"}, status_code=409)
+
     @mcp.custom_route("/sync/code", methods=["GET"])
     async def sync_code(request: Request) -> Response:
         """The pairing code to type on the other machine (60 seconds, one use)."""
         if not trusted(request):
             return local_only()
+        if not transport.ENABLED:
+            return sync_off()
         try:
             return JSONResponse(await asyncio.to_thread(transport.current_code))
         except ValueError as e:
@@ -56,6 +62,8 @@ def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
         """Pair with another server using the code it shows: {url, my_url, code}."""
         if not trusted(request):
             return local_only()
+        if not transport.ENABLED:
+            return sync_off()
         b = await body_json(request)
 
         def post(url, path, body):

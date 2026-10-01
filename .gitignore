@@ -24,3 +24,4 @@ secrets/
 logs-test-b/
 config/selector/models.json
 .last_image_sha
+docker-compose.override.yml

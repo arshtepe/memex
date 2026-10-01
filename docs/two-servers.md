@@ -37,12 +37,16 @@ network, but a VPN keeps the ports off it.
 On EACH machine, after it runs as a host (docs/SETUP.md sections 2 to 6, including `tools/install_gate.py`: each
 machine runs its own native gate on 8765, which also repairs that machine's Docker when it breaks):
 
-1. In `.env` next to docker-compose.yml, set a unique name and open the ports to the LAN:
+1. In `.env` next to docker-compose.yml, turn sync on, set a unique name and the address the sync port listens on
+   (this machine's Tailscale address; 0.0.0.0 only on a trusted network):
 
+       LESSONS_SYNC=on
        LESSONS_DEVICE_NAME=<this machine's name>
-       LESSONS_LAN_BIND=0.0.0.0
+       LESSONS_LAN_BIND=<this machine's Tailscale IP>
 
-   Pick the name once: it is written into every operation this machine creates. Then `docker compose up -d lessons`.
+   Pick the name once: it is written into every operation this machine creates. Then `python3 tools/install_gate.py`:
+   it publishes the sync port (docker-compose.override.yml) and recreates the server. Sync is off on a fresh install,
+   with no sync port at all.
    Check: `python3 tools/pair.py status` prints `this server: '<name>'`.
 2. Allow inbound TCP 8767 from the LAN. macOS: allow Docker when the firewall asks. Windows (Docker Desktop, WSL2),
    in an admin PowerShell: `New-NetFirewallRule -DisplayName "lessons sync" -Direction Inbound -Protocol TCP

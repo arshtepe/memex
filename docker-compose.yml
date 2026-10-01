@@ -55,8 +55,8 @@ services:
       # compose network (gate -> lessons:8765).
       # 8766, the device port (plain HTTP, token required), is not published: both machines run their own server and
       # sync over 8767. A device without its own server needs it opened, see docs/other-devices.md.
-      # sync with another memory server (HTTPS, signed requests, pairing by code: tools/pair.py)
-      - "${LESSONS_LAN_BIND:-127.0.0.1}:8767:8767"
+      # 8767, sync with another memory server (HTTPS, signed, paired by code), is published only on a machine that syncs:
+      # tools/install_gate.py writes docker-compose.override.yml for it when .env has LESSONS_SYNC=on.
     environment:
       - LESSONS_USER=artem
       - QDRANT_HOST=qdrant
@@ -64,6 +64,7 @@ services:
       # required (the default). LESSONS_LOCAL_TOKEN=optional in .env lets sessions started before ~/.memex/token
       # existed keep their memory tools; keep it only while such sessions run (auth.local_no_token events show them)
       - LESSONS_LOCAL_TOKEN=${LESSONS_LOCAL_TOKEN:-required}
+      - LESSONS_SYNC=${LESSONS_SYNC:-off}                # on only where a second machine shares the memory
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text
       - EMBED_DIMS=768
@@ -116,6 +117,7 @@ services:
       - QDRANT_HOST=qdrant
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - LESSONS_LOCAL_TOKEN=optional       # the tests call the trusted port without a token
+      - LESSONS_SYNC=on                    # the replication tests pair this server with lessons-test-b
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text
       - EMBED_DIMS=768
@@ -163,6 +165,7 @@ services:
       - QDRANT_HOST=qdrant
       - QDRANT_API_KEY=${QDRANT_API_KEY:-}
       - LESSONS_LOCAL_TOKEN=optional
+      - LESSONS_SYNC=on
       - OLLAMA_URL=http://ollama:11434
       - EMBED_MODEL=nomic-embed-text
       - EMBED_DIMS=768

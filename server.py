@@ -2652,18 +2652,23 @@ if __name__ == "__main__":
         sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sk.bind(("0.0.0.0", p))
         socks.append(sk)
-    # sync between servers: identity and certificate, the worker, and the first-run baseline of existing memories
-    ident = memory_sync.start(events.emit)
-    tls_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    tls_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    tls_sock.bind(("0.0.0.0", SYNC_PORT))
-    log.info("sync as node %s on https port %d (certificate %s)", ident["node"], SYNC_PORT, ident["fingerprint"][:16])
+    # sync between servers, only when LESSONS_SYNC=on (sync/transport.py): identity and certificate, the worker, the
+    # first-run baseline of existing memories, and the HTTPS sync port. Off, none of it runs and nothing listens.
+    from sync import transport
+    servers = [uvicorn.Server(uvicorn.Config(app, log_level="info")).serve(sockets=socks)]
+    if transport.ENABLED:
+        ident = memory_sync.start(events.emit)
+        tls_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        tls_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        tls_sock.bind(("0.0.0.0", SYNC_PORT))
+        log.info("sync as node %s on https port %d (certificate %s)", ident["node"], SYNC_PORT, ident["fingerprint"][:16])
+        servers.append(uvicorn.Server(uvicorn.Config(app, log_level="info", lifespan="off", ssl_certfile=ident["cert"],
+                                                     ssl_keyfile=ident["key"])).serve(sockets=[tls_sock]))
+    else:
+        log.info("sync is off (LESSONS_SYNC); no sync port")
 
     async def serve():
-        # one app on three sockets; the port a request came in on decides what it may do (auth.py)
-        plain = uvicorn.Server(uvicorn.Config(app, log_level="info"))
-        tls = uvicorn.Server(uvicorn.Config(app, log_level="info", lifespan="off",
-                                            ssl_certfile=ident["cert"], ssl_keyfile=ident["key"]))
-        await asyncio.gather(plain.serve(sockets=socks), tls.serve(sockets=[tls_sock]))
+        # one app on two or three sockets; the port a request came in on decides what it may do (auth.py)
+        await asyncio.gather(*servers)
 
     asyncio.run(serve())
