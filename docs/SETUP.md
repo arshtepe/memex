@@ -80,7 +80,7 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
 8. **Coordination policy.** Repos where work is strictly one branch per checkout [none], and shared machine
    resources sessions must take turns on (a GPU, a device) [`gpu`, `lan-llm`].
 9. **Workspace pool** (optional). Should sessions be able to take or clone their own checkouts under
-   `~/automation-space`? Which repos (remote URL, default branch, existing checkouts to reuse, clone limit)?
+   `~/.memex/workspaces`? Which repos (remote URL, default branch, existing checkouts to reuse, clone limit)?
 10. **Other devices** *(host)*. Will other machines use this server over the LAN? Their names (one token each). Is
     the network trusted, or should they connect over a VPN such as Tailscale (the LAN port is plain HTTP)?
 11. **A second server** *(host)*. Should this machine keep its own full copy and sync with another host (e.g. a Mac
@@ -166,7 +166,7 @@ Edit only what the answers require.
 - `scopes.json`: `remotes` from answer 7 (first match wins, owner prefixes like `SpeechifyInc/`), `repo_aliases`
   for renamed scopes, `paths` for folders without a remote.
 - `policy.json`: repos from answer 8 that are `per_branch`. `resources.json`: resources from answer 8.
-- `~/automation-space/config.json` (answer 9): copy `config/automation-space.config.json` and replace the repos.
+- `~/.memex/workspaces/config.json` (answer 9): copy `config/workspaces.config.json` and replace the repos.
 
 Check: `python3 -c "import json;[json.load(open(f)) for f in ('scopes.json','policy.json','resources.json')]"`
 prints nothing, and `docker compose config --quiet` succeeds.

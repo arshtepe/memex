@@ -9,11 +9,12 @@
 Where it looks, in order:
   1. a free checkout already on the requested branch (no switch needed)
   2. a free checkout from the repo's configured pool (e.g. ~/Projects/speechify/agents/platform/N)
-  3. a free clone already in ~/automation-space/<repo>/
+  3. a free clone already in ~/.memex/workspaces/<repo>/
   4. a new clone there, up to max_clones
 "Free" means no other session is working in or claiming it, and no uncommitted tracked changes (someone's
 unfinished work). The checkout is reserved on the server BEFORE any git command runs, atomically, so two
-sessions asking at the same moment never get the same one. Config: ~/automation-space/config.json.
+sessions asking at the same moment never get the same one. Config: ~/.memex/workspaces/config.json
+(MEMEX_WORKSPACES_CONFIG overrides it).
 """
 from __future__ import annotations
 
@@ -29,10 +30,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import server_auth  # noqa: E402  adds this device's token to memory-server requests
 
 SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
-DEFAULT_CONFIG = os.path.expanduser("~/automation-space/config.json")
+DEFAULT_CONFIG = os.path.expanduser("~/.memex/workspaces/config.json")
 DEFAULT_SPEC = {
     "_comment": "Checkouts Claude sessions may use for work. pool: existing checkouts sessions may take when nobody is working in them and they have no uncommitted changes. New clones go to <base>/<repo>/<n>, at most max_clones per repo. clone_args like --filter=blob:none keep big monorepos light. setup: commands run once in a fresh clone.",
-    "base": "~/automation-space",
+    "base": "~/.memex/workspaces",
     "repos": {
         "platform": {"remote": "git@github.com:SpeechifyInc/platform.git", "default_branch": "main",
                      "pool": ["~/Projects/speechify/agents/platform/1/platform", "~/Projects/speechify/agents/platform/2/platform"],
@@ -219,7 +220,7 @@ def cmd_init(a, cfg_path) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", default=os.environ.get("AUTOMATION_SPACE_CONFIG", DEFAULT_CONFIG))
+    ap.add_argument("--config", default=os.environ.get("MEMEX_WORKSPACES_CONFIG") or os.environ.get("AUTOMATION_SPACE_CONFIG") or DEFAULT_CONFIG)
     sub = ap.add_subparsers(dest="cmd", required=True)
     q = sub.add_parser("acquire")
     q.add_argument("--repo", required=True)

@@ -72,8 +72,8 @@ id and who else is active, where, and on what.
 - Need your own checkout (a new task on its own branch, or the one here is busy)? Do not switch someone
   else's. Run `python3 ~/.claude/lessons-mem0/tools/workspace.py acquire --repo <platform|wynwallet-app>
   --branch <branch> --session <your id> --purpose "<task>"`: it hands you a free checkout (reusing an idle one,
-  or cloning into ~/automation-space), reserves it, and prints the path to work in. `workspace.py release` when
-  done. Repos and limits are in ~/automation-space/config.json.
+  or cloning into ~/.memex/workspaces), reserves it, and prints the path to work in. `workspace.py release` when
+  done. Repos and limits are in ~/.memex/workspaces/config.json.
 - Before a branch switch, rebase or pull, `checkout_status(path)` says whether anyone would be disrupted.
   `path_lock` is a shared claim ("I'm on services/llm for PLA-11912"); `exclusive=true` only when truly needed.
   Keep your line current with `status_set(session, "...")`.

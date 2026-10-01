@@ -1,6 +1,6 @@
 {
   "_comment": "Checkouts Claude sessions may use for work. pool: existing checkouts sessions may take when nobody is working in them and they have no uncommitted changes. New clones go to <base>/<repo>/<n>, at most max_clones per repo. clone_args like --filter=blob:none keep big monorepos light. setup: commands run once in a fresh clone.",
-  "base": "~/automation-space",
+  "base": "~/.memex/workspaces",
   "repos": {
     "platform": {
       "remote": "git@github.com:SpeechifyInc/platform.git",
