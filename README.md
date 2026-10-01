@@ -4,23 +4,24 @@ Local, personal memory for Claude Code: what Artem wants, what broke before, wha
 project, and what a session was in the middle of. It runs on the machine itself (Docker plus a small native gate), on
 macOS and Windows; two machines can each keep a full copy and sync. Nothing leaves them.
 
-## Start here: set it up with Claude Code
+## Start here
 
-Clone the repo to `~/.claude/lessons-mem0` (Windows: `%USERPROFILE%\.claude\lessons-mem0`), open Claude Code in any
-folder on that machine, and give it this prompt:
+Paste this into Claude Code on the machine where you want the memory:
 
 ```text
-Set up the lessons-mem0 memory system on this machine. Read ~/.claude/lessons-mem0/docs/SETUP.md in full first and
-follow it exactly: ask me the questions in section 1 in one message and wait for my answers, then do each section in
-order and run every check it lists before moving on. Never read or print secrets or .env contents, merge into my
-existing Claude Code config instead of overwriting it, and ask before installing any software. Stop and tell me when a
-check fails instead of working around it. Finish with the report the guide asks for.
+Set up the lessons-mem0 memory system for Claude Code on this machine. Clone https://github.com/arshtepe/memex into
+~/.claude/lessons-mem0 (on Windows %USERPROFILE%\.claude\lessons-mem0) unless it is already there, then read
+docs/SETUP.md from it and follow it to the end on your own: ask me its questions in one message, then do every step and
+run every check yourself. Never print secrets, merge into my existing Claude Code config instead of replacing it, and
+ask me before installing any software.
 ```
 
-The guide asks about the machine's role, a model to pick memories (local, an API, or none), Claude Code accounts,
-projects and scopes, personal memories, a second machine to sync with, and whether to learn from past sessions
-(section 10). Other devices on the network: [docs/other-devices.md](docs/other-devices.md). A second server that keeps
-its own copy and syncs (e.g. a Mac and a PC): [docs/two-servers.md](docs/two-servers.md).
+Repo: https://github.com/arshtepe/memex
+
+## How it works
+
+More docs: [docs/SETUP.md](docs/SETUP.md) (what the setup does), [docs/two-servers.md](docs/two-servers.md) (two
+machines that sync), [docs/other-devices.md](docs/other-devices.md) (devices that use another machine's server).
 
 ```
 Claude Code (desktop + CLI)    native gate 127.0.0.1:8765 (launchd / LessonsGate task): holds calls, replays the MCP

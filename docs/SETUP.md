@@ -41,7 +41,8 @@ Ask these in one message, grouped, and wait for the answers. Offer the default i
 
 1. **Role.** Is this machine the host that runs the server, or a client that connects to an existing host? If a
    client: the host's LAN address, and the device name to use (e.g. `macbook-air`).
-2. **Where the repo comes from.** Usually a clone of the private GitHub repo [`git@github.com:arshtepe/memex.git`,
+2. **Where the repo comes from.** Skip this when the repo is already at `~/.claude/lessons-mem0` (the README's start
+   prompt clones it there before you read this file). Otherwise: usually a clone of the private GitHub repo [`git@github.com:arshtepe/memex.git`,
    which needs that account's access], or a copy from the host (e.g. `rsync`/AirDrop of `~/.claude/lessons-mem0`
    without `logs/ state/ secrets/ .venv/`).
 3. **Existing memories.** Start empty, or migrate the store from an old host? If migrating: can the user run a
