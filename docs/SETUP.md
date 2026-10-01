@@ -1,4 +1,4 @@
-# Setting up lessons-mem0 from scratch (instructions for an LLM agent)
+# Setting up memex from scratch (instructions for an LLM agent)
 
 You are a Claude Code session asked to install this memory system on a machine. Read this whole file first, ask the
 questions in section 1, then do sections 2 to 9 in order. Verify each step before the next one: every step ends with a

@@ -1,4 +1,4 @@
-# lessons-mem0
+# memex
 
 Long-term memory for Claude Code. It remembers how you like to work, what went wrong before, and what is true about
 your machines and projects, and it brings the right pieces into every new session. It runs on your own computer, macOS
@@ -9,7 +9,7 @@ or Windows, and two computers can share one memory.
 Paste this into Claude Code:
 
 ```text
-Set up the lessons-mem0 memory system for Claude Code on this machine. Clone https://github.com/arshtepe/memex into
+Set up the memex memory system for Claude Code on this machine. Clone https://github.com/arshtepe/memex into
 ~/.claude/lessons-mem0 (on Windows %USERPROFILE%\.claude\lessons-mem0) unless it is already there, then read
 docs/SETUP.md from it and follow it to the end on your own: ask me its questions in one message, then do every step and
 run every check yourself. Never print secrets, merge into my existing Claude Code config instead of replacing it, and

@@ -1,4 +1,4 @@
-# lessons-mem0: reference for developers and AI agents
+# memex: reference for developers and AI agents
 
 Humans start with [README.md](README.md). Installing on a new machine: [docs/SETUP.md](docs/SETUP.md) (written for the
 Claude Code session doing the install). Two machines that sync: [docs/two-servers.md](docs/two-servers.md). Devices that
