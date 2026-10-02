@@ -352,13 +352,14 @@ class Supervisor(unittest.TestCase):
                     break
                 time.sleep(0.1)
             self.assertTrue(self.listening(listen), "the supervised gate listens")
+            time.sleep(6)                       # a gate that has been up a while, like a real one
             child = int(subprocess.run(["pgrep", "-P", str(sup.pid)], capture_output=True, text=True).stdout.split()[0])
             os.kill(child, signal.SIGKILL)
             t0 = time.time()
             while time.time() - t0 < 10 and not self.listening(listen):
                 time.sleep(0.1)
             self.assertTrue(self.listening(listen), "started again after it was killed")
-            self.assertLess(time.time() - t0, 6)
+            self.assertLess(time.time() - t0, 4, "back within seconds, not after a crash back-off")
         finally:
             for pid in subprocess.run(["pgrep", "-P", str(sup.pid)], capture_output=True, text=True).stdout.split():
                 os.kill(int(pid), signal.SIGKILL)

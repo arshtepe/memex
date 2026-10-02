@@ -511,7 +511,7 @@ def supervise() -> None:
         code = subprocess.call([sys.executable, os.path.abspath(__file__)], env=env, creationflags=flags)
         ran = time.time() - started
         log(f"gate exited (code {code}) after {ran:.0f}s; starting it again")
-        time.sleep(2 if ran > 30 else 15)        # a gate that dies at once (port taken) is not retried in a tight loop
+        time.sleep(0.5 if ran > 5 else 10)       # a gate that dies at once (port taken) is not retried in a tight loop
 
 
 if __name__ == "__main__":
