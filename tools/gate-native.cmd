@@ -12,4 +12,6 @@ set "GATE_LOG=%~dp0..\logs\gate-native.log"
 set "GATE_MCP_CACHE=%~dp0..\logs\gate-mcp-cache.json"
 set "GATE_RECOVER_DIR=%~dp0.."
 set "GATE_TOKEN_FILE=%USERPROFILE%\.memex\token"
+rem pythonw runs a supervisor that restarts the gate whenever it exits (gate.py supervise())
+set "GATE_SUPERVISE=1"
 start "" pythonw "%~dp0..\gate\gate.py"

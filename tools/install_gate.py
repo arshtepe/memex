@@ -269,11 +269,41 @@ def listening(port: int) -> bool:
         return False
 
 
+STAMP = os.path.join(ROOT, "logs", "gate-native.stamp")
+
+
+def gate_stamp(extra: str) -> str:
+    """What the running native gate was started from: gate.py, the starter and its settings."""
+    import hashlib
+    h = hashlib.sha256(open(os.path.join(ROOT, "gate", "gate.py"), "rb").read())
+    h.update(json.dumps(ENV, sort_keys=True).encode() + extra.encode())
+    return h.hexdigest()
+
+
+def gate_current(stamp: str) -> bool:
+    """True when the gate on 8765 already runs this code: then it is left alone. Restarting it leaves 8765 refusing for
+    a moment, and a session that calls in that moment loses its memory tools for good (Claude Code never reconnects)."""
+    try:
+        return listening(8765) and open(STAMP).read().strip() == stamp
+    except OSError:
+        return False
+
+
+def save_stamp(stamp: str) -> None:
+    os.makedirs(os.path.dirname(STAMP), exist_ok=True)
+    with open(STAMP, "w") as fh:
+        fh.write(stamp + "\n")
+
+
 def install_mac() -> list[str]:
     out = []
     agent = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
     body = plist("/usr/bin/python3")          # stdlib only; the system Python is always there and never upgraded away
     changed = not os.path.exists(agent) or open(agent).read() != body
+    stamp = gate_stamp(body)
+    if not changed and gate_current(stamp):
+        sh(["docker", "compose", "up", "-d", "gate"])    # a no-op while the container gate runs
+        return [f"launch agent unchanged and the gate on 8765 runs this code: left running ({agent})"]
     if changed:
         with open(agent, "w") as fh:
             fh.write(body)
@@ -285,6 +315,7 @@ def install_mac() -> list[str]:
             break
         time.sleep(0.5)
     r = sh(["launchctl", "bootstrap", f"gui/{uid}", agent])
+    save_stamp(stamp)
     out.append(f"launch agent {'written' if changed else 'unchanged'} and loaded: {agent}"
                + (f" ({r.stderr.strip()})" if r.returncode else ""))
     return out
@@ -293,11 +324,20 @@ def install_mac() -> list[str]:
 def install_windows() -> list[str]:
     cmd = os.path.join(ROOT, "tools", "gate-native.cmd")
     sh(["schtasks", "/Create", "/TN", "LessonsGate", "/SC", "ONLOGON", "/TR", cmd, "/F"])
+    stamp = gate_stamp(open(cmd).read())
+    if gate_current(stamp):
+        sh(["docker", "compose", "up", "-d", "gate"])
+        return ["scheduled task LessonsGate registered; the gate on 8765 runs this code: left running"]
+    # every gate process (the supervisor and its child), so the supervisor does not start the old code again
+    sh(["powershell", "-NoProfile", "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*gate\\gate.py*' } | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])
     for line in sh(["cmd", "/c", "netstat -ano | findstr LISTENING | findstr 127.0.0.1:8765"]).stdout.splitlines():
-        sh(["taskkill", "/PID", line.split()[-1], "/F"])      # restart on the current code
+        sh(["taskkill", "/PID", line.split()[-1], "/F"])
     sh(["docker", "compose", "up", "-d", "gate"])
     sh(["schtasks", "/Run", "/TN", "LessonsGate"])
-    return ["scheduled task LessonsGate registered and started"]
+    save_stamp(stamp)
+    return ["scheduled task LessonsGate registered and started (the gate restarts itself if it exits)"]
 
 
 def main() -> int:

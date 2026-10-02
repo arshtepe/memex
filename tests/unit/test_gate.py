@@ -45,7 +45,7 @@ class Gate(unittest.TestCase):
         self.listen, self.backend = free_port(), free_port()
         env = dict(os.environ, GATE_LISTEN=str(self.listen), GATE_BACKEND_HOST="127.0.0.1",
                    GATE_BACKEND_PORT=str(self.backend), GATE_HOLD_SECONDS="10")
-        self.proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        self.proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.DEVNULL)
         for _ in range(50):                       # wait for the gate to listen
             try:
                 socket.create_connection(("127.0.0.1", self.listen), timeout=0.2).close()
@@ -58,7 +58,6 @@ class Gate(unittest.TestCase):
     def tearDown(self):
         self.proc.terminate()
         self.proc.wait(timeout=5)
-        self.proc.stderr.close()
 
     def test_a_caller_during_the_restart_gap_is_held_then_served(self):
         # nothing listens on the backend port yet: this is the window a deploy opens
@@ -82,7 +81,7 @@ class Gate(unittest.TestCase):
         # a backend that never comes: the gate must eventually close instead of hanging forever
         env = dict(os.environ, GATE_LISTEN=str(free_port()), GATE_BACKEND_HOST="127.0.0.1",
                    GATE_BACKEND_PORT=str(free_port()), GATE_HOLD_SECONDS="1")
-        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.DEVNULL)
         try:
             port = int(env["GATE_LISTEN"])
             for _ in range(50):
@@ -116,7 +115,7 @@ class NativeGate(unittest.TestCase):
         logf = os.path.join(tempfile.mkdtemp(), "gate.log")
         env = dict(os.environ, GATE_LISTEN=str(port), GATE_LISTEN_HOST="127.0.0.1", GATE_BACKEND_HOST="127.0.0.1",
                    GATE_BACKEND_PORT=str(free_port()), GATE_HOLD_SECONDS="1", GATE_LOG=logf)
-        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.DEVNULL)
         try:
             for _ in range(50):
                 if os.path.exists(logf) and "gate on 127.0.0.1:" in open(logf).read():
@@ -169,7 +168,7 @@ class AcceptsThenDrops(unittest.TestCase):
         ready.wait(5)
         env = dict(os.environ, GATE_LISTEN=str(listen), GATE_LISTEN_HOST="127.0.0.1", GATE_BACKEND_HOST="127.0.0.1",
                    GATE_BACKEND_PORT=str(backend), GATE_HOLD_SECONDS="10")
-        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.DEVNULL)
         try:
             for _ in range(50):
                 try:
@@ -257,7 +256,7 @@ class HandshakeWhileDown(unittest.TestCase):
         ready.wait(5)
         env = dict(os.environ, GATE_LISTEN=str(listen), GATE_LISTEN_HOST="127.0.0.1", GATE_BACKEND_HOST="127.0.0.1",
                    GATE_BACKEND_PORT=str(backend), GATE_HOLD_SECONDS="20", GATE_MCP_CACHE=cache, GATE_MCP_REFRESH="0.3")
-        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.DEVNULL)
         try:
             for _ in range(100):                       # the gate learns the handshake while the backend is up
                 if os.path.exists(cache):
@@ -297,7 +296,7 @@ class HandshakeWhileDown(unittest.TestCase):
         env = dict(os.environ, GATE_LISTEN=str(listen), GATE_LISTEN_HOST="127.0.0.1", GATE_BACKEND_HOST="127.0.0.1",
                    GATE_BACKEND_PORT=str(backend), GATE_HOLD_SECONDS="1")
         env.pop("GATE_MCP_CACHE", None)
-        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.PIPE)
+        proc = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.DEVNULL)
         try:
             time.sleep(0.5)
             code, _ = post(listen, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, timeout=5)
@@ -326,3 +325,42 @@ class Installer(unittest.TestCase):
             cmd = fh.read()
         for k in ("GATE_LISTEN=8765", "GATE_LISTEN_HOST=127.0.0.1", "GATE_BACKEND_PORT=8764", "GATE_MCP_CACHE="):
             self.assertIn(k, cmd, "the PC's starter sets the same")
+
+
+@unittest.skipIf(os.name == "nt", "finds the child with pgrep")
+class Supervisor(unittest.TestCase):
+    """GATE_SUPERVISE=1 (the Windows starter): a gate that dies is started again, so 8765 is not left refusing until the
+    next logon. Claude Code never reconnects after a refused call."""
+
+    def listening(self, port):
+        import socket
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+            return True
+        except OSError:
+            return False
+
+    def test_a_killed_gate_comes_back(self):
+        import signal
+        listen = free_port()
+        env = dict(os.environ, GATE_SUPERVISE="1", GATE_LISTEN=str(listen), GATE_LISTEN_HOST="127.0.0.1",
+                   GATE_BACKEND_HOST="127.0.0.1", GATE_BACKEND_PORT=str(free_port()))
+        sup = subprocess.Popen([sys.executable, GATE], env=env, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(50):
+                if self.listening(listen):
+                    break
+                time.sleep(0.1)
+            self.assertTrue(self.listening(listen), "the supervised gate listens")
+            child = int(subprocess.run(["pgrep", "-P", str(sup.pid)], capture_output=True, text=True).stdout.split()[0])
+            os.kill(child, signal.SIGKILL)
+            t0 = time.time()
+            while time.time() - t0 < 10 and not self.listening(listen):
+                time.sleep(0.1)
+            self.assertTrue(self.listening(listen), "started again after it was killed")
+            self.assertLess(time.time() - t0, 6)
+        finally:
+            for pid in subprocess.run(["pgrep", "-P", str(sup.pid)], capture_output=True, text=True).stdout.split():
+                os.kill(int(pid), signal.SIGKILL)
+            sup.kill()
+            sup.wait(timeout=5)
