@@ -308,12 +308,13 @@ def install_mac() -> list[str]:
         with open(agent, "w") as fh:
             fh.write(body)
     uid = str(os.getuid())
+    # the container gate first (it moves to 8764 and frees 8765), so the native gate is down only for its own restart
+    sh(["docker", "compose", "up", "-d", "gate"])
     sh(["launchctl", "bootout", f"gui/{uid}/{LABEL}"])
-    sh(["docker", "compose", "up", "-d", "gate"])        # the container gate moves to 8764 and frees 8765
     for _ in range(20):
         if not listening(8765):
             break
-        time.sleep(0.5)
+        time.sleep(0.1)
     r = sh(["launchctl", "bootstrap", f"gui/{uid}", agent])
     save_stamp(stamp)
     out.append(f"launch agent {'written' if changed else 'unchanged'} and loaded: {agent}"
@@ -328,13 +329,13 @@ def install_windows() -> list[str]:
     if gate_current(stamp):
         sh(["docker", "compose", "up", "-d", "gate"])
         return ["scheduled task LessonsGate registered; the gate on 8765 runs this code: left running"]
+    sh(["docker", "compose", "up", "-d", "gate"])         # before the native gate stops, not while it is down
     # every gate process (the supervisor and its child), so the supervisor does not start the old code again
     sh(["powershell", "-NoProfile", "-Command",
         "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*gate\\gate.py*' } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])
     for line in sh(["cmd", "/c", "netstat -ano | findstr LISTENING | findstr 127.0.0.1:8765"]).stdout.splitlines():
         sh(["taskkill", "/PID", line.split()[-1], "/F"])
-    sh(["docker", "compose", "up", "-d", "gate"])
     sh(["schtasks", "/Run", "/TN", "LessonsGate"])
     save_stamp(stamp)
     return ["scheduled task LessonsGate registered and started (the gate restarts itself if it exits)"]
