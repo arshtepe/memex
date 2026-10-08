@@ -13,7 +13,7 @@ import sys
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from patterns import constraints_in  # noqa: E402
+from patterns import constraints_in, no_save_requested  # noqa: E402
 from scopes import org_for, repo_for  # noqa: E402
 
 NOISE = re.compile(r"<system-reminder>.*?</system-reminder>|<local-command-[^>]*>.*?</local-command-[^>]*>|"
@@ -48,7 +48,7 @@ if not path or not os.path.exists(path):
     run.done(decision="skipped_no_transcript")
     sys.exit(0)
 
-prompts, last_assistant, constraints = [], "", []
+prompts, last_assistant, constraints, no_save = [], "", [], False
 for line in open(path, errors="ignore"):
     try:
         m = json.loads(line)
@@ -66,11 +66,17 @@ for line in open(path, errors="ignore"):
         if not t or t.startswith("<") or t.startswith("This session is being continued"):
             continue
         prompts.append(t)
+        no_save = no_save or no_save_requested(text[:4000])
         for s in constraints_in(text[:4000], limit=5):
             if s not in constraints:
                 constraints.append(s)
     elif m.get("type") == "assistant" and text.strip():
         last_assistant = clean(text, 700)
+
+# The user said not to keep this chat ("don't save this chat to memory"): no note, whatever else it holds.
+if no_save:
+    run.done(decision="skipped_no_save", prompts=len(prompts))
+    sys.exit(0)
 
 # A handoff is worth its tokens only if the session actually went somewhere, or if it left a standing
 # instruction behind. Length alone is a weak proxy; a captured constraint is direct evidence of value,

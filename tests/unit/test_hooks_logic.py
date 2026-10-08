@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOOKS = os.path.join(ROOT, "hooks")
@@ -241,6 +242,39 @@ class StopCheck(unittest.TestCase):
 
     def test_no_change_no_check(self):
         self.assertIsNone(self.run_hook("All done.", mutated=False))
+
+
+class HandoffNoSave(unittest.TestCase):
+    """write_handoff.py skips a session whose user said not to keep it (2026-10-07: a chat that said "don't save this
+    chat to memory" was stored as an auto handoff note anyway)."""
+
+    def test_pattern(self):
+        from patterns import no_save_requested
+        for t in ("don't save this chat to memory", "do not record this in memory", "dont remember this conversation",
+                  "Don't save it", "off the record, we tried X", "never write to memory about it"):
+            self.assertTrue(no_save_requested(t), t)
+        for t in ("don't save the file yet", "did it save this to memory", "save this to memory",
+                  "we don't save memories when the selector is down", "remember this for tomorrow"):
+            self.assertFalse(no_save_requested(t), t)
+
+    def run_hook(self, prompts):
+        tr = os.path.join(tempfile.mkdtemp(), "t.jsonl")
+        with open(tr, "w") as fh:
+            for p in prompts:
+                fh.write(json.dumps({"type": "user", "message": {"content": p}}) + "\n")
+        sess = "TSTHO" + uuid.uuid4().hex[:7]          # hooklog keeps the first 12 characters of a session id
+        subprocess.run([sys.executable, os.path.join(HOOKS, "write_handoff.py")], capture_output=True, text=True,
+                       input=json.dumps({"session_id": sess, "transcript_path": tr, "cwd": "/tmp", "trigger": "auto"}),
+                       timeout=20, env=dict(os.environ))
+        rows = os.path.join(os.environ["LESSONS_HOOK_LOG_DIR"], "hooks.jsonl")
+        mine = [json.loads(l) for l in open(rows) if sess in l and '"write_handoff"' in l]
+        return mine[-1].get("decision") if mine else None
+
+    def test_no_save_session_writes_nothing(self):
+        prompts = [f"step {i}: fix the build" for i in range(6)]
+        self.assertEqual(self.run_hook(prompts[:3] + ["don't save this chat to memory"] + prompts[3:]), "skipped_no_save")
+        # the same session without the request gets as far as the write (which fails: nothing listens on :9)
+        self.assertEqual(self.run_hook(prompts), "write_failed")
 
 
 class ActionRuleMatching(unittest.TestCase):

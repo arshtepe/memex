@@ -27,6 +27,19 @@ CONSTRAINT = re.compile(
     r")\b[^.!?;\n]*)", re.I)
 
 
+# The user asking that a chat not be kept ("don't save this chat to memory", "don't remember this", "off the
+# record"). Automatic writers (the handoff note) skip the session when any of the user's own prompts says it.
+NO_SAVE = re.compile(
+    r"\b(?:don'?t|do not|never)\s+(?:save|store|record|remember|keep|write)\b[^.!?\n]{0,40}?"
+    r"(?:\b(?:this|it|that|these|chat|conversation|session)\b|\b(?:to|in|into)\s+(?:the\s+)?memory\b)|"
+    r"\b(?:not|no)\s+(?:to\s+)?(?:save|store|record)\b[^.!?\n]{0,20}\bmemory\b|"
+    r"\boff the record\b", re.I)
+
+
+def no_save_requested(text: str) -> bool:
+    return bool(NO_SAVE.search(text or ""))
+
+
 def constraints_in(text: str, limit: int = 3) -> list[str]:
     out = []
     for m in CONSTRAINT.finditer(text or ""):
