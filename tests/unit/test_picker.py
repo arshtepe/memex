@@ -82,8 +82,9 @@ class Picker(unittest.TestCase):
             head = fh.read().split("---")[1]
         self.assertIn("name: memory-picker", head)
         self.assertIn("tools: Read, mcp__lessons__lessons_get", head)
-        # pinned, not the alias: on 2026-09-29 `sonnet` still ran claude-sonnet-5 a day after Sonnet 5.5 shipped
-        self.assertIn("model: claude-sonnet-5-5", head)
+        # pinned, not the alias: on 2026-09-29 `sonnet` still ran claude-sonnet-5 a day after Sonnet 5.5 shipped.
+        # Haiku 5.5 since 2026-10-08: 37/40 vs Sonnet 5.5's 38/40 on eval/cases.json at 1/15 the cost.
+        self.assertIn("model: claude-haiku-5-5", head)
         with open(os.path.join(ROOT, "agents", "memory-picker.md")) as fh:
             body = fh.read()
         self.assertIn("Do NOT copy memory text", body, "the reply is ids and reasons, never re-typed memories")

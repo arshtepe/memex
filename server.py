@@ -1806,9 +1806,11 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
             f"The local model that picks memories for each prompt is unavailable ({st['reason'] or 'not answering'}). "
             "Before your first action on this prompt, spawn ONE agent in the foreground and wait for it: Agent tool, "
             "`subagent_type: \"memory-picker\"` (if that type does not exist in this session: `general-purpose` with "
-            "`model: \"sonnet\"`), with exactly this prompt, the SITUATION filled in by you:\n\n"
-            f"    RULES: {PICKER_FILE_MARKER} (your instructions; read this file first unless it already is your "
-            "system prompt)\n"
+            "`model: \"haiku\"`), with exactly this prompt, the SITUATION filled in by you:\n\n"
+            # Haiku read "read this file first unless it already is your system prompt" as an order to read it: 13 of 48
+            # eval runs made the extra Read (p50 10.6 s, max 45 s); said plainly it made none (8.9 s, 18.5 s). 2026-10-08.
+            f"    RULES: they are already your system prompt if you are the memory-picker agent; Read "
+            f"{PICKER_FILE_MARKER} only if you were given no instructions\n"
             f"    INDEX: {CALLER_INDEX_MARKER}\n"
             "    SITUATION: <what you are about to do and why, in plain words: the user's request, the repo and "
             "branch, what was just done, what comes next>\n\n"
