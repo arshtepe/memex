@@ -231,6 +231,25 @@ class Hygiene(unittest.TestCase):
         self.assertTrue(out.startswith("Rejected " + l["id"]), out)
         self.assertEqual(server.get_lesson(l["id"], include_hidden=True)["status"], "rejected")
 
+    def test_archive_keeps_a_memory_but_hides_it_until_asked(self):
+        # 2026-10-09, Artem: archived memory "is on disk but model doesnt see it by default without specifically
+        # looking for archived memory".
+        trig = f"About to test archiving a memory zebracorn {time.time()}"
+        l = server.do_record("finding", trig, "archived rule text zebracorn", "unit test", "repo:test", [], force=True)
+        self.assertTrue(server.lesson_archive(l["id"][:8], "finished project").startswith("Archived " + l["id"]))
+        self.assertEqual(server.get_lesson(l["id"], include_hidden=True)["status"], "archived")
+        self.assertNotIn(l["id"], [x["id"] for x in server.all_lessons(None, "active", None)],
+                         "archived memories leave the active set that session start, injection and the picker read")
+        self.assertNotIn(l["id"][:8], server.cosine_recall(trig, ["global"], 8, None, min_score=0.0, count=False).__repr__())
+        found = server.lessons_recall(trig, scope="all", archived=True)
+        self.assertIn(l["id"], found, "an explicit archive search finds it")
+        self.assertIn("ARCHIVED", found)
+        self.assertIn(l["id"], server.lessons_list(status="archived", limit=5000))
+        server.do_gc(dry_run=False)
+        self.assertEqual(server.get_lesson(l["id"], include_hidden=True)["status"], "archived", "gc never removes it")
+        self.assertIn("active again", server.lesson_unarchive(l["id"][:8], "needed again"))
+        self.assertEqual(server.get_lesson(l["id"])["status"], "active")
+
     def test_record_nudges_about_a_title_when(self):
         out = server.lesson_record(f"Widget pipeline notes {time.time()}", "rule text", "unit test", kind="finding",
                                    scope="repo:test", force=True, ages="source-bound")

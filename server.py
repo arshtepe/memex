@@ -392,6 +392,8 @@ def fmt(l: dict, brief: bool = False) -> str:
             meta.append(l["status"])
         return f"- [{l['id']}] ({', '.join(meta)})\n" + "\n".join("  " + ln for ln in str(l["rule"]).splitlines())
     meta = [l["kind"], l["scope"], f"confidence {l['confidence']:.2f}", prov_label(l)]
+    if l.get("status") == "archived":
+        meta.insert(0, "ARCHIVED")
     if l.get("score") is not None:
         meta.append(f"match {l['score']:.2f}")
     age, ver = days_ago(l["created_at"]), days_ago(l["last_verified_at"])
@@ -735,7 +737,8 @@ def do_note(text: str, scope: str, ttl_days: int, tags: list[str], constraints: 
 
 
 def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
-                  min_score: float = RECALL_MIN_SCORE, count: bool = True, max_gap: float = RECALL_MAX_GAP) -> list[dict]:
+                  min_score: float = RECALL_MIN_SCORE, count: bool = True, max_gap: float = RECALL_MAX_GAP,
+                  status: str = "active") -> list[dict]:
     # No scope filter: the selector ranks the WHOLE index and freely picks across scopes (the log records those
     # as cross_scope), so filtering here made the fallback structurally blind to memories the selector would
     # have chosen. Measured 2026-09-19 on 483 prompts rebuilt from logs/events.jsonl with the scopes each
@@ -743,7 +746,7 @@ def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | Non
     # filtered 51%@3 / 65%@15 against 56% / 75% unfiltered, with the gold unreachable in 18% of prompts -
     # 46 prompts gained at k=15 against 12 lost, p=8.2e-06. Scope stays a tie-break below, it is no longer a
     # gate; the min_score floor and RECALL_MAX_GAP still decide what is good enough to deliver.
-    res = memory.search(situation, filters=base_filters(None, "active", kind), top_k=max(limit * 3, 10),
+    res = memory.search(situation, filters=base_filters(None, status, kind), top_k=max(limit * 3, 10),
                         threshold=0.0)
     raw = res.get("results", [])
     hits = drop_expired(visible([to_lesson(r) for r in raw if (r.get("score") or 0) >= min_score]))
@@ -1019,6 +1022,8 @@ def do_gc(dry_run: bool = False) -> dict:
             "never_recalled_retired": []}
     for l in all_lessons(status="any", limit=5000, include_hidden=True):   # stored personal memories still age out
         kind, status, mid = l["kind"], l["status"], l["id"]
+        if status == "archived":          # archived means kept: never expired, retired or purged
+            continue
         label = f"{kind}:{(l['rule'] or '')[:60]}"
         touched = days_ago(l.get("updated_at") or l["created_at"]) or 0
         since_verified = days_ago(l["last_verified_at"]) or 0
@@ -1116,7 +1121,8 @@ def safe(fn):
 
 @mcp.tool()
 @safe
-def lessons_recall(situation: str, scope: str = "global", limit: int = 8, kind: str | None = None) -> str:
+def lessons_recall(situation: str, scope: str = "global", limit: int = 8, kind: str | None = None,
+                   archived: bool = False) -> str:
     """Search memories from past sessions relevant to what you are about to do. Call this BEFORE
     non-trivial work: releases, build config, migrations, risky refactors, or anything resembling a task
     done before. Describe the situation in plain words. scope is the comma-separated list shown at session
@@ -1125,8 +1131,17 @@ def lessons_recall(situation: str, scope: str = "global", limit: int = 8, kind: 
     pass that repo's scope. Pass scope="all" to search every project at once, which is the right move when
     you do not know where a memory would have been filed. kind narrows to note, lesson, preference, fact,
     procedure, or reference. Results are guidance from the past, not current
-    truth, and anything marked INFERRED was never checked against a source."""
+    truth, and anything marked INFERRED was never checked against a source. archived=true searches ONLY the
+    archive: memories set aside with lesson_archive, kept on disk but never shown by default; use it when you
+    are specifically looking for something that was archived."""
     scopes = parse_scopes(scope)
+    if archived:
+        # The selector's index holds active memories only, so the archive is searched by similarity alone. A
+        # low floor: whoever asks for the archive is looking for something specific and wants near misses too.
+        hits = cosine_recall(situation, scopes, limit, kind, min_score=0.3, count=False, status="archived")
+        if not hits:
+            return f"No archived memories match: {situation}"
+        return f"{len(hits)} ARCHIVED memory(ies) for: {situation}\n\n" + "\n\n".join(fmt(h) for h in hits)
     hits = do_recall(situation, scopes, limit, kind)
     if not hits:
         return f"No memories match: {situation}\n(scopes {', '.join(scopes)}{', kind ' + kind if kind else ''})"
@@ -1419,7 +1434,7 @@ def lesson_pin(id: str, pinned: bool = True) -> str:
 @safe
 def lessons_list(scope: str | None = None, status: str = "active", kind: str | None = None, limit: int = 100) -> str:
     """List stored memories, optionally filtered by scope list (repo:x,org:y; global always included),
-    kind, and status (active, proposed, retired, superseded, expired, rejected, any)."""
+    kind, and status (active, proposed, archived, retired, superseded, expired, rejected, any)."""
     rows = all_lessons(parse_scopes(scope) if scope else None, status, kind, limit)
     rows.sort(key=lambda l: (l["kind"], l["scope"], -l["confidence"]))
     return "\n\n".join(fmt(l) for l in rows) if rows else "No memories stored."
@@ -1461,9 +1476,39 @@ def lesson_reject(id: str, why: str = "") -> str:
 
 @mcp.tool()
 @safe
+def lesson_archive(id: str, why: str = "") -> str:
+    """Archive a memory: it stays on disk for good (gc never deletes it) but leaves everything a session sees by
+    default: session start, prompt injection, the picker index and normal recall. Use it for something that no
+    longer applies but is worth keeping (a finished project's findings, an old decision, a merged duplicate).
+    Find archived memories with lessons_recall(..., archived=true) or lessons_list(status="archived"); bring one
+    back with lesson_unarchive. Wrong or harmful memories should be rejected or superseded instead."""
+    mid = resolve_id(id)
+    l = get_lesson(mid, include_hidden=True)
+    if l["status"] == "archived":
+        return f"{mid[:8]} is already archived."
+    patch(mid, status="archived", archived_from=l["status"],
+          evidence=((l["evidence"] or "") + f"\n[archived {now()[:10]}] {why}").strip())
+    return f"Archived {mid}. {why}"
+
+
+@mcp.tool()
+@safe
+def lesson_unarchive(id: str, why: str = "") -> str:
+    """Bring an archived memory back into normal use (active again, shown and recalled as before)."""
+    mid = resolve_id(id)
+    l = get_lesson(mid, include_hidden=True)
+    if l["status"] != "archived":
+        return f"{mid[:8]} is not archived (status {l['status']})."
+    patch(mid, status="active", evidence=((l["evidence"] or "") + f"\n[unarchived {now()[:10]}] {why}").strip())
+    return f"Unarchived {mid}: active again. {why}"
+
+
+@mcp.tool()
+@safe
 def lessons_gc(dry_run: bool = True) -> str:
     """Retire and delete memory that has gone stale. Expired notes are deleted after a 3-day grace;
-    retired, superseded and rejected records after 30 days; a fact nobody has confirmed for 60 days stops
+    retired, superseded and rejected records after 30 days (archived ones are kept for good); a fact nobody
+    has confirmed for 60 days stops
     being served and is retired at 90; a lesson, fact or reference never recalled in 120 days is retired.
     Preferences are never retired for disuse. Runs itself once a day at session start; call it with
     dry_run=true to see what would go, false to apply."""
