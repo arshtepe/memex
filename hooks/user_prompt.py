@@ -25,7 +25,7 @@ except (AttributeError, ValueError):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from patterns import RISK, constraints_in  # noqa: E402
 import budget  # noqa: E402  an oversized block reaches the model as a 2KB preview, so print what fits
-from scopes import mentioned_scopes, org_for, repo_for  # noqa: E402
+from scopes import dirs_in, mentioned_scopes, org_for, repo_for, work_roots  # noqa: E402
 import server_auth  # noqa: E402  adds this device's token to memory-server requests
 
 SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
@@ -139,17 +139,7 @@ def session_context(cwd: str, transcript: str, current: str) -> str:
             if isinstance(c, list):
                 # Where the work actually is: the files this session reads and edits. The terminal directory
                 # is weak evidence; on 2026-09-10 a session opened in mobile-app spent its day in platform.
-                for b in c:
-                    if isinstance(b, dict) and b.get("type") == "tool_use":
-                        inp = b.get("input") or {}
-                        for k in ("file_path", "path", "notebook_path"):
-                            v = inp.get(k)
-                            if isinstance(v, str) and (v.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", v)):
-                                touched[os.path.dirname(v)] += 1
-                        cmd = inp.get("command")
-                        if isinstance(cmd, str):
-                            for mm in re.finditer(r"(?:^|\s|;|&&)cd\s+(\"?)((?:/|[A-Za-z]:[\\/])[^\s\";&]+)\1", cmd):
-                                touched[mm.group(2)] += 1
+                touched.update(dirs_in(c))
             t = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c
                                                        if isinstance(b, dict) and b.get("type") == "text")
             t = " ".join((t or "").split())
@@ -163,12 +153,8 @@ def session_context(cwd: str, transcript: str, current: str) -> str:
     except Exception:
         pass
     term = git(cwd, "rev-parse", "--show-toplevel")
-    work = ""
-    for d, _ in touched.most_common(4):
-        top = git(d, "rev-parse", "--show-toplevel") if os.path.isdir(d) else ""
-        if top:
-            work = top
-            break
+    roots = work_roots(touched)
+    work = roots[0] if roots else ""
     WHERE.update({"root": work or term or "", "cwd": cwd})
     if WHERE["root"]:
         WHERE["branch"] = git(WHERE["root"], "rev-parse", "--abbrev-ref", "HEAD")
@@ -273,7 +259,10 @@ if __name__ == "__main__":
     hits = constraints_in(text)
     if hits:
         try:
-            post("/note", {"scope": scope, "constraints": hits, "ttl_days": 1,
+            # filed where the work is, not where the terminal opened (WHERE is set by session_context above)
+            root = WHERE.get("root") or ""
+            note_scope = f"{repo_for(root)},{org_for(root)}" if root else scope
+            post("/note", {"scope": note_scope, "constraints": hits, "ttl_days": 1,
                            "tags": ["constraint", "auto"], "text": "",
                            "session_id": sess, "hook": "user_prompt"})
             run.set(constraints_captured=len(hits))

@@ -284,6 +284,41 @@ class ActionRuleMatching(unittest.TestCase):
         self.assertTrue(action_rules.matches(rule, "Bash", {"command": "git -C /Users/a/platform push origin HEAD"}))
         self.assertFalse(action_rules.matches(rule, "Bash", {"command": "git -C /Users/a/platform status"}))
 
+    def test_cmd_rules_fire_on_commands_run_not_on_text_carried(self):
+        # 2026-10-08: two heredocs writing JSON logs were stopped by the branch-switch rule because the text said
+        # "git checkout"; and its own trigger excludes `git checkout <rev> -- <path>` restores.
+        import action_rules
+        rule = {"on": [r"cmd:\bgit\s+(checkout|switch)\b(?!.*\s--(\s|$))"]}
+        fires = ["git checkout -b x", "git switch main", "cd repo && git checkout main", "git -C /p checkout main",
+                 "echo start; git checkout main", "FOO=1 git switch dev"]
+        quiet = ["cat > f.json <<'EOF'\n{\"note\": \"git checkout main\"}\nEOF", "echo \"git checkout main\"",
+                 "python3 -c 'print(\"git switch x\")'", "git commit -m \"undo git checkout of x\"",
+                 "git checkout HEAD~1 -- src/a.ts", "git checkout -- a.ts", "ls # git checkout main",
+                 "python3 - <<EOF\nimport os\nos.system('git checkout x')\nEOF\ngit status"]
+        for c in fires:
+            self.assertTrue(action_rules.matches(rule, "Bash", {"command": c}), c)
+        for c in quiet:
+            self.assertFalse(action_rules.matches(rule, "Bash", {"command": c}), c)
+        # bash: rules still read quoted text, which content rules need (SQL inside a bq or psql string)
+        self.assertTrue(action_rules.matches({"on": ["bash:EXTERNAL_QUERY"]}, "Bash",
+                                             {"command": 'bq query "select * from EXTERNAL_QUERY(1)"'}))
+
+
+class WorkRoot(unittest.TestCase):
+    """Notes are filed under the project the session's files are in, not the folder the terminal opened in
+    (2026-10-08: a session opened in mobile-app filed eight memex and timesheet handoffs under repo:mobile-app)."""
+
+    def test_the_most_touched_repo_wins_and_untouched_falls_back(self):
+        import collections
+        from scopes import dirs_in, work_roots
+        msg = [{"type": "tool_use", "name": "Edit", "input": {"file_path": os.path.join(ROOT, "hooks", "scopes.py")}},
+               {"type": "tool_use", "name": "Bash", "input": {"command": f"cd {ROOT}/tools && ls"}},
+               {"type": "tool_use", "name": "Read", "input": {"file_path": "/nonexistent/x/y.py"}}]
+        touched = collections.Counter(dirs_in(msg))
+        self.assertEqual(work_roots(touched)[0], subprocess.run(["git", "-C", ROOT, "rev-parse", "--show-toplevel"],
+                                                                capture_output=True, text=True).stdout.strip())
+        self.assertEqual(work_roots(collections.Counter()), [], "nothing touched: the caller falls back to cwd")
+
 
 class ResourceWait(unittest.TestCase):
     """Commands that need a shared resource wait while another session holds it (2026-09-15: two sessions ran the test

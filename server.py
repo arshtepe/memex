@@ -929,8 +929,8 @@ def delivery_fields(on: list[str] | None, mode: str | None, load: str | None) ->
         pats = [p.strip() for p in on if p and p.strip()]
         for p in pats:
             kind, _, pat = p.partition(":")
-            if kind not in ("bash", "edit") or not pat:
-                raise ValueError(f"pattern {p!r}: use bash:<regex>, edit:repo:<name> or edit:<regex>")
+            if kind not in ("bash", "cmd", "edit") or not pat:
+                raise ValueError(f"pattern {p!r}: use cmd:<regex>, bash:<regex>, edit:repo:<name> or edit:<regex>")
             if not pat.startswith("repo:"):
                 re.compile(pat)
         out["on"] = pats
@@ -1192,7 +1192,9 @@ def lesson_record(trigger: str, rule: str, evidence: str, kind: str = "lesson", 
     writing; pass force=true, or use lesson_supersede to replace.
 
     WHEN IT IS SHOWN. A rule about one action should arrive at that action, not in every session start:
-    on=["bash:\\bgit push\\b"] (a Bash command regex) or on=["edit:repo:platform"] (first edit in that repo),
+    on=["cmd:\\bgit push\\b"] (a command the Bash call runs; quoted text and heredocs are ignored),
+    on=["bash:EXTERNAL_QUERY"] (anywhere in the Bash text, quotes included) or on=["edit:repo:platform"] (first edit
+    in that repo),
     with on_mode "before" (the call is stopped once and the rule shown; for things that must happen first) or
     "after" (shown beside the result). load="index" keeps a rule out of the start block except as one line.
 
@@ -1322,7 +1324,8 @@ def lessons_get(ids: list[str] | str) -> str:
 @safe
 def lesson_delivery(id: str, on: list[str] | None = None, mode: str = "after", load: str = "") -> str:
     """Change WHEN a memory is shown, without changing what it says.
-    on: action patterns (bash:<regex> for a command, edit:repo:<name> for the first edit in a repo, edit:<regex> for
+    on: action patterns (cmd:<regex> for a command the call runs, bash:<regex> for any text in the Bash call,
+    edit:repo:<name> for the first edit in a repo, edit:<regex> for
     a path); the memory then leaves the session-start block and arrives at that action. on=[] clears them.
     mode: "before" stops the call once and shows the rule (for what must happen first), "after" shows it beside
     the call's result. load: "index" shows it at session start as one line instead of in full, "always" in full."""

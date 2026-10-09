@@ -98,3 +98,34 @@ def mentioned_scopes(text: str) -> list[str]:
                 if s not in found:
                     found.append(s)
     return found
+
+
+_CD = re.compile(r"(?:^|\s|;|&&)cd\s+(\"?)((?:/|[A-Za-z]:[\\/])[^\s\";&]+)\1")
+
+
+def dirs_in(content) -> list[str]:
+    """Folders one transcript message's tool calls act in: file paths it reads or edits, and `cd <abs dir>`."""
+    out = []
+    for b in content if isinstance(content, list) else []:
+        if isinstance(b, dict) and b.get("type") == "tool_use":
+            inp = b.get("input") or {}
+            for k in ("file_path", "path", "notebook_path"):
+                v = inp.get(k)
+                if isinstance(v, str) and (v.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", v)):
+                    out.append(os.path.dirname(v))
+            cmd = inp.get("command")
+            if isinstance(cmd, str):
+                out += [m.group(2) for m in _CD.finditer(cmd)]
+    return out
+
+
+def work_roots(touched) -> list[str]:
+    """Git repos the session worked in, most-touched first (touched: Counter of folders). The terminal folder is
+    weak evidence: on 2026-09-10 a session opened in mobile-app spent its day in platform, and on 2026-10-08 a
+    session opened there filed eight memex and timesheet handoffs under repo:mobile-app."""
+    roots: list[str] = []
+    for d, _ in touched.most_common(12):
+        top = _git(d, "rev-parse", "--show-toplevel") if os.path.isdir(d) else ""
+        if top and top not in roots:
+            roots.append(top)
+    return roots

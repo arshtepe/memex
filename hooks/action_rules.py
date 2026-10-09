@@ -1,7 +1,12 @@
 """Memories delivered at the action they are about, by the path guard (PreToolUse), not at session start.
 
 A memory can carry `on` patterns:
-    bash:<regex>        a Bash command matching the regex (case-insensitive), e.g. bash:\\bgit push\\b
+    bash:<regex>        the whole Bash command text matching the regex (case-insensitive), quoted text included:
+                        for content rules, e.g. bash:EXTERNAL_QUERY inside a `bq query "..."`
+    cmd:<regex>         a command the Bash call actually runs, e.g. cmd:\\bgit\\s+push\\b. Heredoc bodies, quoted
+                        strings and comments are dropped first, so a JSON file, an echo or a commit message that
+                        merely mentions "git checkout" does not fire it (2026-10-08: two log-writing heredocs were
+                        stopped by the branch-switch rule)
     edit:repo:<name>    the first Edit/Write/NotebookEdit of a file in that repo, e.g. edit:repo:platform
     edit:<regex>        an edited file path matching the regex
 and a mode:
@@ -34,6 +39,27 @@ _GIT_C = re.compile(r"\bgit\s+-C\s+(\"[^\"]*\"|'[^']*'|\S+)\s+")
 
 def normalize(cmd: str) -> str:
     return _GIT_C.sub("git ", cmd)
+
+
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_QUOTED = re.compile(r"\$?'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_COMMENT = re.compile(r"(^|\s)#.*$", re.M)
+_SPLIT = re.compile(r"\|\||&&|[;|&\n]")
+
+
+def executed(cmd: str) -> list[str]:
+    """The commands a Bash call runs, without the text it only carries: heredoc bodies, quoted strings, comments.
+    `bash -c "git checkout x"` is lost by this, which is the accepted cost of not firing on every mention."""
+    lines, out, ends = (cmd or "").replace("\r\n", "\n").split("\n"), [], []
+    for ln in lines:
+        if ends:                                  # inside a heredoc body: skip to its delimiter line
+            if ln.strip() == ends[0]:
+                ends.pop(0)
+            continue
+        ends += [m.group(2) for m in _HEREDOC.finditer(ln)]
+        out.append(_HEREDOC.sub(" ", ln))
+    text = _COMMENT.sub(" ", _QUOTED.sub(" Q ", "\n".join(out)))
+    return [normalize(s).strip() for s in _SPLIT.split(text) if s.strip()]
 
 
 def _cache_path() -> str:
@@ -101,6 +127,8 @@ def matches(rule: dict, tool: str, inp: dict) -> bool:
         try:
             # `git -C path push` is read as `git push` (a `\bgit\s+push\b` rule missed that form on 2026-09-14)
             if kind == "bash" and tool == "Bash" and re.search(pat, normalize(inp.get("command") or ""), re.I):
+                return True
+            if kind == "cmd" and tool == "Bash" and any(re.search(pat, c, re.I) for c in executed(inp.get("command") or "")):
                 return True
             if kind == "edit" and tool in FILE_TOOLS:
                 f = inp.get("file_path") or inp.get("notebook_path") or ""
