@@ -625,7 +625,8 @@ class ActionDelivery(unittest.TestCase):
 
     def test_bad_patterns_are_refused(self):
         pid = record(f"Test bad pattern {time.time()}", "x", kind="preference")
-        self.assertIn("use bash:", api.mcp("lesson_delivery", {"id": pid[:8], "on": ["git push"]}))
+        out = api.mcp("lesson_delivery", {"id": pid[:8], "on": ["git push"]})
+        self.assertIn("use cmd:<regex>, bash:<regex>", out)
 
 
 if __name__ == "__main__":
