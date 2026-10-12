@@ -48,6 +48,8 @@ SCOPE_DIRS = {
     "repo:backend": ["~/Projects/wywallet-full/backend", "~/Projects/wywallet-full"],
     "repo:landing": ["~/Projects/wywallet-full/wynwallet-landing"],
     "org:wywallet": ["~/Projects/wywallet-full"],
+    "repo:charter": ["~/Projects/TruthSystems/charter"],
+    "org:truthsystems": ["~/Projects/TruthSystems"],
     "repo:lessons-mem0": ["~/.memex/memex"],
     "repo:persona": ["~/Projects/persona"],
     "org:side-projects": ["~"],

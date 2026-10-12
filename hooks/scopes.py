@@ -85,6 +85,7 @@ MENTIONS = [
     (re.compile(r"/Projects/wywallet-full/backend\b"), "repo:backend,org:wywallet"),
     (re.compile(r"/Projects/wywallet-full/mobile-app\b"), "repo:mobile-app,org:wywallet"),
     (re.compile(r"/Projects/wywallet-full/wynwallet-landing\b"), "repo:wynwallet-landing,org:wywallet"),
+    (re.compile(r"/Projects/TruthSystems/charter\b|TruthSystems/charter\b"), "repo:charter,org:truthsystems"),
     (re.compile(r"lastmile-macd|arshtepe/persona\b"), "repo:persona,org:side-projects"),
     (re.compile(r"mutuals\.life"), "org:side-projects"),
 ]

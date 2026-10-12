@@ -112,7 +112,8 @@ def main() -> int:
             continue
         if ev == "http.lock_check":
             if d.get("allowed") is False:
-                out("LOCK", f"stopped sess={s8} {', '.join(f'{x.get('type')} {x.get('path')}' for x in d.get('denied') or [])}")
+                denied = ", ".join(f"{x.get('type')} {x.get('path')}" for x in d.get("denied") or [])
+                out("LOCK", f"stopped sess={s8} {denied}")
             continue
         if ev in ("tool.path_lock", "tool.path_unlock"):
             out("LOCK", f"{ev.split('.')[-1]} sess={s8} {json.dumps({k: d.get(k) for k in ('path', 'granted', 'exclusive', 'forced', 'released') if d.get(k) is not None})}")

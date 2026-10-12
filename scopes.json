@@ -1,6 +1,10 @@
 {
-  "_comment": "Scope from a repo's git remote, so a clone anywhere (another Mac, Windows, any folder) maps to the same memory scope. Rules are tried in order; `repo_aliases` keeps scope names that predate this (the folder was mobile-app, the remote is wynwallet-app; the memory repo was renamed lessons-mem0 to memex on 2026-10-04 and its memories keep repo:lessons-mem0). Repos with no remote fall back to `paths`, then org:side-projects. `scope_aliases` maps retired scope names to current ones on every read and write (org:personal became org:side-projects on 2026-09-15, when `personal` became a category for private life). `categories` gives the default category of a memory recorded in that scope when the session names none (work otherwise).",
+  "_comment": "Scope from a repo's git remote, so a clone anywhere (another Mac, Windows, any folder) maps to the same memory scope. Rules are tried in order; `repo_aliases` keeps scope names that predate this (the folder was mobile-app, the remote is wynwallet-app; the memory repo was renamed lessons-mem0 to memex on 2026-10-04 and its memories keep repo:lessons-mem0). Repos with no remote fall back to `paths`, then org:side-projects. `scope_aliases` maps retired scope names to current ones on every read and write (org:personal became org:side-projects on 2026-09-15, when `personal` became a category for private life). `categories` gives the default category of a memory recorded in that scope when the session names none (work otherwise). org:truthsystems added 2026-10-12 when the work CLI moved to the TruthSystems account (~/.claude-truthsystems).",
   "remotes": [
+    {
+      "match": "TruthSystems/",
+      "org": "org:truthsystems"
+    },
     {
       "match": "SpeechifyInc/",
       "org": "org:speechify"
@@ -20,6 +24,10 @@
     "arshtepe/memex": "repo:lessons-mem0"
   },
   "paths": [
+    {
+      "match": "/Projects/TruthSystems(/|$)",
+      "org": "org:truthsystems"
+    },
     {
       "match": "/Projects/speechify(/|$)",
       "org": "org:speechify"

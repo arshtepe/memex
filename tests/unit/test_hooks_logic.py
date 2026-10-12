@@ -320,6 +320,23 @@ class WorkRoot(unittest.TestCase):
         self.assertEqual(work_roots(collections.Counter()), [], "nothing touched: the caller falls back to cwd")
 
 
+class OrgScope(unittest.TestCase):
+    """TruthSystems work gets its own org (2026-10-12: charter sessions were filed under org:side-projects)."""
+
+    def test_truthsystems_by_remote_and_by_path(self):
+        import scopes
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "charter")
+            os.makedirs(repo)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "remote", "add", "origin", "git@github-truthsystems:TruthSystems/charter.git"],
+                           cwd=repo, check=True)
+            self.assertEqual(scopes.detect(repo), ("repo:charter", "org:truthsystems"))
+            plain = os.path.join(tmp, "Projects", "TruthSystems", "notes")
+            os.makedirs(plain)
+            self.assertEqual(scopes.detect(plain), ("dir:notes", "org:truthsystems"))
+
+
 class ResourceWait(unittest.TestCase):
     """Commands that need a shared resource wait while another session holds it (2026-09-15: two sessions ran the test
     suite at once and broke each other's runs)."""

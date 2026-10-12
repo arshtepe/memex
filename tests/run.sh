@@ -17,6 +17,9 @@ if [ "${*:-}" != "static" ]; then
   hold test-server "tests ${*:-all} on $(git -C "$(dirname "$0")" branch --show-current 2>/dev/null) in $(cd "$(dirname "$0")/.." && pwd)" "$@"
 fi
 cd "$(dirname "$0")/.."
+# Host python for everything but the hooks: a modern one. Bare python3 is not that everywhere: on 2026-10-12 a
+# Homebrew upgrade dropped the unversioned python3 link, python3 fell through to macOS 3.9 and the unit stage failed.
+PY="${LESSONS_PY:-$(for p in python3.14 python3.13 python3.12 python3; do command -v "$p" >/dev/null && { echo "$p"; break; }; done)}"
 # A review worktree (~/.memex/memex-review-*) must reuse the live stack's Qdrant and Ollama, never start a
 # second stack or recreate them: same compose project, and only the test container is (re)built (--no-deps).
 export COMPOSE_PROJECT_NAME=lessons-mem0
@@ -51,7 +54,7 @@ for s in "${STAGES[@]}"; do
       stage "static: compile + pyflakes"
       ok=1
       for f in server.py selector.py events.py locks.py presence.py pathkey.py resources.py auth.py memory_sync.py sync/*.py tools/*.py tests/*/*.py; do
-        python3 -m py_compile "$f" || ok=0
+        "$PY" -m py_compile "$f" || ok=0
       done
       for f in hooks/*.py; do /usr/bin/python3 -m py_compile "$f" || ok=0; done
       if [ -x .venv/bin/python ]; then
@@ -62,7 +65,7 @@ for s in "${STAGES[@]}"; do
       [ $ok = 1 ] && echo "ok" || fail static ;;
     unit)
       stage "unit (host)"
-      python3 -m unittest discover -s tests/unit -t . 2>&1 | grep -v "ResourceWarning\|_warnings.warn\|tracemalloc" | tail -4
+      "$PY" -m unittest discover -s tests/unit -t . 2>&1 | grep -v "ResourceWarning\|_warnings.warn\|tracemalloc" | tail -4
       [ "${PIPESTATUS[0]}" = 0 ] || fail "unit"
       stage "unit: hook logic under /usr/bin/python3"
       /usr/bin/python3 -m unittest tests.unit.test_hooks_logic 2>&1 | tail -3
@@ -76,7 +79,7 @@ for s in "${STAGES[@]}"; do
     integration)
       stage "integration (API + hooks against the test server)"
       if test_server_up; then
-        python3 -m unittest discover -s tests/integration -t . 2>&1 | grep -v "ResourceWarning\|_warnings.warn\|tracemalloc\|result = method" \
+        "$PY" -m unittest discover -s tests/integration -t . 2>&1 | grep -v "ResourceWarning\|_warnings.warn\|tracemalloc\|result = method" \
           | grep -E -A12 "^(FAIL|ERROR):|^Ran |^OK|^FAILED" | grep -v "^  File \"/opt\|^    [~^ ]*$"
         [ "${PIPESTATUS[0]}" = 0 ] || fail integration
       else fail integration; fi ;;

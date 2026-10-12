@@ -8,7 +8,7 @@ Output ONLY a JSON array. No prose before or after. Each object:
 
 {
   "kind":       "lesson" | "preference" | "fact" | "procedure" | "reference",
-  "scope":      "repo:<name>" | "org:speechify" | "org:wywallet" | "org:side-projects" | "global",
+  "scope":      "repo:<name>" | "org:truthsystems" | "org:wywallet" | "org:side-projects" | "global",
   "trigger":    "the SITUATION a future session can match on, phrased as circumstances, not advice",
   "rule":       "the specific, falsifiable content",
   "evidence":   "what happened, quoting Artem, with the date",

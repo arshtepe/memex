@@ -7,13 +7,16 @@ set -euo pipefail
 source "$(dirname "$0")/hold.sh"
 hold test-server "deploy from $(git -C "$(dirname "$0")" branch --show-current 2>/dev/null) in $(cd "$(dirname "$0")/.." && pwd)" "$@"
 cd "$(dirname "$0")/.."
+# Host python for everything but the hooks: a modern one. Bare python3 is not that everywhere: on 2026-10-12 a
+# Homebrew upgrade dropped the unversioned python3 link, python3 fell through to macOS 3.9 and the unit stage failed.
+PY="${LESSONS_PY:-$(for p in python3.14 python3.13 python3.12 python3; do command -v "$p" >/dev/null && { echo "$p"; break; }; done)}"
 # The full suite first, against the test server built from this same code. --quick skips the slow stages for an
 # urgent fix, never the compile and unit checks.
 if [ "${1:-}" = "--quick" ]; then tests/run.sh fast; else tests/run.sh; fi || { echo "NOT DEPLOYED: tests failed"; exit 1; }
-python3 -m py_compile server.py selector.py events.py locks.py presence.py pathkey.py resources.py
+"$PY" -m py_compile server.py selector.py events.py locks.py presence.py pathkey.py resources.py
 # The memory-picker agent (the outage fallback spawns it) lives in the user's agents dir, not in the image.
 # With the index snapshot inside it (tools/picker_agent.py), so picker spawns share the prompt cache.
-python3 tools/picker_agent.py
+"$PY" tools/picker_agent.py
 
 # Only restart the container when something INSIDE the image changed. Hooks run from the working tree, so a
 # hooks-only change is live the moment it is merged and needs no restart at all. This matters because restarting
@@ -46,7 +49,7 @@ for i in $(seq 1 45); do
     # the token goes in on stdin, never on the command line where ps would show it
     printf 'Authorization: Bearer %s' "$(cat ~/.memex/token 2>/dev/null)" | \
       curl -sf -m 10 -H @- "localhost:8765/context?scope=global&hook=deploy" >/dev/null 2>&1 || true
-    echo "picker agent: $(python3 tools/picker_agent.py)"
+    echo "picker agent: $("$PY" tools/picker_agent.py)"
     exit 0
   fi
   sleep 1

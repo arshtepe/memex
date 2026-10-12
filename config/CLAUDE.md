@@ -117,6 +117,6 @@ session start, and guardrails when a prompt is about to do something risky.
   folded into another) goes to the archive with `lesson_archive(id, why)`, not `lesson_reject`: it stays on disk for
   good but out of everything sessions see by default. Look there only on purpose, with
   `lessons_recall(situation, archived=true)`; `lesson_unarchive` brings one back. Reject only what is wrong.
-- `scope` is one level: `repo:<name>` (or `dir:<folder>` for a folder with no git repo), `org:speechify` / `org:wywallet` /
-  `org:side-projects`, or `global`.
+- `scope` is one level: `repo:<name>` (or `dir:<folder>` for a folder with no git repo), `org:truthsystems` / `org:wywallet` /
+  `org:side-projects` (`org:speechify` is archived), or `global`.
   Session start prints the scopes to use.
