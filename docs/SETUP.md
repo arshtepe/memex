@@ -129,10 +129,11 @@ Workspace pool (9) and coordination policy (8) keep their defaults unless the us
     making one machine a client of the other. The names for both machines and their LAN addresses. With no, leave
     sync off (the default, `LESSONS_SYNC=off`): the server then has no sync port and nothing reachable from outside
     this computer.
-12. **Daily review** [no]. Schedule the daily memory review in the Claude desktop app? It runs a full Claude
-    session every day on that account: measured 2026-09 at about 1 to 1.5M weighted tokens a run (2 to 5% of a busy
-    day). The store already catches most of what it fixed at write time (similar memories are shown when a session
-    saves one). If yes: which account and what time [12:07]?
+12. **Weekly review** [no]. A scheduled task in the Claude desktop app reviews up to 40 memories a week that are new
+    or changed since their last review: Sonnet subagents propose small edits, an Opus subagent checks each one, and
+    only the checked ones are applied (archive, never delete). First real run 2026-10-13: 40 memories, about 370k
+    subagent tokens, 1 change applied, 3 questions for the user, no permission prompts. If yes: which account, and
+    which day and time [Monday 10:00]?
 13. **Personal memories** [no]. Besides work (any occupation, in any field) and side projects, should the memory also
     keep things about the user's private life: family, health, their own money, home and whereabouts, beliefs,
     feelings, tastes unrelated to work? With no, nothing personal is ever saved, received from a syncing server, or
@@ -323,18 +324,19 @@ them, so keep `test-server` and `lan-llm` in `resources.json` when you edit it.
 
 Check: the last line is `ALL STAGES PASSED`.
 
-## 9. Optional: daily review
+## 9. Optional: weekly review
 
 With answer 12, create a scheduled task in the Claude desktop app (the scheduled-tasks tool) named
-`memory-daily-review`, with the prompt from `config/memory-daily-review.SKILL.md` and the chosen time. It reports on
-yesterday, syncs skill memories, runs the stale-memory sweep (`tools/volatile_sweep.py`), applies safe memory edits and
-prepares code fixes on a `review/<date>` branch without merging.
+`memory-weekly-review`, with the prompt from `config/memory-review.md` and the chosen day and time (cron, local time).
+The prompt uses only the memory tools and subagents, so it does not stop on permission prompts. Start it once with
+"Run now" (or the run_scheduled_task tool) and read the run: it must end with a report and call
+`lessons_review_done`.
 
-The task keeps its own copy of the prompt. After pulling changes to that file, copy it again, or the task runs the old
-steps (on 2026-09-16 it was two steps behind): `cp config/memory-daily-review.SKILL.md
-~/.claude/scheduled-tasks/memory-daily-review/SKILL.md`.
+The task keeps its own copy of the prompt; after pulling changes to `config/memory-review.md`, update the task's prompt
+too.
 
-Check: `diff config/memory-daily-review.SKILL.md ~/.claude/scheduled-tasks/memory-daily-review/SKILL.md` prints nothing.
+Check: the first run's last message is the report, and `lessons_review_batch` then offers the next memories, not the
+same ones.
 
 ## 10. Optional: learn from past sessions
 
