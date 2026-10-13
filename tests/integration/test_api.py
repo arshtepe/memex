@@ -517,10 +517,10 @@ class Outage(unittest.TestCase):
         again, _ = self.prompt(s)
         self.assertIn("`lesson_record`", again, "later blocks repeat that recording still works")
         self.assertNotIn(f"`{self.finding[:8]}`", again, "a candidate is listed once per session")
-        # Since 2026-09-22 the spawn is asked for on every substantive prompt (PICKER_EVERY_S=0): the selector picks on
-        # every prompt, and once per task left the rest of a task with only the shortlist.
+        # Since 2026-09-22 the spawn is asked for on every substantive prompt (PICKER_EVERY_S=0); since 2026-10-13 only
+        # when the prompt could bring something new, judged from the ids the hook sends. This request sends none.
         self.assertIn("INDEX: {{MEMORY_INDEX_FILE}}", again, "every outage prompt asks for the picker")
-        self.assertIn("for every prompt while the selector is down", again)
+        self.assertIn("it asks again when a prompt brings memories the session has not seen", again)
         other, _ = self.prompt(api.sid("P"))
         self.assertIn("spawn the memory picker", other, "every session gets its own first block")
 

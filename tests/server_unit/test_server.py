@@ -668,6 +668,50 @@ class PickerEveryPrompt(unittest.TestCase):
             self.assertTrue(server.picker_due("pe-2", "box-2", "/r@two"), "a new outage asks again")
 
 
+class PickerOnlyWhenSomethingIsNew(unittest.TestCase):
+    """Since 2026-10-13, within one repo and branch the picker is asked again only when a close memory is new to the
+    session (replayed on 2,277 real spawns: about a third fewer, no rated-useful pick lost)."""
+
+    def test_follow_ups_with_nothing_new_are_not_asked(self):
+        with mock.patch.object(server, "PICKER_EVERY_S", 0.0):
+            self.assertTrue(server.picker_due("nv-1", "box-1", "/r@main", ["aaaa1111"]), "first ask of the outage")
+            self.assertFalse(server.picker_due("nv-1", "box-1", "/r@main", []), "nothing new: earlier picks hold")
+            self.assertTrue(server.picker_due("nv-1", "box-1", "/r@main", ["bbbb2222"]), "a new close memory")
+            self.assertTrue(server.picker_due("nv-1", "box-1", "/r@other", []), "another branch is another task")
+            self.assertTrue(server.picker_due("nv-1", "box-1", "/r@other", None), "an older hook sends no ids")
+
+    def test_news_needs_words_and_an_unseen_close_memory(self):
+        hits = {"results": [{"id": "aaaa1111-x", "score": 0.72}, {"id": "bbbb2222-x", "score": 0.61},
+                            {"id": "cccc3333-x", "score": 0.40}]}
+        with mock.patch.object(server.memory, "search", return_value=hits):
+            self.assertEqual(server.picker_news("do it", set()), [], "a short follow-up never asks")
+            self.assertEqual(server.picker_news("now deploy the widget to dev and test it", {"aaaa1111"}), ["bbbb2222"])
+            self.assertEqual(server.picker_news("now deploy the widget to dev and test it",
+                                                {"aaaa1111", "bbbb2222"}), [])
+
+
+class CleanupWorklist(unittest.TestCase):
+    """The weekly cleanup routine reads a short list instead of every chat (2026-10-13)."""
+
+    def test_recent_contradictions_and_retired_scope_leftovers_are_listed(self):
+        def mem(i, scope="repo:x", evidence="", conf=0.5):
+            return {"id": i * 4 + "-x", "kind": "finding", "scope": scope, "trigger": "when", "evidence": evidence,
+                    "confidence": conf}
+        today = server.now_dt().date().isoformat()
+        rows = [mem("aa11", evidence=f"[contradicted {today}, me] wrong now"),
+                mem("bb22", evidence="[contradicted 2020-01-01, me] long ago"),
+                mem("cc33", scope="org:speechify"), mem("dd44")]
+        review = {"duplicates": [], "low_confidence": [], "stale_facts": [], "awaiting_approval": [], "total_active": 4}
+        with mock.patch.object(server, "do_review", return_value=review), \
+                mock.patch.object(server, "all_lessons", return_value=rows), \
+                mock.patch.object(server, "RETIRED_SCOPES", {"org:speechify"}):
+            out = server.do_cleanup_worklist()
+        self.assertEqual([x["id"] for x in out["contradicted_recently"]], ["aa11aa11"])
+        self.assertIn("wrong now", out["contradicted_recently"][0]["report"])
+        self.assertEqual([x["id"] for x in out["retired_scope_leftovers"]], ["cc33cc33"])
+        self.assertEqual(out["counts"]["contradicted_recently"], 1)
+
+
 class PromptFallbackCloseMatches(unittest.TestCase):
     """While the selector is down the prompt path delivers every hit within PROMPT_FALLBACK_GAP of the best, up to
     PROMPT_FALLBACK_MAX (2026-09-24 sweep), instead of a fixed three; other callers keep RECALL_MAX_GAP."""

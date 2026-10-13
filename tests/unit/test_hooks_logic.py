@@ -320,6 +320,25 @@ class WorkRoot(unittest.TestCase):
         self.assertEqual(work_roots(collections.Counter()), [], "nothing touched: the caller falls back to cwd")
 
 
+class KnownIds(unittest.TestCase):
+    """The ids a session already has, read from its transcript, so the server asks for a picker only when a prompt
+    could bring something new (2026-10-13)."""
+
+    def test_ids_from_hook_output_lessons_get_and_picker_hand_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tp, seen = os.path.join(tmp, "t.jsonl"), os.path.join(tmp, "seen")
+            rows = [{"type": "attachment", "content": "- [0fca828f-909b-44c0-85a4-4396a02543cb] (preference, global)"},
+                    {"type": "user", "message": {"content": [{"type": "tool_result", "content":
+                        "[Subagent hand-back]\n  INDEX: 477 memories\n  38d9f136: Covers hooks.\n  a46bdc74: model."}]}}]
+            with open(tp, "w") as fh:
+                fh.write("\n".join(json.dumps(r) for r in rows) + "\n")
+            self.assertEqual(user_prompt.known_ids(tp, seen), ["0fca828f", "38d9f136", "a46bdc74"])
+            with open(tp, "a") as fh:
+                fh.write(json.dumps({"type": "user", "message": {"content": "[11112222-3333-4444-5555-666677778888]"}}) + "\n")
+            self.assertIn("11112222", user_prompt.known_ids(tp, seen), "later reads pick up only the new part")
+            self.assertIn("0fca828f", user_prompt.known_ids(tp, seen), "and keep what was read before")
+
+
 class OrgScope(unittest.TestCase):
     """TruthSystems work gets its own org (2026-10-12: charter sessions were filed under org:side-projects)."""
 

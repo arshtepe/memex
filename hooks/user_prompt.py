@@ -102,6 +102,51 @@ def drop_seen(block: str, path: str) -> str:
     return "\n\n".join(kept_sections)
 
 
+FULL_ID = re.compile(r"\[([0-9a-f]{8})-[0-9a-f]{4}-")
+PICKS = re.compile(r"INDEX: \d+ memories((?:\\n\s*[-*]?\s*`?[0-9a-f]{8}`?:)[^\"]*)")
+PICK_ID = re.compile(r"\\n\s*[-*]?\s*`?([0-9a-f]{8})`?:")
+
+
+def known_ids(transcript: str, seen_file: str) -> list[str]:
+    """8-char ids of every memory this session already has in full: printed by a hook, returned by lessons_get or
+    recall, or picked by the memory picker. Read from the transcript incrementally (an offset file beside the seen
+    file), at most the last 8 MB on first read. The server uses them to ask for a picker spawn only when a prompt could
+    bring something new (server.picker_news)."""
+    ctx, off_file = seen_file + ".ctx", seen_file + ".off"
+    try:
+        known = set(open(ctx).read().split())
+    except OSError:
+        known = set()
+    try:
+        off = int(open(off_file).read().strip() or 0)
+    except (OSError, ValueError):
+        off = 0
+    try:
+        size = os.path.getsize(transcript)
+        if off > size:
+            off = 0
+        off = max(off, size - 8_000_000)
+        with open(transcript, "rb") as fh:
+            fh.seek(off)
+            chunk = fh.read(size - off).decode("utf-8", "ignore")
+        new = set(FULL_ID.findall(chunk))
+        for m in PICKS.finditer(chunk):
+            new |= set(PICK_ID.findall(m.group(1)))
+        if new - known:
+            with open(ctx, "a") as fh:
+                fh.write("\n".join(sorted(new - known)) + "\n")
+        with open(off_file, "w") as fh:
+            fh.write(str(size))
+        known |= new
+    except OSError:
+        pass
+    try:
+        known |= {i[:8] for i in open(seen_file).read().split()}
+    except OSError:
+        pass
+    return sorted(known)
+
+
 WHERE: dict = {}      # filled by session_context(): the folder and branch the session is really working in
 
 
@@ -227,6 +272,7 @@ if __name__ == "__main__":
             run.set(context_chars=len(ctx))
             raw = post("/prompt", {"text": text, "scope": scope, "extra_scope": ",".join(extra),
                                    "session_id": sess, "hook": "user_prompt", "context": ctx,
+                                   "seen": known_ids(payload.get("transcript_path") or "", seen_path(sess)),
                                    "account": run.rec.get("account"),
                                    "presence": {**{k: WHERE.get(k) for k in ("root", "branch", "cwd")},
                                                 "account": run.rec.get("account")},

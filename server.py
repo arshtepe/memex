@@ -306,6 +306,9 @@ SCOPES_CONFIG = _scopes_config()
 # naming the old scope. org:personal became org:side-projects on 2026-09-15, when `personal` became a category.
 SCOPE_ALIASES = {"org:personal": "org:side-projects", **SCOPES_CONFIG.get("scope_aliases", {})}
 SCOPE_CATEGORIES = {"org:side-projects": "project", **SCOPES_CONFIG.get("categories", {})}
+# Projects Artem has finished or left: their memories were archived, and anything still active there is a leftover
+# (a note or handoff written after the archive). The weekly cleanup archives them (do_cleanup_worklist).
+RETIRED_SCOPES = set(SCOPES_CONFIG.get("retired_scopes", []))
 
 
 def canonical_scope(scope: str) -> str:
@@ -1014,6 +1017,44 @@ def do_review() -> dict:
         "live_notes": [{"id": l["id"], "scope": l["scope"], "expires_at": l["expires_at"]}
                        for l in active if l["kind"] == "note"],
     }
+
+
+CONTRADICTED_AT = re.compile(r"\[contradicted (\d{4}-\d{2}-\d{2})")
+
+
+def do_cleanup_worklist(days: int = 8, cap: int = 10) -> dict:
+    """What the weekly memory cleanup routine should look at, bounded so a model only ever reads a short list.
+
+    Replaces the daily review (disabled 2026-09-28: ~1-1.5M Opus tokens a run, mostly spent reading every chat). Each
+    list is something a script can find and only a judgement can fix: near duplicates, memories a session contradicted
+    this week and nobody superseded, low confidence, facts not verified for weeks, and leftovers in retired scopes.
+    Counts are full; each list is capped."""
+    review = do_review()
+    active = {l["id"]: l for l in all_lessons(status="active")}
+    since = (now_dt() - dt.timedelta(days=days)).date().isoformat()
+    brief = lambda l, **kw: {"id": l["id"][:8], "kind": l["kind"], "scope": l["scope"],  # noqa: E731
+                             "trigger": " ".join((l.get("trigger") or "").split())[:160], **kw}
+    contradicted = []
+    for l in active.values():
+        dates = CONTRADICTED_AT.findall(l.get("evidence") or "")
+        if dates and max(dates) >= since:
+            note = (l.get("evidence") or "").rsplit("[contradicted", 1)[-1][:300]
+            contradicted.append(brief(l, confidence=l["confidence"], report="[contradicted" + note))
+    out = {
+        "duplicates": review["duplicates"],
+        "contradicted_recently": contradicted,
+        "low_confidence": [brief(active[x["id"]], confidence=x["confidence"]) for x in review["low_confidence"]
+                           if x["id"] in active],
+        "stale_facts": [brief(active[x["id"]], last_verified_at=x["last_verified_at"]) for x in review["stale_facts"]
+                        if x["id"] in active],
+        "retired_scope_leftovers": [brief(l) for l in active.values() if canonical_scope(l["scope"]) in RETIRED_SCOPES],
+        "awaiting_approval": review["awaiting_approval"],
+    }
+    counts = {k: len(v) for k, v in out.items()}
+    out = {k: v[:cap] for k, v in out.items()}
+    out["counts"] = counts
+    out["total_active"] = review["total_active"]
+    return out
 
 
 def do_gc(dry_run: bool = False) -> dict:
@@ -1771,6 +1812,17 @@ def picker_snapshot(lines: list[str]) -> str:
 # prompt of an outage, a change of repo or branch, or that many seconds since the last ask; a spawn costs ~100k
 # tokens and 40-150 s on a session without the lean agent type, so this is the knob to turn if the wait is too much.
 PICKER_EVERY_S = float(os.environ.get("LESSONS_PICKER_EVERY_S", "0"))
+# At 0, "every prompt" now means every prompt that could bring something new. Within the same repo and branch the
+# picker is asked again only when the prompt has at least PICKER_MIN_WORDS words and one of the 5 memories closest to
+# it by embedding scores >= PICKER_NEW_SCORE and is not among the ids the session already has (the hook sends those,
+# read from its transcript). Replayed 2026-10-13 on every memory-picker spawn in local transcripts (Mac 438 spawns in
+# 63 sessions, PC 1839): spawns -36% (Mac) and -27% (PC), and no pick the sessions later rated helped/confirmed was
+# lost on either (Mac 41 vs 40, PC 25 vs 16: a skipped spawn's picks mostly come back at the next one). Prompt-to-prompt
+# embedding similarity did not separate follow-ups (consecutive prompts in one task score below 0.7 anyway).
+# LESSONS_PICKER_NOVELTY=0 restores asking on every substantive prompt.
+PICKER_NOVELTY = os.environ.get("LESSONS_PICKER_NOVELTY", "1") != "0"
+PICKER_MIN_WORDS = int(os.environ.get("LESSONS_PICKER_MIN_WORDS", "5"))
+PICKER_NEW_SCORE = float(os.environ.get("LESSONS_PICKER_NEW_SCORE", "0.6"))
 PICKER_HEADING = "## Memory selector is down: spawn the memory picker before you act"
 # A session that was already running when agents/memory-picker.md was installed does not have the agent type
 # (checked 2026-09-21: "Agent type 'memory-picker' not found"), so it spawns general-purpose and that agent needs
@@ -1779,17 +1831,31 @@ PICKER_FILE_MARKER = "{{MEMORY_PICKER_FILE}}"
 _PICKER_ASKED: dict[str, tuple[str, str, float]] = {}       # session -> (outage key, where, when)
 
 
-def picker_due(sess: str, key: str, where: str) -> bool:
+def picker_news(text: str, seen: set) -> list[str]:
+    """Ids among the 5 memories closest to this prompt that score >= PICKER_NEW_SCORE and the session does not have."""
+    if len(text.split()) < PICKER_MIN_WORDS:
+        return []
+    res = memory.search(text[:2000], filters=base_filters(None, "active", None), top_k=5, threshold=0.0)
+    return [r["id"][:8] for r in res.get("results", [])
+            if (r.get("score") or 0) >= PICKER_NEW_SCORE and r["id"][:8] not in seen]
+
+
+def picker_due(sess: str, key: str, where: str, news: list[str] | None = None) -> bool:
+    """news is None when the session's known ids are not available (an older hook): then every prompt is due."""
     prev = _PICKER_ASKED.get(sess)
-    due = (PICKER_EVERY_S <= 0 or prev is None or prev[0] != key or (where and prev[1] and prev[1] != where)
-           or time.time() - prev[2] >= PICKER_EVERY_S)
+    if prev is None or prev[0] != key or (where and prev[1] and prev[1] != where):
+        due = True
+    elif PICKER_EVERY_S > 0:
+        due = time.time() - prev[2] >= PICKER_EVERY_S
+    else:
+        due = news is None or bool(news)
     if due and sess:
         _PICKER_ASKED[sess] = (key, where or (prev[1] if prev else ""), time.time())
     return bool(due)
 
 
 def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: list[str] | None = None,
-                        where: str = "") -> str:
+                        where: str = "", seen: list[str] | None = None) -> str:
     """When the selector's box is down, a Sonnet subagent of the session selects instead (Artem, 2026-09-11: memory
     must keep working without LM Studio; 2026-09-21: "make session spawn it as fallback").
 
@@ -1811,7 +1877,12 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
     # is really gone: the box marked down, or the breaker open after repeated failures. Anything less gets the
     # cheap shortlist, and does not use up the once-per-task ask.
     really_down = (not st["up"]) or time.time() < selector._breaker["open_until"]
-    spawn = really_down and picker_due(sess, key, where)
+    news = None
+    if really_down and PICKER_NOVELTY and PICKER_EVERY_S <= 0 and seen is not None:
+        news = picker_news(text or "", {i[:8] for i in seen} | {i[:8] for i in injected or []})
+    spawn = really_down and picker_due(sess, key, where, news)
+    if news is not None:
+        events.note(picker_news=news[:5])
     rows = outage_shortlist(text or "", scopes, listed | {i[:8] for i in injected or []})
     if not really_down:
         if not rows:
@@ -1864,7 +1935,8 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
             "branch, what was just done, what comes next>\n\n"
             f"It reads the index ({n} memories) and returns the ids of at most 5 that apply, with a reason each. Fetch "
             "them with `lessons_get(ids=[...])` and read them before acting; an answer of NONE is a valid answer. "
-            + ("Do this for every prompt while the selector is down, with a fresh SITUATION each time. "
+            + ("Do this whenever this block asks for it, with a fresh SITUATION each time: it asks again when a "
+               "prompt brings memories the session has not seen; otherwise the earlier picks still apply. "
                if PICKER_EVERY_S <= 0 else
                "Do this once per task, not per prompt: spawn again only when the task changes. ")
             + "If it fails or takes longer than two minutes, carry on with the candidates below (closest by "
@@ -1898,9 +1970,11 @@ async def _prompt(request: Request) -> Response:
             out.append("## From memory, before you act\n\n" + PRECEDENCE + "\n\n" + "\n\n".join(fmt(h, brief=True) for h in hits))
         if outage.get("down"):
             pres = body.get("presence") or {}
+            seen = body.get("seen")
             block = await asyncio.to_thread(prompt_outage_block, (body.get("session_id") or "")[:12], scopes, text,
                                             [h["id"] for h in hits],
-                                            f"{pres.get('root') or ''}@{pres.get('branch') or ''}".strip("@"))
+                                            f"{pres.get('root') or ''}@{pres.get('branch') or ''}".strip("@"),
+                                            [str(i)[:8] for i in seen[:5000]] if isinstance(seen, list) else None)
             if block:
                 out.append(block)
     events.note(extra_scopes=extra or None, **events.text_fields("prompt", text))
@@ -2566,6 +2640,20 @@ async def lessons_hygiene(request: Request) -> Response:
         out = {k: v[:limit] for k, v in out.items()}
         out["counts"] = counts
         events.note(**counts)
+        return JSONResponse(out)
+
+
+@mcp.custom_route("/lessons/cleanup", methods=["GET"])
+async def lessons_cleanup(request: Request) -> Response:
+    """The weekly memory cleanup routine's worklist (do_cleanup_worklist). ?days (default 8) and ?cap (default 10)."""
+    try:
+        days = max(1, min(60, int(request.query_params.get("days") or 8)))
+        cap = max(1, min(100, int(request.query_params.get("cap") or 10)))
+    except ValueError:
+        days, cap = 8, 10
+    with events.span("http.lessons_cleanup"):
+        out = await asyncio.to_thread(do_cleanup_worklist, days, cap)
+        events.note(**out["counts"])
         return JSONResponse(out)
 
 
