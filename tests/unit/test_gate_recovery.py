@@ -30,7 +30,7 @@ class Decide(unittest.TestCase):
     def setUp(self):
         self.g = load_gate()
         self.g.RECOVER_AFTER = 180
-        self.g.STEP_GAP = {"start_docker": 600, "compose_up": 300, "recreate": 900}
+        self.g.STEP_GAP = {"start_docker": 600, "compose_up": 300, "recreate": 900, "restart_docker": 900}
 
     def test_nothing_before_the_failure_is_old_enough(self):
         self.assertIsNone(self.g.decide(1000, None, True, True, {}))
@@ -42,10 +42,17 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.g.decide(1000, 800, True, True, {}), "recreate",
                          "running containers behind a port that answers nothing get recreated")
 
+    def test_a_start_that_did_not_help_becomes_a_forced_restart(self):
+        # 2026-10-13 PC: engine hung with Docker Desktop running; five starts did nothing for 50 minutes
+        self.assertEqual(self.g.decide(1000, 800, False, False, {"start_docker": 850}), "restart_docker")
+        self.assertEqual(self.g.decide(1000, 800, False, False, {"start_docker": 100}), "start_docker",
+                         "a start from an earlier outage does not count")
+        self.assertIsNone(self.g.decide(1000, 800, False, False, {"start_docker": 850, "restart_docker": 900}))
+
     def test_each_step_is_rate_limited(self):
         self.assertIsNone(self.g.decide(1000, 0, True, True, {"recreate": 500}))
         self.assertEqual(self.g.decide(1500, 0, True, True, {"recreate": 500}), "recreate")
-        self.assertIsNone(self.g.decide(1000, 0, False, False, {"start_docker": 700}))
+        self.assertIsNone(self.g.decide(1000, 800, False, False, {"start_docker": 700}))
 
 
 class Probe(unittest.TestCase):

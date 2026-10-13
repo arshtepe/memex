@@ -61,7 +61,8 @@ RECOVER_EVERY = float(os.environ.get("GATE_RECOVER_EVERY", "60"))
 RECOVER_AFTER = float(os.environ.get("GATE_RECOVER_AFTER", "180"))
 STEP_GAP = {"start_docker": float(os.environ.get("GATE_RECOVER_DOCKER_GAP", "600")),
             "compose_up": float(os.environ.get("GATE_RECOVER_UP_GAP", "300")),
-            "recreate": float(os.environ.get("GATE_RECOVER_RECREATE_GAP", "900"))}
+            "recreate": float(os.environ.get("GATE_RECOVER_RECREATE_GAP", "900")),
+            "restart_docker": float(os.environ.get("GATE_RECOVER_RESTART_GAP", "900"))}
 RECOVER_STATUS = os.environ.get("GATE_RECOVER_STATUS", "") or (
     os.path.join(RECOVER_DIR, "logs", "gate-recovery.json") if RECOVER_DIR else "")
 # pinned (COMPOSE_PROJECT_NAME in .env), not the folder name: the repo moved to ~/.memex/memex on 2026-10-01 and the
@@ -211,7 +212,13 @@ def decide(now: float, failing_since: float | None, docker_up: bool, containers_
     """The recovery step to take now, or None: nothing has failed long enough, or that step ran too recently."""
     if failing_since is None or now - failing_since < RECOVER_AFTER:
         return None
-    step = "start_docker" if not docker_up else "compose_up" if not containers_up else "recreate"
+    if not docker_up:
+        # Starting Docker Desktop does nothing when it is already running with a hung engine: on 2026-10-13 the PC's
+        # engine stopped answering at 19:19 and five start_docker runs "succeeded" over 50 minutes while memory stayed
+        # down. If a start during this failure did not bring the engine back, force-restart it.
+        step = "restart_docker" if last.get("start_docker", 0.0) >= failing_since else "start_docker"
+    else:
+        step = "compose_up" if not containers_up else "recreate"
     return step if now - last.get(step, 0.0) >= STEP_GAP[step] else None
 
 
@@ -253,6 +260,13 @@ def docker_state() -> tuple:
 
 def take_step(step: str) -> tuple:
     d = docker_bin()
+    if step == "restart_docker":
+        if sys.platform == "darwin":
+            run(["osascript", "-e", 'quit app "Docker"'], 60)
+        else:                                 # Docker Desktop's own CLI; a graceful stop hangs on a wedged engine
+            run([d, "desktop", "stop", "--force", "--timeout", "120"], 150)
+        time.sleep(10)
+        step = "start_docker"
     if step == "start_docker":
         if sys.platform == "darwin":
             return run(["open", "-a", "Docker"], 30)
