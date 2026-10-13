@@ -30,3 +30,6 @@ Claude Code clones this repo, asks you a few questions, and sets up the rest.
 
 Your memories stay on your machines. It needs Docker and Python 3, and setup checks both. How it works inside is in
 [AGENTS.md](AGENTS.md).
+
+Setup offers a daily backup of the memory to a compressed file outside Docker (`tools/install_backup.py`), so a broken
+Docker disk does not take your memories with it. Restore with `python3 tools/backup.py restore <file> --yes`.

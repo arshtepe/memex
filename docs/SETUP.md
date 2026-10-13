@@ -1,7 +1,7 @@
 # Setting up memex from scratch (instructions for an LLM agent)
 
 You are a Claude Code session asked to install this memory system on a machine. Read this whole file first, ask the
-questions in section 1, then do sections 2 to 9 in order. Verify each step before the next one: every step ends with a
+questions in section 1, then do sections 2 to 11 in order (the optional ones only when the answers say so). Verify each step before the next one: every step ends with a
 check you must actually run. Stop and tell the user when a check fails; do not work around it.
 
 Ground rules while you do this:
@@ -73,8 +73,11 @@ Send roughly this, adjusted to what you already found:
 > F. Can I look through your past Claude chats on this computer for times you corrected Claude, and suggest notes
 >    from them? You approve each one. [yes, last 30 days]
 > G. What name should Claude use for you? [your first name]
+> H. Back up the memory every day to a compressed file on this computer, outside Docker, so it survives if Docker
+>    breaks? [yes, keep 14 days in ~/.memex/backups]
 
-How the replies map to the decisions below: A is 1 (and 10), B is 3, C is 4, D is 13, E is 11, F is 15, G is 6.
+How the replies map to the decisions below: A is 1 (and 10), B is 3, C is 4, D is 13, E is 11, F is 15, G is 6,
+H is 16.
 Workspace pool (9) and coordination policy (8) keep their defaults unless the user brings them up.
 
 ### What each answer decides (for you, not for the user)
@@ -142,6 +145,12 @@ Workspace pool (9) and coordination policy (8) keep their defaults unless the us
     what the installing session itself reads; it runs on this session's account, roughly 0.5 to 1M tokens for 30
     days of history (an estimate: 30 days on one busy machine held 730 correction episodes, ~134k tokens of text).
     A shorter window costs less.
+16. **Daily backups** *(host)* [yes, ~/.memex/backups, 14 days, 03:17]. The store lives in a Docker volume; if Docker's
+    disk is lost or corrupted, every memory goes with it (2026-10-13: a full system drive hung Docker on one machine
+    and damaged its image store). With yes, section 11 schedules `tools/backup.py` with the operating system's own
+    scheduler (no Claude session, no tokens): a Qdrant snapshot per collection, gzipped into the folder, older than
+    the kept days deleted, the newest always kept. Ask for a different folder only if the user names one; a second
+    disk or a synced folder is better than the system drive.
 
 ## 2. Prerequisites
 
@@ -357,6 +366,21 @@ scheduled job, `claude -p` or a script that calls a model.
 
 Check: `lessons_proposed` is empty at the end (everything approved or rejected), and the report states how many
 episodes were read, how many proposals were made, and how many the user kept.
+
+## 11. Optional: daily backups *(host)*
+
+With answer 16 yes:
+
+    python3 tools/install_backup.py --enable --dir <folder> --keep <days> --time <HH:MM>
+
+It writes the choices to `.env`, registers the daily job (launchd agent `com.lessons-mem0.backup` on macOS, Task
+Scheduler task `LessonsBackup` on Windows, a crontab line on Linux) and takes the first backup at once. With no, do
+nothing; the user can turn it on later with the same command, and off with `--disable` (existing backups are kept).
+
+Restore after a disaster, once the server runs again: `python3 tools/backup.py list`, then
+`python3 tools/backup.py restore <file> --yes` (it replaces that collection with the backup).
+
+Check: `python3 tools/install_backup.py --check` prints `backups scheduled` and at least one file.
 
 ## Final report to the user
 
