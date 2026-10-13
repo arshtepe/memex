@@ -93,6 +93,8 @@ def back_up(collection: str, folder: str) -> str:
         with request("GET", f"/collections/{collection}/snapshots/{name}") as r, gzip.open(part, "wb") as fh:
             shutil.copyfileobj(r, fh, 1 << 20)
         os.replace(part, out)                 # a half-written file never looks like a backup
+        if os.name != "nt":
+            os.chmod(out, 0o600)              # it holds every memory: owner only, like .env
     finally:
         if os.path.exists(part):
             os.remove(part)
@@ -121,7 +123,7 @@ def prune(folder: str, keep_days: int, now: float | None = None) -> list[str]:
 
 def run() -> int:
     folder = backup_dir()
-    os.makedirs(folder, exist_ok=True)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
     try:
         names = collections()
     except OSError as e:
