@@ -96,24 +96,36 @@ def log(msg: str) -> None:
         print(line, file=sys.stderr, flush=True)
 
 
+# Instrumentation only (2026-10-13): on the PC the gate's process stayed alive and kept logging recovery while its own
+# port refused connections (a fresh gate bound 8765 at 20:17:23 without a conflict), and nothing said why. These
+# counters, the self-probe in watch(), the asyncio exception handler and the child's stderr file are there to show
+# what happens next time. None of them changes how the gate behaves.
+STATS = {"active": 0, "held": 0, "handled": 0, "errors": 0}
+
+
 async def connect_backend():
     """Dial the backend, retrying while it is down. Resolves the name on every attempt: after a recreate the
     container has a new address and the old one must not be cached."""
     deadline = time.monotonic() + HOLD
     waited = False
-    while True:
-        try:
-            r, w = await asyncio.open_connection(BACKEND_HOST, BACKEND_PORT)
-            if waited:
-                log("backend is back")
-            return r, w
-        except OSError as e:
-            if time.monotonic() >= deadline:
-                raise
-            if not waited:
-                log(f"backend down ({type(e).__name__}); holding callers up to {HOLD:.0f}s")
-                waited = True
-            await asyncio.sleep(RETRY)
+    try:
+        while True:
+            try:
+                r, w = await asyncio.open_connection(BACKEND_HOST, BACKEND_PORT)
+                if waited:
+                    log("backend is back")
+                return r, w
+            except OSError as e:
+                if time.monotonic() >= deadline:
+                    raise
+                if not waited:
+                    log(f"backend down ({type(e).__name__}); holding callers up to {HOLD:.0f}s")
+                    waited = True
+                    STATS["held"] += 1
+                await asyncio.sleep(RETRY)
+    finally:
+        if waited:
+            STATS["held"] -= 1
 
 
 def load_cache() -> None:
@@ -403,6 +415,47 @@ async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
 
 
 async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
+    """Counts and logs around _handle (instrumentation). An exception escaping a connection handler is otherwise
+    reported only to asyncio's default handler, i.e. stderr, which pythonw throws away."""
+    STATS["active"] += 1
+    STATS["handled"] += 1
+    try:
+        await _handle(client_r, client_w)
+    except Exception as e:  # noqa: BLE001  logged and dropped, as asyncio would have
+        STATS["errors"] += 1
+        log(f"handler error: {type(e).__name__}: {e}"[:300])
+    finally:
+        STATS["active"] -= 1
+
+
+def listening(host: str, port: int) -> str:
+    """'ok' if something accepts TCP on host:port, else the error name."""
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=3):
+            return "ok"
+    except OSError as e:
+        return type(e).__name__
+
+
+async def watch(server) -> None:
+    """Instrumentation: once a minute, check that this gate's own port still accepts connections, and log the counters
+    when that changes and every 10 minutes."""
+    loop = asyncio.get_event_loop()
+    last, n = None, 0
+    while True:
+        await asyncio.sleep(60)
+        n += 1
+        own = await loop.run_in_executor(None, listening, LISTEN_HOST, LISTEN_PORT)
+        line = (f"own port {LISTEN_HOST}:{LISTEN_PORT} {own}, serving={server.is_serving()}, active={STATS['active']}, "
+                f"held={STATS['held']}, handled={STATS['handled']}, errors={STATS['errors']}, "
+                f"tasks={len(asyncio.all_tasks())}")
+        if own != last or n % 10 == 0:
+            log(("WATCH ALERT: " if own != "ok" else "watch: ") + line)
+        last = own
+
+
+async def _handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
     """Forward one client connection. A backend that accepts and then closes without sending a byte is not back
     yet: Docker Desktop's port proxy accepts a connection moments before the container behind it listens, then
     drops it (2026-09-21 on the PC: a held caller got "closed connection without response" instead of an answer).
@@ -498,7 +551,13 @@ async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter)
                 pass
 
 
+def on_loop_error(loop, ctx: dict) -> None:
+    exc = ctx.get("exception")
+    log(f"asyncio error: {ctx.get('message')}" + (f": {type(exc).__name__}: {exc}" if exc else ""))
+
+
 async def main() -> None:
+    asyncio.get_event_loop().set_exception_handler(on_loop_error)
     server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
     log(f"gate on {LISTEN_HOST}:{LISTEN_PORT} -> {BACKEND_HOST}:{BACKEND_PORT}, holding up to {HOLD:.0f}s while it restarts"
         + (f"; MCP handshake copy in {CACHE_FILE}" if CACHE_FILE else ""))
@@ -509,8 +568,12 @@ async def main() -> None:
         log(f"recovery on: probing /health every {RECOVER_EVERY:.0f}s, acting after {RECOVER_AFTER:.0f}s of failure "
             f"(compose project {COMPOSE_PROJECT} in {RECOVER_DIR})")
         asyncio.ensure_future(recoverer())
-    async with server:
-        await server.serve_forever()
+    asyncio.ensure_future(watch(server))
+    try:
+        async with server:
+            await server.serve_forever()
+    finally:
+        log(f"serve_forever ended (serving={server.is_serving()}, active={STATS['active']}, held={STATS['held']})")
 
 
 def supervise() -> None:
@@ -522,7 +585,10 @@ def supervise() -> None:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     while True:
         started = time.time()
-        code = subprocess.call([sys.executable, os.path.abspath(__file__)], env=env, creationflags=flags)
+        # the child's stderr goes to a file: pythonw drops it, and a traceback that kills the gate lands there
+        err_path = (LOG_FILE[:-4] if LOG_FILE.endswith(".log") else LOG_FILE) + ".err" if LOG_FILE else os.devnull
+        with open(err_path, "a") as err:
+            code = subprocess.call([sys.executable, os.path.abspath(__file__)], env=env, creationflags=flags, stderr=err)
         ran = time.time() - started
         log(f"gate exited (code {code}) after {ran:.0f}s; starting it again")
         time.sleep(0.5 if ran > 5 else 10)       # a gate that dies at once (port taken) is not retried in a tight loop

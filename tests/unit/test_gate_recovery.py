@@ -111,3 +111,29 @@ class OffInTheContainer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Instrumentation(unittest.TestCase):
+    """Logging only (2026-10-13): the PC gate's own port refused while its process kept running, with nothing logged."""
+
+    def setUp(self):
+        self.g = load_gate()
+        self.lines = []
+        self.g.log = self.lines.append
+
+    def test_listening_reports_a_closed_port(self):
+        port = free_port()
+        self.assertNotEqual(self.g.listening("127.0.0.1", port), "ok")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", port))
+            s.listen(1)
+            self.assertEqual(self.g.listening("127.0.0.1", port), "ok")
+
+    def test_a_handler_error_is_logged_and_counted(self):
+        async def boom(r, w):
+            raise RuntimeError("listener trouble")
+        self.g._handle = boom
+        asyncio.run(self.g.handle(None, None))
+        self.assertEqual((self.g.STATS["errors"], self.g.STATS["active"]), (1, 0))
+        self.assertIn("handler error: RuntimeError: listener trouble", self.lines[-1])
+
