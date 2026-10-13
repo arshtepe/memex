@@ -339,6 +339,16 @@ class KnownIds(unittest.TestCase):
             self.assertIn("0fca828f", user_prompt.known_ids(tp, seen), "and keep what was read before")
 
 
+class SelectorSectionSurvivesBudget(unittest.TestCase):
+    def test_memory_items_make_room_for_the_picker_section(self):
+        items = "\n".join(f"- [{i:08x}-0000-0000-0000-000000000000] (finding, repo:x)\n  WHEN: w\n  FOUND: " + "x" * 900
+                          for i in range(8))
+        block = "## From memory, before you act\n\n" + items + "\n\n## Memory selector is down: spawn the memory picker before you act\n\nspawn it"
+        out = user_prompt.fit_keeping_selector(block)
+        self.assertIn("spawn the memory picker", out)
+        self.assertLessEqual(len(out.encode()), 7200)
+
+
 class OrgScope(unittest.TestCase):
     """TruthSystems work gets its own org (2026-10-12: charter sessions were filed under org:side-projects)."""
 

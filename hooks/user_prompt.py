@@ -147,6 +147,22 @@ def known_ids(transcript: str, seen_file: str) -> list[str]:
     return sorted(known)
 
 
+SELECTOR_HEADS = ("## Memory selector is", "## The memory selector did not answer")
+
+
+def fit_keeping_selector(block: str) -> str:
+    """budget.fit, except the selector-down section is kept whole and the memory items make room for it. It comes
+    last, so plain fit() dropped it first: on 2026-10-13 a prompt lost its "spawn the memory picker" section to five
+    memory items, leaving the session without its picks for that prompt."""
+    secs = re.split(r"\n(?=## )", (block or "").strip()) if (block or "").strip() else []
+    keep = "\n\n".join(x for x in secs if x.startswith(SELECTOR_HEADS))
+    rest = "\n\n".join(x for x in secs if not x.startswith(SELECTOR_HEADS))
+    if not keep:
+        return budget.fit(rest)
+    head = budget.fit(rest, max(1500, budget.DEFAULT - budget.size(keep) - 2)) if rest else ""
+    return "\n\n".join(x for x in (head, keep) if x)
+
+
 WHERE: dict = {}      # filled by session_context(): the folder and branch the session is really working in
 
 
@@ -284,12 +300,14 @@ if __name__ == "__main__":
             here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             raw = raw.replace("{{MEMORY_INDEX_FILE}}", os.path.join(here, "logs", "memory-index.md"))
             raw = raw.replace("{{MEMORY_PICKER_FILE}}", os.path.join(here, "agents", "memory-picker.md"))
+            out = fit_keeping_selector(drop_seen(raw, seen_path(sess))) if raw.strip() else ""
             try:                          # a spawn of the memory picker is due: the path guard holds the next
-                import picker             # acting tool call until the transcript shows it (hooks/picker.py)
-                run.set(picker_due=picker.require(sess, raw) or None)
+                import picker             # acting tool call until the transcript shows it (hooks/picker.py).
+                # Judged on what is printed, not on what the server sent: on 2026-10-13 the size budget cut the
+                # spawn section, and the guard then stopped two calls for a spawn the session was never asked for.
+                run.set(picker_due=picker.require(sess, out) or None)
             except Exception:
                 pass
-            out = budget.fit(drop_seen(raw, seen_path(sess))) if raw.strip() else ""
             ids_out = set(re.findall(r"- \[([0-9a-f-]{8,})\]", out))
             if out.strip():
                 print(out)
