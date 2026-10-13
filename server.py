@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import uuid
 
 from mcp.server import MCPServer
 from mem0 import Memory
@@ -1567,6 +1568,94 @@ def lessons_review() -> str:
     stale facts, and live notes. Run weekly; approve, merge with lesson_supersede, confirm with
     lesson_feedback, promote notes, or retire what it finds."""
     return json.dumps(do_review(), indent=2)
+
+
+# ---- weekly review (config/memory-review.md) -----------------------------------
+# A scheduled Claude session reviews the store a batch at a time: Sonnet subagents read each memory and propose small
+# edits, an Opus subagent checks every proposal, the session applies what passed. Dry run 2026-10-13 over all 503
+# memories: 126 proposals; an Opus audit of 31 found 16 correct, 12 right problem but a rewrite that dropped true detail,
+# 3 wrong or harmful (both sampled archives wrong). Hence edits instead of rewrites and the Opus check before applying.
+# Which memories are due: never reviewed, or changed (a new record, new feedback) since their last review. The state
+# is a small file next to the logs, keyed by 8-char id.
+REVIEW_STATE = os.path.join(events.LOG_DIR, "review-state.json")
+FEEDBACK_AT = re.compile(r"\[(?:helped|confirmed|contradicted|noise|not_used) (\d{4}-\d{2}-\d{2})")
+
+
+def review_state() -> dict:
+    try:
+        with open(REVIEW_STATE) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {"reviewed": {}, "batches": {}}
+
+
+def save_review_state(st: dict) -> None:
+    tmp = REVIEW_STATE + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(st, fh)
+    os.replace(tmp, REVIEW_STATE)
+
+
+def changed_at(l: dict) -> str:
+    """When this memory last changed in a way a reviewer should see: written (a supersede writes a new record) or
+    given feedback. Recall counters do not count."""
+    dates = [(l.get("created_at") or "")[:10]] + FEEDBACK_AT.findall(l.get("evidence") or "")
+    return max(d for d in dates if d) if any(dates) else ""
+
+
+def select_review(rows: list[dict], reviewed: dict, cap: int) -> tuple[list[dict], int]:
+    """(the batch, how many are due in all): due = never reviewed or changed after its review, newest change first."""
+    due = [l for l in rows if l["kind"] != "note" and changed_at(l) > (reviewed.get(l["id"][:8]) or "")]
+    due.sort(key=lambda l: changed_at(l), reverse=True)
+    return due[:cap], len(due)
+
+
+@mcp.tool()
+@safe
+def lessons_review_batch(cap: int = 40) -> str:
+    """For the weekly memory review only (config/memory-review.md): the next batch of memories to review, each with
+    its full text, feedback counts, evidence tail and closest neighbours, plus a batch_id to pass to
+    lessons_review_done once the batch is handled. Due = never reviewed, or changed since its last review."""
+    cap = max(1, min(int(cap), 100))
+    st = review_state()
+    batch, total = select_review(all_lessons(status="active"), st.get("reviewed", {}), cap)
+    items = []
+    for l in batch:
+        ev = l.get("evidence") or ""
+        near = near_duplicates(l["kind"], l["trigger"], l["rule"], exclude=l["id"], threshold=0.72)[:3]
+        items.append({"id": l["id"][:8], "kind": l["kind"], "scope": l["scope"], "category": l.get("category"),
+                      "when": l.get("trigger"), "rule": l.get("rule"), "said": l.get("said"),
+                      "wrong": l.get("wrong_prior"), "check": l.get("verify"), "provenance": l.get("provenance"),
+                      "confidence": l.get("confidence"), "created": (l.get("created_at") or "")[:10],
+                      "verified": (l.get("last_verified_at") or "")[:10], "changed": changed_at(l),
+                      "feedback": {k: len(re.findall(r"\[" + k + r" \d{4}", ev))
+                                   for k in ("helped", "confirmed", "contradicted", "noise", "not_used")},
+                      "evidence_tail": ev[-500:],
+                      "near": [{"id": d["id"][:8], "score": round(d.get("score") or 0, 2), "scope": d["scope"],
+                                "when": (d.get("trigger") or "")[:120]} for d in near]})
+    bid = uuid.uuid4().hex[:8]
+    st.setdefault("batches", {})[bid] = [i["id"] for i in items]
+    st["batches"] = dict(list(st["batches"].items())[-10:])
+    save_review_state(st)
+    return json.dumps({"batch_id": bid, "due_total": total, "count": len(items), "items": items}, indent=1)
+
+
+@mcp.tool()
+@safe
+def lessons_review_done(batch_id: str) -> str:
+    """For the weekly memory review only: mark every memory of that batch reviewed now, so the next batch moves on.
+    Call it after the batch's changes are applied (or deliberately left alone)."""
+    st = review_state()
+    ids = st.get("batches", {}).pop(batch_id, None)
+    if ids is None:
+        return f"unknown batch {batch_id}"
+    today = now()[:10]
+    for i in ids:
+        st.setdefault("reviewed", {})[i] = today
+    st["last_run"] = now()
+    save_review_state(st)
+    events.note(review_done=len(ids))
+    return f"marked {len(ids)} memories reviewed ({today})"
 
 
 # ---- plain HTTP routes (hooks) ------------------------------------------------

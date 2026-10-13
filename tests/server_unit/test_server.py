@@ -690,6 +690,23 @@ class PickerOnlyWhenSomethingIsNew(unittest.TestCase):
                                                 {"aaaa1111", "bbbb2222"}), [])
 
 
+class ReviewBatch(unittest.TestCase):
+    """Weekly review: due = never reviewed, or written / given feedback after its last review; notes never."""
+
+    def test_due_and_order(self):
+        def mem(i, created, evidence="", kind="finding"):
+            return {"id": i * 4 + "-x", "kind": kind, "created_at": created, "evidence": evidence}
+        rows = [mem("aa11", "2026-10-01T00:00:00"),
+                mem("bb22", "2026-09-01T00:00:00", "[contradicted 2026-10-12, me] now wrong"),
+                mem("cc33", "2026-09-01T00:00:00"),
+                mem("dd44", "2026-10-12T00:00:00", kind="note")]
+        reviewed = {"aa11aa11": "2026-10-05", "bb22bb22": "2026-10-05", "cc33cc33": "2026-10-05"}
+        batch, total = server.select_review(rows, reviewed, 10)
+        self.assertEqual([l["id"][:4] for l in batch], ["bb22"], "only the one with feedback after its review")
+        batch, total = server.select_review(rows, {}, 2)
+        self.assertEqual(([l["id"][:4] for l in batch], total), (["bb22", "aa11"], 3), "newest change first, capped")
+
+
 class CleanupWorklist(unittest.TestCase):
     """The weekly cleanup routine reads a short list instead of every chat (2026-10-13)."""
 
