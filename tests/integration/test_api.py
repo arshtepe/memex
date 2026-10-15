@@ -509,14 +509,13 @@ class Outage(unittest.TestCase):
         self.assertIn(self.twin[:8], body)
         self.assertNotIn(self.pref[:8].join(["- [", "]"]), body, "index lines are not `- [id]` items")
         self.assertIn("WHEN:", body)
-        # Since 2026-09-19 the cosine floor on this path is RECALL_MIN_SCORE, so an obvious match is INJECTED during
-        # an outage rather than merely listed; the shortlist then carries only what was not injected.
-        self.assertIn("## From memory, before you act", out, "a clear match is delivered, not just listed")
-        self.assertIn(self.finding[:8], out)
-        self.assertNotIn(f"`{self.pref[:8]}`", out, "preferences came at session start; not listed again")
+        # Since 2026-10-15 a prompt that asks for the picker carries no embedding matches and no candidate list: judged
+        # blind, 2 of 116 such matches applied to their prompt (34e47d87). The picker reads the index instead.
+        self.assertNotIn("## From memory, before you act", out, "no embedding matches beside a picker ask")
+        self.assertNotIn(f"`{self.finding[:8]}`", out, "no candidate list beside a picker ask")
+        self.assertIn("lessons_recall(situation)", out, "what to do if the picker fails")
         again, _ = self.prompt(s)
         self.assertIn("`lesson_record`", again, "later blocks repeat that recording still works")
-        self.assertNotIn(f"`{self.finding[:8]}`", again, "a candidate is listed once per session")
         # Since 2026-09-22 the spawn is asked for on every substantive prompt (PICKER_EVERY_S=0); since 2026-10-13 only
         # when the prompt could bring something new, judged from the ids the hook sends. This request sends none.
         self.assertIn("INDEX: {{MEMORY_INDEX_FILE}}", again, "every outage prompt asks for the picker")
@@ -538,10 +537,11 @@ class Outage(unittest.TestCase):
         self.assertIn(os.path.join(ROOT, "logs", "memory-index.md"), printed,
                       "the path is this checkout's logs dir: the hook computes it from its own location")
 
-    def test_strict_similarity_still_delivers_the_obvious_match(self):
+    def test_an_obvious_match_is_left_to_the_picker(self):
+        # since 2026-10-15 even a strong embedding match is not delivered beside a picker ask; the picker reads the index
         out, _ = self.prompt(api.sid("Q"), text="rotate the outage test signing certificate before it expires")
-        self.assertIn("## From memory, before you act", out)
-        self.assertIn(self.twin[:8], out)
+        self.assertIn("spawn the memory picker", out)
+        self.assertNotIn("## From memory, before you act", out)
 
     def test_lessons_get_fetches_what_the_session_picked(self):
         got = api.mcp("lessons_get", {"ids": [self.finding[:8]]})

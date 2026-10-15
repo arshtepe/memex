@@ -2164,8 +2164,8 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
                 "Do this for every prompt while the selector is down, with a fresh SITUATION each time. ")
                if PICKER_EVERY_S <= 0 else
                "Do this once per task, not per prompt: spawn again only when the task changes. ")
-            + "If it fails or takes longer than two minutes, carry on with the candidates below (closest by "
-            "embedding, fetch with `lessons_get(ids=[...])`). " + OUTAGE_SERVER_UP + ("\n\n" + lines if lines else ""))
+            + "If it fails or takes longer than two minutes, look up what you need with `lessons_recall(situation)`. "
+            + OUTAGE_SERVER_UP)
 
 
 async def _prompt(request: Request) -> Response:
@@ -2201,6 +2201,11 @@ async def _prompt(request: Request) -> Response:
                                             [h["id"] for h in hits],
                                             f"{pres.get('root') or ''}@{pres.get('branch') or ''}".strip("@"),
                                             [str(i)[:8] for i in seen[:5000]] if isinstance(seen, list) else None)
+            if block.startswith(PICKER_HEADING) and hits:
+                # The picker is asked for this prompt, so the embedding matches would only add noise: judged blind on
+                # 2026-10-15, 2 of 116 such matches applied to the prompt they arrived with (34e47d87).
+                out = [x for x in out if not x.startswith("## From memory, before you act")]
+                events.note(injected_ids=[], fallback_dropped=[h["id"][:8] for h in hits])
             if block:
                 out.append(block)
     events.note(extra_scopes=extra or None, **events.text_fields("prompt", text))
