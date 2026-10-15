@@ -673,6 +673,7 @@ class PickerOnlyWhenSomethingIsNew(unittest.TestCase):
     session (replayed on 2,277 real spawns: about a third fewer, no rated-useful pick lost)."""
 
     def test_follow_ups_with_nothing_new_are_not_asked(self):
+        # picker_due itself; whether news is computed at all is PICKER_NOVELTY (off by default since 2026-10-15)
         with mock.patch.object(server, "PICKER_EVERY_S", 0.0):
             self.assertTrue(server.picker_due("nv-1", "box-1", "/r@main", ["aaaa1111"]), "first ask of the outage")
             self.assertFalse(server.picker_due("nv-1", "box-1", "/r@main", []), "nothing new: earlier picks hold")

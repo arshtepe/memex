@@ -2032,7 +2032,11 @@ PICKER_EVERY_S = float(os.environ.get("LESSONS_PICKER_EVERY_S", "0"))
 # lost on either (Mac 41 vs 40, PC 25 vs 16: a skipped spawn's picks mostly come back at the next one). Prompt-to-prompt
 # embedding similarity did not separate follow-ups (consecutive prompts in one task score below 0.7 anyway).
 # LESSONS_PICKER_NOVELTY=0 restores asking on every substantive prompt.
-PICKER_NOVELTY = os.environ.get("LESSONS_PICKER_NOVELTY", "1") != "0"
+# OFF by default since 2026-10-15. Measured on 29 real prompts after it went live (Mac, 9 sessions, blind Opus judge):
+# on 12 of 19 prompts it skipped, a picker spawn would have brought a new memory that clearly applies (e.g. the
+# merge-queue memory for merge-queue questions), while what those prompts got instead applied once in 72 memories.
+# The embedding test cannot see what the picker finds below PICKER_NEW_SCORE. LESSONS_PICKER_NOVELTY=1 turns it on.
+PICKER_NOVELTY = os.environ.get("LESSONS_PICKER_NOVELTY", "0") == "1"
 PICKER_MIN_WORDS = int(os.environ.get("LESSONS_PICKER_MIN_WORDS", "5"))
 PICKER_NEW_SCORE = float(os.environ.get("LESSONS_PICKER_NEW_SCORE", "0.6"))
 PICKER_HEADING = "## Memory selector is down: spawn the memory picker before you act"
@@ -2154,8 +2158,10 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
             "branch, what was just done, what comes next>\n\n"
             f"It reads the index ({n} memories) and returns the ids of at most 5 that apply, with a reason each. Fetch "
             "them with `lessons_get(ids=[...])` and read them before acting; an answer of NONE is a valid answer. "
-            + ("Do this whenever this block asks for it, with a fresh SITUATION each time: it asks again when a "
-               "prompt brings memories the session has not seen; otherwise the earlier picks still apply. "
+            + (("Do this whenever this block asks for it, with a fresh SITUATION each time: it asks again when a "
+                "prompt brings memories the session has not seen; otherwise the earlier picks still apply. "
+                if PICKER_NOVELTY else
+                "Do this for every prompt while the selector is down, with a fresh SITUATION each time. ")
                if PICKER_EVERY_S <= 0 else
                "Do this once per task, not per prompt: spawn again only when the task changes. ")
             + "If it fails or takes longer than two minutes, carry on with the candidates below (closest by "
