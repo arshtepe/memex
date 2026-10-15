@@ -130,3 +130,35 @@ def work_roots(touched) -> list[str]:
         if top and top not in roots:
             roots.append(top)
     return roots
+
+
+def account_email() -> str:
+    """The Claude account of the running process: CLAUDE_CONFIG_DIR's .claude.json, else ~/.claude.json."""
+    import json
+    d = os.environ.get("CLAUDE_CONFIG_DIR")
+    path = os.path.join(d, ".claude.json") if d else os.path.expanduser("~/.claude.json")
+    try:
+        with open(path) as fh:
+            return ((json.load(fh).get("oauthAccount") or {}).get("emailAddress") or "").lower()
+    except (OSError, ValueError):
+        return ""
+
+
+def domain_for(path: str, email: str | None = None) -> str:
+    """The memory domain of a session (scopes.json "domains"): by its account's email suffix or its project's org.
+    "" when it is in none. A domain session gets only that domain's memories plus global ones (server.domain_filter)."""
+    domains = _config().get("domains") or {}
+    if not domains:
+        return ""
+    email = account_email() if email is None else email.lower()
+    try:
+        org = org_for(path) if path else ""
+    except Exception:  # noqa: BLE001  a broken checkout must not break the hook
+        org = ""
+    for name, d in domains.items():
+        if email and any(email.endswith(a.lower()) for a in d.get("accounts", [])):
+            return name
+        if org and org in d.get("orgs", []):
+            return name
+    return ""
+

@@ -16,7 +16,7 @@ import time
 
 STATE = os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state")
 HEADING = "## Memory selector is down: spawn the memory picker"
-INDEX_NAME = "memory-index.md"
+INDEX_NAME = "memory-index"            # memory-index.md, or memory-index-<domain>.md in a domain session
 MAX_STOPS = 2
 STALE_S = 30 * 60                      # a request nobody acted on stops mattering: the task has moved on
 

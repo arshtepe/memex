@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -347,6 +348,19 @@ class SelectorSectionSurvivesBudget(unittest.TestCase):
         out = user_prompt.fit_keeping_selector(block)
         self.assertIn("spawn the memory picker", out)
         self.assertLessEqual(len(out.encode()), 7200)
+
+
+class Domain(unittest.TestCase):
+    """The session's memory domain comes from its account or its project's org (2026-10-15)."""
+
+    def test_by_account_or_org(self):
+        import scopes
+        cfg = {"domains": {"truthsystems": {"orgs": ["org:truthsystems"], "accounts": ["@truthsystems.ai"]}}}
+        with mock.patch.object(scopes, "_config", return_value=cfg), \
+                mock.patch.object(scopes, "org_for", side_effect=lambda p: "org:truthsystems" if "TruthSystems" in p else "org:side-projects"):
+            self.assertEqual(scopes.domain_for("/x/persona", "artem.shtepenko@truthsystems.ai"), "truthsystems")
+            self.assertEqual(scopes.domain_for("/x/TruthSystems/charter", "me@proton.me"), "truthsystems")
+            self.assertEqual(scopes.domain_for("/x/persona", "me@proton.me"), "")
 
 
 class OrgScope(unittest.TestCase):

@@ -20,4 +20,14 @@ for path in paths:
         continue
     if token:
         break
-print(json.dumps({"Authorization": f"Bearer {token}"} if token else {}))
+headers = {"Authorization": f"Bearer {token}"} if token else {}
+try:                    # the session's memory domain (scopes.json "domains"): by account email or project org
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+    import scopes
+    dom = scopes.domain_for(os.getcwd())
+    if dom:
+        headers["X-Memex-Domain"] = dom
+except Exception:  # noqa: BLE001  without it the session simply gets every memory, as before
+    pass
+print(json.dumps(headers))

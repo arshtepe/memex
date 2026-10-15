@@ -690,6 +690,43 @@ class PickerOnlyWhenSomethingIsNew(unittest.TestCase):
                                                 {"aaaa1111", "bbbb2222"}), [])
 
 
+class Domains(unittest.TestCase):
+    """A domain session (TruthSystems work) gets only its domain's memories plus global ones; others see everything."""
+
+    def setUp(self):
+        self.p = [mock.patch.object(server, "DOMAINS", {"truthsystems": {"orgs": ["org:truthsystems"]}}),
+                  mock.patch.object(server, "_SCOPE_ORGS", {"repo:charter": "org:truthsystems",
+                                                             "repo:persona": "org:side-projects"})]
+        for x in self.p:
+            x.start()
+        self.addCleanup(lambda: [x.stop() for x in self.p])
+
+    def test_membership(self):
+        self.assertEqual(server.memory_domain("repo:charter"), "truthsystems")
+        self.assertEqual(server.memory_domain("org:truthsystems"), "truthsystems")
+        self.assertEqual(server.memory_domain("repo:persona"), "")
+        self.assertEqual(server.memory_domain("dir:never-seen"), "")
+
+    def test_filter_is_one_way(self):
+        rows = [{"scope": s, "id": s} for s in ("repo:charter", "global", "repo:persona", "dir:instagram_comics")]
+        ids = lambda r: [l["scope"] for l in r]
+        self.assertEqual(ids(server.domain_filter(rows, "truthsystems")), ["repo:charter", "global"])
+        self.assertEqual(ids(server.domain_filter(rows, "")), ids(rows), "outside every domain: unchanged")
+        self.assertEqual(ids(server.domain_filter(rows, None)), ids(rows), "no header at all: unchanged")
+
+    def test_lessons_get_refuses_another_domain(self):
+        lesson = {"id": "aaaa1111-x", "scope": "repo:persona", "kind": "finding", "times_recalled": 0}
+        token = server.REQ_DOMAIN.set("truthsystems")
+        try:
+            with mock.patch.object(server, "resolve_id", return_value="aaaa1111-x"), \
+                    mock.patch.object(server, "current_version", side_effect=lambda x: x), \
+                    mock.patch.object(server, "get_lesson", return_value=lesson):
+                out = server.lessons_get(["aaaa1111"])
+        finally:
+            server.REQ_DOMAIN.reset(token)
+        self.assertIn("belongs to another domain", out)
+
+
 class ReviewBatch(unittest.TestCase):
     """Weekly review: due = never reviewed, or written / given feedback after its last review; notes never."""
 

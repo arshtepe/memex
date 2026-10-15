@@ -300,6 +300,7 @@ if __name__ == "__main__":
             here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             raw = raw.replace("{{MEMORY_INDEX_FILE}}", os.path.join(here, "logs", "memory-index.md"))
             raw = raw.replace("{{MEMORY_PICKER_FILE}}", os.path.join(here, "agents", "memory-picker.md"))
+            raw = raw.replace("{{MEMORY_LOGS_DIR}}", os.path.join(here, "logs"))
             out = fit_keeping_selector(drop_seen(raw, seen_path(sess))) if raw.strip() else ""
             try:                          # a spawn of the memory picker is due: the path guard holds the next
                 import picker             # acting tool call until the transcript shows it (hooks/picker.py).

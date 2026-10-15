@@ -30,18 +30,33 @@ def _token() -> str:
 
 
 TOKEN = _token()
+_DOMAIN: list = []
+
+
+def _domain() -> str:
+    """This session's memory domain (hooks/scopes.domain_for), worked out once per process from cwd and account."""
+    if not _DOMAIN:
+        try:
+            import scopes
+            _DOMAIN.append(scopes.domain_for(os.getcwd()))
+        except Exception:  # noqa: BLE001  no domain is the safe default: behave as before
+            _DOMAIN.append("")
+    return _DOMAIN[0]
 
 
 class _Auth(urllib.request.BaseHandler):
     handler_order = 400
 
     def http_request(self, req):
-        if TOKEN and req.full_url.startswith(SERVER.rstrip("/") + "/"):
-            req.add_unredirected_header("Authorization", "Bearer " + TOKEN)
+        if req.full_url.startswith(SERVER.rstrip("/") + "/"):
+            if TOKEN:
+                req.add_unredirected_header("Authorization", "Bearer " + TOKEN)
+            dom = _domain()
+            if dom:
+                req.add_unredirected_header("X-Memex-Domain", dom)
         return req
 
     https_request = http_request
 
 
-if TOKEN:
-    urllib.request.install_opener(urllib.request.build_opener(_Auth()))
+urllib.request.install_opener(urllib.request.build_opener(_Auth()))

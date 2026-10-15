@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import os
+import contextvars
 import re
 import uuid
 
@@ -310,6 +311,111 @@ SCOPE_CATEGORIES = {"org:side-projects": "project", **SCOPES_CONFIG.get("categor
 # Projects Artem has finished or left: their memories were archived, and anything still active there is a leftover
 # (a note or handoff written after the archive). The weekly cleanup archives them (do_cleanup_worklist).
 RETIRED_SCOPES = set(SCOPES_CONFIG.get("retired_scopes", []))
+
+# ---- domains -------------------------------------------------------------------
+# A domain walls a session off from everything outside it (Artem, 2026-10-15: "work chat shouldn't know about mutuals
+# project at all"). A session in a domain gets only that domain's memories plus global ones. One-way: sessions outside
+# every domain see everything as before, including the weekly review. Measured before: in one TruthSystems charter session (8255d0ff, 291 prompts)
+# 646 of 1,004 memories delivered came from other projects, nearly all through the embedding fallback.
+# A memory belongs to the domain of its scope's org: org:<x> directly, repo:/dir: scopes through the org the hooks
+# report them with (learned from every hook request, kept in logs/scope-orgs.json). Global memories are everywhere.
+# Which domain a request is in comes from the hook body ("domain") or, for MCP tool calls, the X-Memex-Domain header
+# that tools/mcp_headers.py sends; None (an old hook, a tool, the review) means no filtering at all.
+DOMAINS = SCOPES_CONFIG.get("domains", {})
+SCOPE_ORGS_FILE = os.path.join(events.LOG_DIR, "scope-orgs.json")
+REQ_DOMAIN: contextvars.ContextVar = contextvars.ContextVar("memex_domain", default=None)
+
+
+def _load_scope_orgs() -> dict:
+    try:
+        with open(SCOPE_ORGS_FILE) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        pass
+    learned = {}                                    # first run: what the hooks have reported so far, latest wins
+    try:
+        for line in open(os.path.join(events.LOG_DIR, "events.jsonl"), errors="ignore"):
+            if '"scope": "' in line and ('"http.prompt"' in line or '"http.context"' in line):
+                try:
+                    sc = parse_scopes(json.loads(line).get("scope") or "")
+                except ValueError:
+                    continue
+                orgs = [x for x in sc if x.startswith("org:")]
+                for x in sc:
+                    if orgs and not x.startswith(("org:", "global")):
+                        learned[x] = orgs[0]
+    except OSError:
+        pass
+    return learned
+
+
+_SCOPE_ORGS: dict = {}
+
+
+def learn_scopes(scopes: list[str]) -> None:
+    """Remember which org each repo:/dir: scope was reported with, so its memories land in the right domain."""
+    global _SCOPE_ORGS
+    if not _SCOPE_ORGS:
+        _SCOPE_ORGS = _load_scope_orgs() or {"_": ""}
+    orgs = [x for x in scopes if x.startswith("org:")]
+    if not orgs:
+        return
+    changed = False
+    for x in scopes:
+        if not x.startswith(("org:", "global")) and _SCOPE_ORGS.get(x) != orgs[0]:
+            _SCOPE_ORGS[x] = orgs[0]
+            changed = True
+    if changed:
+        try:
+            tmp = SCOPE_ORGS_FILE + ".tmp"
+            with open(tmp, "w") as fh:
+                json.dump(_SCOPE_ORGS, fh)
+            os.replace(tmp, SCOPE_ORGS_FILE)
+        except OSError:
+            pass
+
+
+def memory_domain(scope: str) -> str:
+    """The domain a memory with this scope belongs to, "" for none (global, or an org in no domain)."""
+    if not _SCOPE_ORGS:
+        learn_scopes([])
+    scope = canonical_scope(scope)
+    org = scope if scope.startswith("org:") else _SCOPE_ORGS.get(scope, "")
+    for name, d in DOMAINS.items():
+        if org in d.get("orgs", []) or scope in d.get("scopes", []):
+            return name
+    return ""
+
+
+def in_domain(l: dict, dom) -> bool:
+    return not dom or l.get("scope") == "global" or memory_domain(l.get("scope") or "") == dom
+
+
+def domain_filter(rows: list[dict], dom=...) -> list[dict]:
+    dom = REQ_DOMAIN.get() if dom is ... else dom
+    return rows if not dom else [l for l in rows if in_domain(l, dom)]
+
+
+class DomainHeader:
+    """ASGI wrapper: the caller's domain from X-Memex-Domain (hooks via hooks/server_auth.py, MCP sessions via
+    tools/mcp_headers.py) into REQ_DOMAIN for the whole request, so every route and tool call sees it."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        dom = None
+        if scope.get("type") == "http":
+            for k, v in scope.get("headers") or []:
+                if k == b"x-memex-domain":
+                    dom = v.decode("latin-1").strip()
+                    dom = dom if dom in DOMAINS else ""
+                    break
+        token = REQ_DOMAIN.set(dom)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            REQ_DOMAIN.reset(token)
 
 
 def canonical_scope(scope: str) -> str:
@@ -753,7 +859,7 @@ def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | Non
     res = memory.search(situation, filters=base_filters(None, status, kind), top_k=max(limit * 3, 10),
                         threshold=0.0)
     raw = res.get("results", [])
-    hits = drop_expired(visible([to_lesson(r) for r in raw if (r.get("score") or 0) >= min_score]))
+    hits = drop_expired(domain_filter(visible([to_lesson(r) for r in raw if (r.get("score") or 0) >= min_score])))
     events.note(cosine_candidates=len(raw), cosine_floor=min_score,
                 cosine_top=round(max((r.get("score") or 0) for r in raw), 3) if raw else None,
                 cosine_above_floor=len(hits))
@@ -774,7 +880,12 @@ def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | Non
     return hits
 
 
-def do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
+def do_recall(*args, **kwargs) -> list[dict]:
+    """_do_recall, with the request's domain applied to whatever path answered (selector or cosine)."""
+    return domain_filter(_do_recall(*args, **kwargs))
+
+
+def _do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
               min_score: float = RECALL_MIN_SCORE, count: bool = True, timeout: float | None = None,
               cosine_fallback: bool = True, purpose: str = "recall", context: str | None = None,
               outage: dict | None = None, fallback: tuple[int, float] | None = None) -> list[dict]:
@@ -1355,6 +1466,9 @@ def lessons_get(ids: list[str] | str) -> str:
         except ValueError as e:
             out.append(f"{i}: {e}")
             continue
+        if not domain_filter([l]):
+            out.append(f"{i}: belongs to another domain; not shown in this session")
+            continue
         memory.update(l["id"], metadata={"times_recalled": int(l.get("times_recalled") or 0) + 1})
         out.append(fmt(l))
     events.note(n=len(wanted), ids=[w[:8] for w in wanted])
@@ -1480,7 +1594,7 @@ def lesson_pin(id: str, pinned: bool = True) -> str:
 def lessons_list(scope: str | None = None, status: str = "active", kind: str | None = None, limit: int = 100) -> str:
     """List stored memories, optionally filtered by scope list (repo:x,org:y; global always included),
     kind, and status (active, proposed, archived, retired, superseded, expired, rejected, any)."""
-    rows = all_lessons(parse_scopes(scope) if scope else None, status, kind, limit)
+    rows = domain_filter(all_lessons(parse_scopes(scope) if scope else None, status, kind, limit))
     rows.sort(key=lambda l: (l["kind"], l["scope"], -l["confidence"]))
     return "\n\n".join(fmt(l) for l in rows) if rows else "No memories stored."
 
@@ -1703,6 +1817,7 @@ def _context(request: Request) -> Response:
         except Exception as e:  # noqa: BLE001  a session start never fails over the picker's snapshot
             events.note(picker_snapshot_error=f"{type(e).__name__}: {e}"[:120])
     scopes = parse_scopes(request.query_params.get("scope", "global"))
+    learn_scopes(scopes)
     others = [x for x in known_scopes() if x not in scopes and x != "global"]
     n_find = len(all_lessons(scopes, "active", "finding"))
     head = (f"# Memories from past sessions\n\n"
@@ -1774,7 +1889,7 @@ def outage_shortlist(text: str, scopes: list[str], exclude: set) -> list[dict]:
     sel = startup_selection(scopes)
     loaded = {l["id"] for l in sel["pinned"]} | {l["id"] for rows, _ in sel["kinds"].values() for l in rows}
     res = memory.search(text[:2000], filters=base_filters(None, "active", None), top_k=OUTAGE_SHORTLIST * 3, threshold=0.0)
-    rows = visible([to_lesson(r) for r in res.get("results", [])])
+    rows = domain_filter(visible([to_lesson(r) for r in res.get("results", [])]))
     rows = [l for l in rows if l["kind"] != "note" and l["id"] not in loaded and l["id"][:8] not in exclude
             and (l["confidence"] >= INJECT_MIN_CONF or l.get("pinned"))]
     return rows[:OUTAGE_SHORTLIST]
@@ -1789,11 +1904,17 @@ CALLER_INDEX_FILE = os.path.join(events.LOG_DIR, "memory-index.md")
 CALLER_INDEX_MARKER = "{{MEMORY_INDEX_FILE}}"   # the hook swaps in the host path: the server only knows /logs
 
 
-def write_caller_index() -> tuple[str, int]:
+def caller_index_name(dom: str = "") -> str:
+    return "memory-index.md" if not dom else f"memory-index-{dom}.md"
+
+
+def write_caller_index(dom: str = "") -> tuple[str, int]:
     """Write the compact index for a session to select from; returns (path, line count). Rebuilt on every first
     outage prompt of a session, never cached: it is one Qdrant scroll and a small file, and a cached copy served a
-    stale store once already (a memory recorded during the outage must be in the index the next session reads)."""
-    rows = [l for l in all_lessons(None, "active", None) if l["kind"] != "note"]
+    stale store once already (a memory recorded during the outage must be in the index the next session reads).
+    One file per domain: memory-index.md holds no domain's memories, memory-index-<domain>.md only that domain's
+    plus global ones. Only the first feeds the memory-picker agent's built-in snapshot."""
+    rows = [l for l in domain_filter(all_lessons(None, "active", None), dom or "") if l["kind"] != "note"]
     rows.sort(key=lambda l: (l["scope"], l["kind"], (l.get("trigger") or "").lower()))
     label = lambda k: KINDS.get(k, ("DO",))[0]
     lines = [f"{l['id'][:8]} [{l['kind']}/{l['scope']}] WHEN: {' '.join((l.get('trigger') or '').split())[:90]} | "
@@ -1803,17 +1924,19 @@ def write_caller_index() -> tuple[str, int]:
             "# Read once. On each prompt, pick the ids whose WHEN describes the situation you are in and fetch them with\n"
             "# lessons_get(ids=[...]); same topic is not enough, and a memory about another project does not apply.\n\n"
             + "\n".join(lines) + "\n")
-    tmp = CALLER_INDEX_FILE + ".tmp"
-    os.makedirs(os.path.dirname(CALLER_INDEX_FILE), exist_ok=True)
+    path = os.path.join(os.path.dirname(CALLER_INDEX_FILE), caller_index_name(dom))
+    tmp = path + ".tmp"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(tmp, "w") as fh:
         fh.write(body)
-    os.replace(tmp, CALLER_INDEX_FILE)
-    events.note(caller_index_written=len(lines))
-    try:
-        picker_snapshot(lines)
-    except Exception as e:  # noqa: BLE001  the picker falls back to reading the whole index
-        events.note(picker_snapshot_error=f"{type(e).__name__}: {e}"[:120])
-    return CALLER_INDEX_FILE, len(lines)
+    os.replace(tmp, path)
+    events.note(caller_index_written=len(lines), caller_index_domain=dom or None)
+    if not dom:
+        try:
+            picker_snapshot(lines)
+        except Exception as e:  # noqa: BLE001  the picker falls back to reading the whole index
+            events.note(picker_snapshot_error=f"{type(e).__name__}: {e}"[:120])
+    return path, len(lines)
 
 
 # The picker's index as a prompt-cache prefix (2026-09-27, Artem: "implement cache"). A picker that Reads the index
@@ -1925,8 +2048,8 @@ def picker_news(text: str, seen: set) -> list[str]:
     if len(text.split()) < PICKER_MIN_WORDS:
         return []
     res = memory.search(text[:2000], filters=base_filters(None, "active", None), top_k=5, threshold=0.0)
-    return [r["id"][:8] for r in res.get("results", [])
-            if (r.get("score") or 0) >= PICKER_NEW_SCORE and r["id"][:8] not in seen]
+    rows = domain_filter([to_lesson(r) for r in res.get("results", [])])
+    return [l["id"][:8] for l in rows if (l.get("score") or 0) >= PICKER_NEW_SCORE and l["id"][:8] not in seen]
 
 
 def picker_due(sess: str, key: str, where: str, news: list[str] | None = None) -> bool:
@@ -2000,8 +2123,9 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
                 "earlier still applies; spawn it again if the task has changed. These are the closest by embedding "
                 "and not listed yet: fetch what applies with `lessons_get(ids=[...])`. " + OUTAGE_SERVER_UP
                 + "\n\n" + lines)
+    dom = REQ_DOMAIN.get() or ""
     try:
-        _, n = write_caller_index()
+        _, n = write_caller_index(dom)
     except Exception as e:  # noqa: BLE001  the shortlist below still works without the file
         events.note(caller_index_error=f"{type(e).__name__}: {e}"[:120])
         n = 0
@@ -2013,14 +2137,20 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
     return (PICKER_HEADING + "\n\n"
             f"The local model that picks memories for each prompt is unavailable ({st['reason'] or 'not answering'}). "
             "Before your first action on this prompt, spawn ONE agent in the foreground and wait for it: Agent tool, "
-            "`subagent_type: \"memory-picker\"` (if that type does not exist in this session: `general-purpose` with "
-            "`model: \"haiku\"`), with exactly this prompt, the SITUATION filled in by you:\n\n"
-            # Haiku read "read this file first unless it already is your system prompt" as an order to read it: 13 of 48
-            # eval runs made the extra Read (p50 10.6 s, max 45 s); said plainly it made none (8.9 s, 18.5 s). 2026-10-08.
-            f"    RULES: they are already your system prompt if you are the memory-picker agent; Read "
-            f"{PICKER_FILE_MARKER} only if you were given no instructions\n"
-            f"    INDEX: {CALLER_INDEX_MARKER}\n"
-            "    SITUATION: <what you are about to do and why, in plain words: the user's request, the repo and "
+            + ("`subagent_type: \"memory-picker\"` (if that type does not exist in this session: `general-purpose` with "
+               "`model: \"haiku\"`), with exactly this prompt, the SITUATION filled in by you:\n\n"
+               # Haiku read "read this file first unless it already is your system prompt" as an order to read it: 13 of
+               # 48 eval runs made the extra Read (p50 10.6 s, max 45 s); said plainly it made none (8.9 s, 18.5 s).
+               f"    RULES: they are already your system prompt if you are the memory-picker agent; Read "
+               f"{PICKER_FILE_MARKER} only if you were given no instructions\n"
+               f"    INDEX: {CALLER_INDEX_MARKER}\n"
+               if not dom else
+               # a domain session must not use the memory-picker type: its built-in snapshot is the shared index
+               "`subagent_type: \"general-purpose\"`, `model: \"haiku\"`, with exactly this prompt, the SITUATION "
+               "filled in by you:\n\n"
+               f"    RULES: Read {PICKER_FILE_MARKER} first and follow it\n"
+               f"    INDEX: {{{{MEMORY_LOGS_DIR}}}}/{caller_index_name(dom)}\n")
+            + "    SITUATION: <what you are about to do and why, in plain words: the user's request, the repo and "
             "branch, what was just done, what comes next>\n\n"
             f"It reads the index ({n} memories) and returns the ids of at most 5 that apply, with a reason each. Fetch "
             "them with `lessons_get(ids=[...])` and read them before acting; an answer of NONE is a valid answer. "
@@ -2038,6 +2168,7 @@ async def _prompt(request: Request) -> Response:
     body = await request.json()
     text = (body.get("text") or "")[:2000]
     scopes = parse_scopes(body.get("scope"))
+    learn_scopes(scopes)
     extra = [s for s in parse_scopes(body.get("extra_scope")) if s != "global" and s not in scopes]
     out = []
     if text.strip():
@@ -2872,7 +3003,7 @@ if __name__ == "__main__":
     # per-MCP-session state (every tool is a plain function; the store's own session ids travel as arguments), so
     # the only thing statelessness costs is server-initiated notifications, which this server never sends. Added
     # 2026-09-19 after four deploys in one day each left older sessions unable to reach lesson_feedback.
-    app = auth.TokenAuth(mcp.streamable_http_app(host="0.0.0.0", stateless_http=True), emit=events.emit)
+    app = auth.TokenAuth(DomainHeader(mcp.streamable_http_app(host="0.0.0.0", stateless_http=True)), emit=events.emit)
     socks = []
     for p in sorted({PORT, LAN_PORT}):
         sk = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
