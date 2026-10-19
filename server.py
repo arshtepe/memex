@@ -1724,14 +1724,28 @@ def select_review(rows: list[dict], reviewed: dict, cap: int) -> tuple[list[dict
     return due[:cap], len(due)
 
 
+def done_this_week(last_run: str | None, today: dt.date) -> bool:
+    """Whether a review already finished in today's week (Monday to Sunday, UTC). The scheduled task fires every day
+    and only the first run that completes in a week does the work: on 2026-10-19 the Monday run met a memory server
+    that had not come back from the Mac's sleep, and a Monday-only schedule would have waited a whole week."""
+    try:
+        last = dt.date.fromisoformat((last_run or "")[:10])
+    except ValueError:
+        return False
+    return last >= today - dt.timedelta(days=today.weekday())
+
+
 @mcp.tool()
 @safe
-def lessons_review_batch(cap: int = 40) -> str:
+def lessons_review_batch(cap: int = 40, weekly: bool = False) -> str:
     """For the weekly memory review only (config/memory-review.md): the next batch of memories to review, each with
     its full text, feedback counts, evidence tail and closest neighbours, plus a batch_id to pass to
-    lessons_review_done once the batch is handled. Due = never reviewed, or changed since its last review."""
+    lessons_review_done once the batch is handled. Due = never reviewed, or changed since its last review.
+    weekly=true: return count 0 with `not_due` when a review already finished this week (Monday to Sunday)."""
     cap = max(1, min(int(cap), 100))
     st = review_state()
+    if weekly and done_this_week(st.get("last_run"), now_dt().date()):
+        return json.dumps({"count": 0, "not_due": f"this week's review already finished at {st['last_run']}"})
     batch, total = select_review(all_lessons(status="active"), st.get("reviewed", {}), cap)
     items = []
     for l in batch:

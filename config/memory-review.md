@@ -7,9 +7,14 @@ that hits a permission prompt stops there until someone answers it.
 
 ## 1. Get the batch
 
-Call `lessons_review_batch(cap=40)`. It returns `batch_id`, `due_total` and up to 40 memories that were never reviewed
-or changed since their last review, each with its text, feedback counts, evidence tail and closest neighbours
-(`near`). If `count` is 0, reply "Nothing due" and stop.
+This task fires every day; only the first run that finishes in a week does the work. Call
+`lessons_review_batch(cap=40, weekly=true)`. If it has `not_due`, reply "Already done this week" and stop. Otherwise it
+returns `batch_id`, `due_total` and up to 40 memories that were never reviewed or changed since their last review, each
+with its text, feedback counts, evidence tail and closest neighbours (`near`). If `count` is 0, call
+`lessons_review_done(batch_id)` so the week counts as done, reply "Nothing due" and stop.
+
+If a `lessons` call times out or errors, try it twice more. If it still fails, reply "Memory server not answering:
+review not run, tomorrow's run retries" and stop without anything else: tomorrow's run picks the week up again.
 
 ## 2. Reviewers (Sonnet)
 

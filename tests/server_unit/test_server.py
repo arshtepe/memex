@@ -5,6 +5,7 @@ and there it talks to the test collection (LESSONS_COLLECTION=lessons_test), nev
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -743,6 +744,25 @@ class ReviewBatch(unittest.TestCase):
         self.assertEqual([l["id"][:4] for l in batch], ["bb22"], "only the one with feedback after its review")
         batch, total = server.select_review(rows, {}, 2)
         self.assertEqual(([l["id"][:4] for l in batch], total), (["bb22", "aa11"], 3), "newest change first, capped")
+
+    def test_a_failed_monday_is_retried_on_tuesday_and_a_done_week_is_skipped(self):
+        import datetime as dt
+        tue = dt.date(2026, 10, 20)
+        self.assertFalse(server.done_this_week("2026-10-13T19:25:27+00:00", tue), "last week's run: due again")
+        self.assertTrue(server.done_this_week("2026-10-19T07:20:00+00:00", tue), "Monday's run finished: skip")
+        self.assertTrue(server.done_this_week("2026-10-20T07:20:00+00:00", dt.date(2026, 10, 25)), "through Sunday")
+        self.assertFalse(server.done_this_week("2026-10-25T07:20:00+00:00", dt.date(2026, 10, 26)), "new week on Monday")
+        self.assertFalse(server.done_this_week(None, tue))
+        self.assertFalse(server.done_this_week("garbage", tue))
+
+    def test_weekly_batch_says_not_due_without_opening_a_batch(self):
+        st = {"reviewed": {}, "batches": {}, "last_run": server.now()}
+        with mock.patch.object(server, "review_state", return_value=st), \
+                mock.patch.object(server, "save_review_state") as save:
+            out = json.loads(server.lessons_review_batch(cap=5, weekly=True))
+        self.assertEqual(out["count"], 0)
+        self.assertIn("not_due", out)
+        save.assert_not_called()
 
 
 class CleanupWorklist(unittest.TestCase):

@@ -133,7 +133,7 @@ Workspace pool (9) and coordination policy (8) keep their defaults unless the us
     or changed since their last review: Sonnet subagents propose small edits, an Opus subagent checks each one, and
     only the checked ones are applied (archive, never delete). First real run 2026-10-13: 40 memories, about 370k
     subagent tokens, 1 change applied, 3 questions for the user, no permission prompts. If yes: which account, and
-    which day and time [Monday 10:00]?
+    what time [10:00]? It fires daily and does the week's review on the first day it gets through.
 13. **Personal memories** [no]. Besides work (any occupation, in any field) and side projects, should the memory also
     keep things about the user's private life: family, health, their own money, home and whereabouts, beliefs,
     feelings, tastes unrelated to work? With no, nothing personal is ever saved, received from a syncing server, or
@@ -327,8 +327,10 @@ Check: the last line is `ALL STAGES PASSED`.
 ## 9. Optional: weekly review
 
 With answer 12, create a scheduled task in the Claude desktop app (the scheduled-tasks tool) named
-`memory-weekly-review`, with the prompt from `config/memory-review.md` and the chosen day and time (cron, local time).
-The prompt uses only the memory tools and subagents, so it does not stop on permission prompts. Start it once with
+`memory-weekly-review`, with the prompt from `config/memory-review.md`, scheduled DAILY at the chosen time (cron, local
+time, e.g. `11 10 * * *`). The prompt asks the server whether this week's review already finished and stops if so, so
+the first day of the week whose run gets through does the review: a Monday run that meets a sleeping Mac or a server
+still coming back is retried the next day instead of a week later. The prompt uses only the memory tools and subagents, so it does not stop on permission prompts. Start it once with
 "Run now" (or the run_scheduled_task tool) and read the run: it must end with a report and call
 `lessons_review_done`.
 
