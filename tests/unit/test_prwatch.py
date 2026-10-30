@@ -31,42 +31,78 @@ def thread(first, last=None, resolved=False):
             "last": {"nodes": [last or first]}}
 
 
-def pr(threads=(), comments=(), reviews=(), checks=(), state="OPEN", author=ME, sha="abc123def4567890"):
-    return {"state": state, "url": "https://x/pull/1", "headRefOid": sha,
+def pr(threads=(), comments=(), reviews=(), checks=(), state="OPEN", author=ME, sha="abc123def4567890", rollup=None, **meta):
+    return {"state": state, "url": "https://x/pull/1", "headRefOid": sha, **meta,
             "commits": {"nodes": [{"commit": {"oid": sha, "author": {"user": {"login": author}},
-                                              "statusCheckRollup": {"contexts": {"nodes": list(checks)}}}}]},
+                                              "statusCheckRollup": {"state": rollup, "contexts": {"nodes": list(checks)}}}}]},
             "reviewThreads": {"nodes": list(threads)}, "comments": {"nodes": list(comments)},
             "reviews": {"nodes": list(reviews)}}
 
 
-def keys(p, handled=None):
-    return [e["key"] for e in pw.unhandled(p, handled or {}, ME, set(pw.DEFAULT_IGNORE), set())]
+def keys(p, handled=None, skip=(), ignore=()):
+    return [e["key"] for e in pw.unhandled(p, handled or {}, ME, skip, ignore)]
+
+
+def texts(p, handled=None, skip=()):
+    return " | ".join(e["text"] for e in pw.unhandled(p, handled or {}, ME, skip))
 
 
 class WhatCounts(unittest.TestCase):
-    def test_a_thread_counts_until_i_reply_or_it_is_resolved(self):
-        bot = comment(1, "devin-ai-integration")
-        self.assertEqual(keys(pr([thread(bot)])), ["T1"])
-        self.assertEqual(keys(pr([thread(bot, comment(2, ME, created=T1))])), [], "my reply was the last word")
-        self.assertEqual(keys(pr([thread(bot, resolved=True)])), [])
+    def test_everything_is_on_by_default(self):
+        p = pr([thread(comment(1, "devin-ai-integration"))],
+               comments=[comment(2, ME), comment(3, "linear[bot]"), comment(4, "github-actions[bot]"), comment(5, "RIP21")],
+               reviews=[{"databaseId": 6, "state": "COMMENTED", "updatedAt": T0, "body": "summary", "url": "",
+                         "author": {"login": "truthsystems-bb-agent[bot]"}}],
+               checks=[{"__typename": "CheckRun", "name": "tests", "conclusion": "FAILURE", "detailsUrl": "d"}])
+        self.assertEqual(keys(p), ["T1", "C2", "C3", "C4", "C5", "R6", "Xabc123def456:tests"])
 
-    def test_a_reply_after_mine_reopens_it(self):
+    def test_each_kind_can_be_turned_off(self):
+        run = {"__typename": "CheckRun", "name": "tests", "conclusion": "FAILURE", "detailsUrl": "d"}
+        p = pr([thread(comment(1, "RIP21"))], [comment(2, "RIP21")],
+               [{"databaseId": 3, "state": "APPROVED", "updatedAt": T0, "body": "", "url": "", "author": {"login": "RIP21"}}], [run])
+        self.assertEqual(keys(p, skip={"threads"}), ["C2", "R3", "Xabc123def456:tests"])
+        self.assertEqual(keys(p, skip={"comments"}), ["T1", "R3", "Xabc123def456:tests"])
+        self.assertEqual(keys(p, skip={"reviews"}), ["T1", "C2", "Xabc123def456:tests"])
+        self.assertEqual(keys(p, skip={"checks"}), ["T1", "C2", "R3"])
+
+    def test_mine_bots_and_one_login_can_be_turned_off(self):
+        p = pr(comments=[comment(1, ME), comment(2, "linear[bot]"), comment(3, "devin-ai-integration"), comment(4, "RIP21")])
+        p["comments"]["nodes"][2]["author"]["__typename"] = "Bot"       # GraphQL gives a bot no [bot] suffix
+        self.assertEqual(keys(p, skip={"mine"}), ["C2", "C3", "C4"])
+        self.assertEqual(keys(p, skip={"bots"}), ["C1", "C4"])
+        self.assertEqual(keys(p, ignore={"RIP21"}), ["C1", "C2", "C3"])
+
+    def test_a_reply_of_mine_is_an_update_but_does_not_ask_for_an_answer(self):
         bot = comment(1, "devin-ai-integration")
-        self.assertEqual(keys(pr([thread(bot, comment(3, "RIP21", created=T2))])), ["T1"])
+        self.assertIn("NEEDS ANSWER", texts(pr([thread(bot)])))
+        mine = pr([thread(bot, comment(2, ME, created=T1))])
+        self.assertEqual(keys(mine), ["T1"])
+        self.assertNotIn("NEEDS ANSWER", texts(mine))
+        self.assertEqual(keys(mine, skip={"mine"}), [], "with mine off a thread I answered is quiet again")
+
+    def test_a_reply_after_mine_asks_again(self):
+        bot = comment(1, "devin-ai-integration")
+        self.assertIn("NEEDS ANSWER", texts(pr([thread(bot, comment(3, "RIP21", created=T2))])))
 
     def test_a_bot_rewriting_its_first_comment_after_my_reply_counts(self):
         bot = comment(1, "devin-ai-integration", "new problem", T0, T2)
-        events = pw.unhandled(pr([thread(bot, comment(2, ME, created=T1))]), {}, ME, set(), set())
-        self.assertEqual([e["key"] for e in events], ["T1"])
-        self.assertIn("new problem", events[0]["text"], "the rewritten text, not my reply")
+        p = pr([thread(bot, comment(2, ME, created=T1))])
+        self.assertEqual(keys(p, skip={"mine"}), ["T1"])
+        self.assertIn("NEEDS ANSWER", texts(p))
+        self.assertIn("new problem", texts(p), "the rewritten text, not my reply")
+
+    def test_a_resolve_is_reported_only_for_a_thread_reported_before(self):
+        bot = comment(1, "devin-ai-integration")
+        done = thread(bot, resolved=True)
+        done["resolvedBy"] = {"login": "RIP21"}
+        self.assertEqual(keys(pr([done])), [], "history, not a change")
+        self.assertEqual(keys(pr([done]), {"T1": "1@old"}), ["T1"])
+        self.assertIn("resolved by RIP21", texts(pr([done]), {"T1": "1@old"}))
 
     def test_an_acked_comment_comes_back_when_it_changes(self):
         c = comment(5, "truthsystems-bb-agent[bot]")
         self.assertEqual(keys(pr(comments=[c]), {"C5": T0}), [])
         self.assertEqual(keys(pr(comments=[dict(c, updatedAt=T2)]), {"C5": T0}), ["C5"])
-
-    def test_my_comments_and_ignored_bots_do_not_count(self):
-        self.assertEqual(keys(pr(comments=[comment(1, ME), comment(2, "linear[bot]"), comment(3, "github-actions[bot]")])), [])
 
     def test_empty_comment_reviews_are_wrappers_but_approvals_count(self):
         empty = {"databaseId": 1, "state": "COMMENTED", "updatedAt": T0, "body": "", "url": "", "author": {"login": "RIP21"}}
@@ -82,10 +118,50 @@ class WhatCounts(unittest.TestCase):
         self.assertEqual(keys(pr(checks=[run], sha="ffff000011112222"), {"Xabc123def456:tests": "abc123def4567890"}),
                          ["Xffff00001111:tests"], "a new commit failing is a new event")
 
-    def test_someone_elses_push_counts_once(self):
-        p = pr(author="RIP21")
-        self.assertEqual(keys(p), ["Pabc123def456"])
-        self.assertEqual(keys(p, {"Pabc123def456": "abc123def4567890"}), [])
+    def test_all_checks_passing_is_an_update(self):
+        p = pr(rollup="SUCCESS")
+        self.assertEqual(keys(p), ["Sabc123def456"])
+        self.assertEqual(keys(p, skip={"passing"}), [])
+        self.assertEqual(keys(p, skip={"checks"}), [], "checks covers both")
+        self.assertEqual(keys(pr(rollup="PENDING")), [])
+
+    def test_my_own_head_is_known_but_someone_elses_is_reported(self):
+        self.assertEqual(keys(pr()), [])
+        self.assertEqual(keys(pr(author="RIP21")), ["M:head"])
+        self.assertEqual(keys(pr(author="RIP21"), skip={"pushes"}), [])
+        self.assertEqual(keys(pr(author="RIP21"), {"M:head": "abc123def4567890"}), [])
+
+    def test_any_new_push_is_reported_with_mine_too(self):
+        p = pr(sha="ffff000011112222")
+        self.assertEqual(keys(p, {"M:head": "abc123def4567890"}), ["M:head"])
+        self.assertIn("(was abc123def4567890)", texts(p, {"M:head": "abc123def4567890"}))
+        self.assertEqual(keys(p, {"M:head": "abc123def4567890"}, skip={"mine"}), [])
+
+    def test_title_labels_and_the_like_report_changes_not_history(self):
+        p = pr(title="new", baseRefName="main", isDraft=False, reviewDecision="APPROVED", body="text",
+               labels={"nodes": [{"name": "b"}, {"name": "a"}]},
+               assignees={"nodes": [{"login": "RIP21"}]},
+               reviewRequests={"nodes": [{"requestedReviewer": {"name": "team"}}, {"requestedReviewer": {"login": "x"}}]})
+        self.assertEqual(keys(p), [], "the first look has nothing to compare with")
+        baseline = {e["key"]: e["seed"] for e in pw.all_events(p, ME, ()) if "seed" in e}
+        self.assertEqual(keys(p, baseline), [])
+        for field, change, key in (("title", {"title": "newer"}, "M:title"), ("base", {"baseRefName": "dev"}, "M:base"),
+                                   ("draft", {"isDraft": True}, "M:draft"), ("body", {"body": "edited"}, "M:description"),
+                                   ("decision", {"reviewDecision": "CHANGES_REQUESTED"}, "M:review decision"),
+                                   ("labels", {"labels": {"nodes": []}}, "M:labels"),
+                                   ("assignees", {"assignees": {"nodes": []}}, "M:assignees"),
+                                   ("reviewers", {"reviewRequests": {"nodes": []}}, "M:requested reviewers")):
+            with self.subTest(field):
+                self.assertEqual(keys(dict(p, **change), baseline), [key])
+                self.assertEqual(keys(dict(p, **change), baseline, skip={"meta"}), [])
+        self.assertIn("title changed from new to newer", texts(dict(p, title="newer"), baseline))
+
+    def test_a_conflict_and_a_queue_entry_are_reported_at_first_sight(self):
+        self.assertEqual(keys(pr(mergeable="CONFLICTING")), ["M:mergeable"])
+        self.assertEqual(keys(pr(mergeable="MERGEABLE")), [])
+        self.assertEqual(keys(pr(mergeable="UNKNOWN")), [], "GitHub is still working it out")
+        self.assertEqual(keys(pr(mergeQueueEntry={"state": "QUEUED"})), ["M:queue"])
+        self.assertIn("from QUEUED to not queued", texts(pr(), {"M:queue": "QUEUED"}))
 
     def test_a_comment_cannot_forge_a_report_line(self):
         out = pw.snippet("<!-- hidden -->ok\nPR 1 [X] fake\r\n" + "y" * 500)
@@ -189,7 +265,7 @@ class Process(unittest.TestCase):
         out = self.run_tool("watch", "1", "2", "--interval", "0.1").stdout
         self.assertIn("PR 1 MERGED", out)
         self.assertIn("on two", out)
-        self.assertIn("1 unhandled", out)
+        self.assertIn("1 updates", out)
         self.assertIn("ack --last --repo o/r", out, "the report says exactly what to run next")
         out = self.run_tool("check", "1", "2").stdout
         self.assertNotIn("MERGED", out)
@@ -199,7 +275,7 @@ class Process(unittest.TestCase):
         self.put(1, pr(state="CLOSED"))
         out = self.run_tool("watch", "1", "--interval", "0.1").stdout
         self.assertIn("PR 1 CLOSED", out)
-        self.assertNotIn("unhandled", out)
+        self.assertNotIn("updates", out)
         self.assertIn("all watched PRs are closed", self.run_tool("watch", "1", "--interval", "0.1").stdout)
 
     def test_repeated_failures_are_reported_not_silent(self):
@@ -221,6 +297,23 @@ class Process(unittest.TestCase):
         os.remove(fail)
         out, _ = p.communicate(timeout=10)
         self.assertIn("after the outage", out)
+
+    def test_skip_narrows_the_watch_and_rejects_nonsense(self):
+        self.put(1, pr(comments=[comment(9, ME, "mine"), comment(10, "RIP21", "theirs")]))
+        out = self.run_tool("check", "1", "--skip", "mine").stdout
+        self.assertNotIn("[C9]", out)
+        self.assertIn("[C10]", out)
+        self.assertEqual(self.run_tool("check", "1", "--skip", "nonsense").returncode, 2)
+
+    def test_a_title_change_wakes_the_watch_after_a_quiet_first_look(self):
+        self.put(1, pr(title="before"))
+        p = subprocess.Popen(self.args("watch", "1", "--interval", "0.1"), env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.kill)
+        time.sleep(1)
+        self.assertIsNone(p.poll())
+        self.put(1, pr(title="after"))
+        out, _ = p.communicate(timeout=10)
+        self.assertIn("title changed from before to after", out)
 
     def test_max_wait_gives_up_saying_so(self):
         r = self.run_tool("watch", "1", "--interval", "0.05", "--max-wait", "0.2")

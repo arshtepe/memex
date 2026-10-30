@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Watch pull requests for whatever needs an answer, and exit when something does, so the session wakes up.
+"""Watch pull requests for every change, and exit when there is one, so the session wakes up.
 
 Sessions used to write this loop themselves. On 2026-10-30 one wrote seven copies in a day, ran them as
 `loop.sh | grep -m1 .`, and lost 14 review threads: grep left, the loop did not, so the background task never ended
@@ -10,11 +10,19 @@ and never woke the session, while the loop kept writing each new id to its seen 
     python3 tools/prwatch.py ack --last               # I handled everything in the last report
     python3 tools/prwatch.py ack 2231 T4423374031     # I handled these, leave the rest open
 
+Everything is reported unless the caller turns it off, because a session cannot act on what it never heard about:
+comments and reviews from anyone including bots and my own login, thread replies and resolves, pushes, checks failing
+and all passing, title, description, base, draft, labels, reviewers, assignees, review decision, merge conflicts and the
+merge queue. Lines that want a reply say NEEDS ANSWER. To narrow it, repeat --skip with one of threads, comments,
+reviews, pushes, checks (failed and passed), passing (only "all checks passed"), meta, mine, bots; --ignore <login> and
+--ignore-check <name> drop one author or one check. Example: watch 2231 --skip bots --skip mine.
+
 Rules it keeps:
 - It ends by exiting. Run it as it is, with nothing after a pipe: the exit is what wakes the session.
 - Nothing is pre-marked. The first run reports every open thing, whenever it was posted.
-- Only `ack` marks something handled, never the watcher, so a report nobody read is simply printed again. An unresolved
-  thread also stops being reported once its last comment is mine or it is resolved, without an ack.
+- Only `ack` marks something handled, never the watcher, so a report nobody read is simply printed again.
+- A resolved thread is reported only if it was reported open before. Title, labels and the like have no history to
+  report, so the first run only notes their values; a conflict, a queue entry or someone else's head commit is reported.
 - A failed pass is not silence: after --max-errors failures in a row it says so and exits 1, the PRs are then unwatched.
 - A bot that rewrites a comment makes it new again: every key carries the comment's last update.
 - It exits by itself when the session that started it is gone, so a dead session leaves no loop behind.
@@ -26,6 +34,7 @@ Only `gh` is needed. Standard library only: the Mac's system Python is 3.9.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -34,23 +43,28 @@ import sys
 import tempfile
 import time
 
-DEFAULT_IGNORE = ("linear", "github-actions")    # ticket links and Terraform plans; a failed job shows as a failed check
+SKIPPABLE = ("threads", "comments", "reviews", "pushes", "checks", "passing", "meta", "mine", "bots")
 FAILED_CHECK = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "ERROR"}
 SNIPPET = 300
+OLD = "\0old\0"                                  # where a change report shows the previous value
 
 QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    state url headRefOid
-    commits(last: 1) { nodes { commit { oid author { user { login } }
-      statusCheckRollup { contexts(first: 100) { nodes {
+    state url headRefOid title body baseRefName isDraft mergeable reviewDecision mergeQueueEntry { state }
+    labels(first: 50) { nodes { name } }
+    assignees(first: 20) { nodes { login } }
+    reviewRequests(first: 20) { nodes { requestedReviewer {
+      ... on User { login } ... on Bot { login } ... on Team { name } } } }
+    commits(last: 1) { nodes { commit { oid author { user { __typename login } }
+      statusCheckRollup { state contexts(first: 100) { nodes {
         __typename
         ... on CheckRun { name conclusion detailsUrl }
         ... on StatusContext { context state targetUrl } } } } } } }
-    reviewThreads(first: 100) { nodes { id isResolved path line
-      first: comments(first: 1) { nodes { databaseId updatedAt body url author { login } } }
-      last: comments(last: 1) { nodes { databaseId createdAt updatedAt body url author { login } } } } }
-    comments(last: 100) { nodes { databaseId updatedAt body url author { login } } }
-    reviews(last: 100) { nodes { databaseId state updatedAt body url author { login } } }
+    reviewThreads(first: 100) { nodes { id isResolved path line resolvedBy { __typename login }
+      first: comments(first: 1) { nodes { databaseId updatedAt body url author { __typename login } } }
+      last: comments(last: 1) { nodes { databaseId createdAt updatedAt body url author { __typename login } } } } }
+    comments(last: 100) { nodes { databaseId updatedAt body url author { __typename login } } }
+    reviews(last: 100) { nodes { databaseId state updatedAt body url author { __typename login } } }
   } } }"""
 
 
@@ -68,6 +82,10 @@ def gh(args: list[str]) -> str:
 def login(a: dict | None) -> str:
     """REST says devin-ai-integration[bot], GraphQL says devin-ai-integration."""
     return ((a or {}).get("login") or "").replace("[bot]", "")
+
+
+def is_bot(a: dict | None) -> bool:
+    return (a or {}).get("__typename") == "Bot" or ((a or {}).get("login") or "").endswith("[bot]")
 
 
 def snippet(body: str | None) -> str:
@@ -90,65 +108,117 @@ def fetch(repo: str, number: int) -> dict:
     return pr
 
 
-def thread_events(pr: dict, me: str, ignore: set) -> list[dict]:
+def event(cat: str, key: str, stamp: str, text: str, url: str = "", actor: dict | None = None, **extra) -> dict:
+    return {"cat": cat, "key": key, "stamp": stamp, "text": text, "url": url or "", "who": login(actor), "bot": is_bot(actor),
+            **extra}
+
+
+def byline(a: dict | None, me: str) -> str:
+    who = login(a) or "?"
+    return f"{who} (my login)" if who == me else who
+
+
+def thread_events(pr: dict, me: str) -> list[dict]:
     out = []
     for t in pr["reviewThreads"]["nodes"]:
         first, last = (t["first"]["nodes"] or [None])[0], (t["last"]["nodes"] or [None])[0]
-        if t["isResolved"] or not first or not last:
+        if not first or not last:
             continue
-        who = login(last["author"])
-        # my reply closes the thread for now, unless the opening comment was rewritten after that reply
+        key, where = f"T{first['databaseId']}", f"{t.get('path') or ''}:{t.get('line') or ''}"
+        if t["isResolved"]:
+            out.append(event("threads", key, f"resolved/{last['databaseId']}", f"thread {where} resolved by "
+                             f"{byline(t.get('resolvedBy'), me)}", last.get("url"), t.get("resolvedBy"), reopened_only=True))
+            continue
+        # a rewritten opening comment outranks my reply: bots describe new problems in their old comments
         rewritten = first["updatedAt"] > last["createdAt"] and first["databaseId"] != last["databaseId"]
-        if (who == me or who in ignore) and not rewritten:
-            continue
-        where = f"{t.get('path') or ''}:{t.get('line') or ''}"
-        out.append({"key": f"T{first['databaseId']}", "stamp": f"{last['databaseId']}@{last['updatedAt']}/{first['updatedAt']}",
-                    "text": f"thread {where} by {login(first['author'])}: {snippet((first if rewritten else last)['body'])}",
-                    "url": last.get("url") or ""})
+        src = first if rewritten else last
+        ask = "" if login(src["author"]) == me else "NEEDS ANSWER "
+        out.append(event("threads", key, f"{last['databaseId']}@{last['updatedAt']}/{first['updatedAt']}",
+                         f"{ask}thread {where} by {byline(src['author'], me)}: {snippet(src['body'])}", last.get("url"),
+                         src["author"]))
     return out
 
 
-def comment_events(pr: dict, me: str, ignore: set) -> list[dict]:
-    out = []
-    for c in pr["comments"]["nodes"]:
-        who = login(c["author"])
-        if who != me and who not in ignore:
-            out.append({"key": f"C{c['databaseId']}", "stamp": c["updatedAt"], "text": f"comment by {who}: {snippet(c['body'])}",
-                        "url": c.get("url") or ""})
+def comment_events(pr: dict, me: str) -> list[dict]:
+    out = [event("comments", f"C{c['databaseId']}", c["updatedAt"], f"comment by {byline(c['author'], me)}: {snippet(c['body'])}",
+                 c.get("url"), c["author"]) for c in pr["comments"]["nodes"]]
     for r in pr["reviews"]["nodes"]:
-        who = login(r["author"])
         body = snippet(r["body"])
         # a COMMENTED review with no text is only the wrapper of inline comments, which arrive as threads
-        if who == me or who in ignore or r["state"] == "PENDING" or (r["state"] == "COMMENTED" and not body):
+        if r["state"] == "PENDING" or (r["state"] == "COMMENTED" and not body):
             continue
-        out.append({"key": f"R{r['databaseId']}", "stamp": r["updatedAt"], "text": f"review {r['state']} by {who}: {body}",
-                    "url": r.get("url") or ""})
+        out.append(event("reviews", f"R{r['databaseId']}", r["updatedAt"], f"review {r['state']} by {byline(r['author'], me)}: {body}",
+                         r.get("url"), r["author"]))
     return out
 
 
-def head_events(pr: dict, me: str, ignore: set, ignore_checks: set) -> list[dict]:
+def check_events(pr: dict, ignore_checks: set) -> list[dict]:
     nodes = pr["commits"]["nodes"]
     if not nodes:
         return []
-    commit = nodes[0]["commit"]
+    commit, out = nodes[0]["commit"], []
     sha = commit["oid"]
-    out = []
-    author = login((commit.get("author") or {}).get("user"))
-    if author and author != me and author not in ignore:
-        out.append({"key": f"P{sha[:12]}", "stamp": sha, "text": f"push by {author}: {sha[:12]}", "url": ""})
     rollup = commit.get("statusCheckRollup") or {}
     for c in (rollup.get("contexts") or {}).get("nodes") or []:
         name = c.get("name") or c.get("context") or "?"
         if (c.get("conclusion") or c.get("state")) in FAILED_CHECK and name not in ignore_checks:
-            out.append({"key": f"X{sha[:12]}:{name}", "stamp": sha, "text": f"check failed: {name}",
-                        "url": c.get("detailsUrl") or c.get("targetUrl") or ""})
+            out.append(event("checks", f"X{sha[:12]}:{name}", sha, f"check failed: {name}", c.get("detailsUrl") or c.get("targetUrl")))
+    if rollup.get("state") == "SUCCESS":
+        out.append(event("passing", f"S{sha[:12]}", sha, f"all checks passed on {sha[:12]}"))
     return out
 
 
-def unhandled(pr: dict, handled: dict, me: str, ignore: set, ignore_checks: set) -> list[dict]:
-    """What this PR still needs from me: everything open that was not acked at its current version."""
-    events = thread_events(pr, me, ignore) + comment_events(pr, me, ignore) + head_events(pr, me, ignore, ignore_checks)
-    return [e for e in events if handled.get(e["key"]) != e["stamp"]]
+def names(pr: dict, field: str, read) -> str:
+    return ", ".join(sorted(filter(None, (read(n) for n in ((pr.get(field) or {}).get("nodes") or [])))))
+
+
+def meta_events(pr: dict, me: str) -> list[dict]:
+    """Values with no history to report. `seed` is what the first look counts as already known."""
+    out, url = [], pr.get("url")
+    nodes = pr["commits"]["nodes"]
+    if nodes:
+        commit = nodes[0]["commit"]
+        user = (commit.get("author") or {}).get("user")
+        mine = login(user) in ("", me)
+        out.append(event("pushes", "M:head", commit["oid"], f"new push by {byline(user, me)}: {commit['oid']} (was {OLD})", url, user,
+                         seed=commit["oid"] if mine else ""))
+    reviewer = lambda n: (lambda r: r.get("login") or r.get("name"))(n.get("requestedReviewer") or {})  # noqa: E731
+    values = {"title": pr.get("title"), "base": pr.get("baseRefName"), "draft": str(pr.get("isDraft", "")),
+              "review decision": pr.get("reviewDecision"), "labels": names(pr, "labels", lambda n: n.get("name")),
+              "assignees": names(pr, "assignees", login), "requested reviewers": names(pr, "reviewRequests", reviewer)}
+    for field, value in values.items():
+        value = str(value or "")
+        out.append(event("meta", f"M:{field}", value, f"{field} changed from {OLD} to {value or 'none'}", url, seed=value))
+    body = pr.get("body") or ""
+    digest = hashlib.sha1(body.encode()).hexdigest()[:12]
+    out.append(event("meta", "M:description", digest, f"description changed: {snippet(body)}", url, seed=digest))
+    if pr.get("mergeable") in ("MERGEABLE", "CONFLICTING"):
+        out.append(event("meta", "M:mergeable", pr["mergeable"], f"merge state changed from {OLD} to {pr['mergeable']}", url,
+                         seed="MERGEABLE"))
+    queue = (pr.get("mergeQueueEntry") or {}).get("state") or "not queued"
+    out.append(event("meta", "M:queue", queue, f"merge queue changed from {OLD} to {queue}", url, seed="not queued"))
+    return out
+
+
+def all_events(pr: dict, me: str, ignore_checks) -> list[dict]:
+    return thread_events(pr, me) + comment_events(pr, me) + check_events(pr, set(ignore_checks)) + meta_events(pr, me)
+
+
+def wanted(e: dict, me: str, skip, ignore) -> bool:
+    return not (e["cat"] in skip or (e["cat"] == "passing" and "checks" in skip) or e["who"] in ignore
+                or (e["who"] == me and "mine" in skip) or (e["bot"] and "bots" in skip))
+
+
+def unhandled(pr: dict, handled: dict, me: str, skip=(), ignore=(), ignore_checks=()) -> list[dict]:
+    """Every change this PR has that was not acked at its current version and the caller did not turn off."""
+    out = []
+    for e in all_events(pr, me, ignore_checks):
+        if not wanted(e, me, skip, ignore) or (e.get("reopened_only") and e["key"] not in handled):
+            continue
+        old = handled.get(e["key"], e["seed"]) if "seed" in e else handled.get(e["key"])
+        if old != e["stamp"]:
+            out.append(dict(e, text=e["text"].replace(OLD, old or "none")))
+    return out
 
 
 def load_state(path: str) -> dict:
@@ -171,20 +241,25 @@ def save_state(path: str, st: dict) -> None:
     os.replace(tmp, path)
 
 
-def scan(repo: str, numbers: list[int], st: dict, me: str, ignore: set, ignore_checks: set) -> tuple[list[str], dict, list[int]]:
-    """(report lines, {pr: {key: stamp}} of those lines, PRs that closed). Raises GhError if a PR cannot be read."""
-    lines, reported, closed = [], {}, []
+def scan(repo: str, numbers: list[int], st: dict, me: str, skip: set, ignore: set, ignore_checks: set):
+    """(report lines, {pr: {key: stamp}} of those lines, PRs that closed, first-look values to keep).
+    Raises GhError if a PR cannot be read."""
+    lines, reported, closed, seeds = [], {}, [], {}
     for n in numbers:
         pr = fetch(repo, n)
         if pr["state"] != "OPEN":
             closed.append(n)
             lines.append(f"PR {n} {pr['state']}: no longer watched {pr['url']}")
             continue
-        events = unhandled(pr, st["handled"].get(str(n), {}), me, ignore, ignore_checks)
+        handled = st["handled"].get(str(n), {})
+        new = {e["key"]: e["seed"] for e in all_events(pr, me, ignore_checks) if "seed" in e and e["key"] not in handled}
+        if new:
+            seeds[str(n)] = new
+        events = unhandled(pr, handled, me, skip, ignore, ignore_checks)
         reported[str(n)] = {e["key"]: e["stamp"] for e in events}
         for e in events:
             lines.append(f"PR {n} [{e['key']}] {e['text']}" + (f" {e['url']}" if e["url"] else ""))
-    return lines, reported, closed
+    return lines, reported, closed, seeds
 
 
 def report(lines: list[str]) -> bool:
@@ -203,8 +278,7 @@ def report(lines: list[str]) -> bool:
 
 def cmd_watch(a, repo: str, path: str, once: bool) -> int:
     me = gh(["api", "user", "--jq", ".login"]).strip()
-    ignore = set(DEFAULT_IGNORE) | {login({"login": x}) for x in a.ignore}
-    checks = set(a.ignore_check)
+    skip, ignore, checks = set(a.skip), {login({"login": x}) for x in a.ignore}, set(a.ignore_check)
     started, parent, errors = time.time(), os.getppid(), 0
     while True:
         st = load_state(path)                   # re-read: an ack may land while this waits
@@ -212,7 +286,7 @@ def cmd_watch(a, repo: str, path: str, once: bool) -> int:
         if not numbers:
             return 0 if report(["all watched PRs are closed"]) else 1
         try:
-            lines, reported, closed = scan(repo, numbers, st, me, ignore, checks)
+            lines, reported, closed, seeds = scan(repo, numbers, st, me, skip, ignore, checks)
             errors = 0
         except (GhError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
             errors += 1
@@ -221,12 +295,18 @@ def cmd_watch(a, repo: str, path: str, once: bool) -> int:
                 return 1
             time.sleep(a.interval)
             continue
+        if seeds:
+            st = load_state(path)
+            for n, values in seeds.items():
+                for k, v in values.items():
+                    st["handled"].setdefault(n, {}).setdefault(k, v)
+            save_state(path, st)
         if lines or once:
             if not lines:
-                lines = ["nothing unhandled"]
+                lines = ["nothing new"]
             elif any(reported.values()):
                 state = f" --state {a.state}" if a.state else ""
-                lines.append(f"{sum(len(v) for v in reported.values())} unhandled. Handle each, then run "
+                lines.append(f"{sum(len(v) for v in reported.values())} updates. Read them all, act on what needs it, then run "
                              f"`python3 {os.path.abspath(__file__)} ack --last --repo {repo}{state}` and watch again.")
             if not report(lines):
                 return 1
@@ -282,8 +362,9 @@ def main() -> int:
         p.add_argument("--interval", type=float, default=90, help="seconds between looks")
         p.add_argument("--max-wait", type=float, default=0, help="give up after this many seconds; 0 waits on")
         p.add_argument("--max-errors", type=int, default=10, help="failed looks in a row before it reports and exits")
-        p.add_argument("--ignore", action="append", default=[], help="another login whose comments do not count")
-        p.add_argument("--ignore-check", action="append", default=[], help="a check whose failure does not count")
+        p.add_argument("--skip", action="append", default=[], choices=SKIPPABLE, help="turn one kind of update off; repeat")
+        p.add_argument("--ignore", action="append", default=[], help="a login whose activity is not reported")
+        p.add_argument("--ignore-check", action="append", default=[], help="a check whose failure is not reported")
     p = sub.add_parser("ack", parents=[common])
     p.add_argument("--last", action="store_true", help="everything in the last report")
     p.add_argument("keys", nargs="*", help="PR number, then keys from the report")
