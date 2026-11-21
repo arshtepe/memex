@@ -7,11 +7,17 @@ that hits a permission prompt stops there until someone answers it.
 
 ## 1. Get the batch
 
-This task fires every day; only the first run that finishes in a week does the work. Call
-`lessons_review_batch(cap=40, weekly=true)`. If it has `not_due`, reply "Already done this week" and stop. Otherwise it
-returns `batch_id`, `due_total` and up to 40 memories that were never reviewed or changed since their last review, each
-with its text, feedback counts, evidence tail and closest neighbours (`near`). If `count` is 0, call
-`lessons_review_done(batch_id)` so the week counts as done, reply "Nothing due" and stop.
+This task fires every day; only the first run that finishes in a week does the work, and that run reviews EVERY due
+memory, batch after batch, not only the first one. Call `lessons_review_batch(cap=40, weekly=true)`. If it has
+`not_due`, reply "Already done this week" and stop. Otherwise it returns `batch_id`, `due_total` and up to 40 memories
+that were never reviewed or changed since their last review, each with its text, feedback counts, evidence tail and
+closest neighbours (`near`). If `count` is 0, call `lessons_review_done(batch_id)` so the week counts as done, reply
+"Nothing due" and stop.
+
+After each batch is applied and marked done (steps 2 to 4), call `lessons_review_batch(cap=40)` (without `weekly`)
+for the next one and repeat steps 2 to 4, until a batch comes back with `count` 0 (mark that one done too). Then write
+one report for all batches (step 5). A batch result too large to return inline is saved to a file: read its ids from
+that file in parts and let the reviewers fetch the memories with `lessons_get`.
 
 If a `lessons` call times out or errors, try it twice more. If it still fails, reply "Memory server not answering:
 review not run, tomorrow's run retries" and stop without anything else: tomorrow's run picks the week up again.
@@ -47,7 +53,8 @@ Then call `lessons_review_done(batch_id)`.
 
 ## 5. Report
 
-Reply with, in this order: the batch size and `due_total`; one line per applied change (id, action, why); proposals
+Reply with, in this order: how many batches and memories were reviewed and the first batch's `due_total`; one line
+per applied change (id, action, why); proposals
 the checker stopped and why; things listed for the user (`reject`, `rekind`, `verify`, skipped edits) with the exact
 question to answer; and the subagents' total token counts. No em dashes. Also save the same report as a note:
 `note_record(scope="repo:lessons-mem0", text=<report>)`.
