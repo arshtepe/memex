@@ -206,6 +206,18 @@ def main() -> int:
         return 0
     tool, inp = payload.get("tool_name") or "", payload.get("tool_input") or {}
     sess = payload.get("session_id") or ""
+    if tool in ("Agent", "Task"):          # only the picker check applies to spawning an agent; nothing else here does
+        try:
+            import picker
+            stop = picker.agent_guard(tool, inp)
+        except Exception:
+            stop = None
+        if stop:
+            Run("path_guard", payload).done(decision="picker_wrong_type", tool=tool,
+                                            subagent_type=str(inp.get("subagent_type") or "")[:40])
+            print(stop, file=sys.stderr)
+            return 2
+        return 0
     try:                                   # a skill a delivered memory told this session to load, still not loaded
         import action_rules
         stop = action_rules.skill_block(sess, tool, payload.get("transcript_path") or "")

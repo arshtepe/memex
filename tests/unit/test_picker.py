@@ -89,6 +89,29 @@ class Picker(unittest.TestCase):
             body = fh.read()
         self.assertIn("Do NOT copy memory text", body, "the reply is ids and reasons, never re-typed memories")
 
+    def test_the_index_reading_type_has_the_same_two_tools(self):
+        with open(os.path.join(ROOT, "agents", "memory-picker-index.md")) as fh:
+            head = fh.read().split("---")[1]
+        self.assertIn("name: memory-picker-index\n", head)
+        self.assertIn("tools: Read, mcp__lessons__lessons_get\n", head)
+
+    def test_a_picker_of_any_other_type_is_refused(self):
+        # 2026-11-21: every picker that ran commands, edited files, opened a PR or dispatched a workflow was
+        # general-purpose (204 of 976 runs); the two picker types never did (be3eba90).
+        pick = "RULES: x\n    INDEX: /tmp/logs/memory-index.md\n    SITUATION: fixing the decider"
+        stop = picker.agent_guard("Agent", {"subagent_type": "general-purpose", "prompt": pick})
+        self.assertIn("STOP", stop)
+        self.assertIn("lessons_recall", stop, "what to do when neither picker type exists")
+        self.assertIsNotNone(picker.agent_guard("Agent", {"prompt": pick}), "no type means general-purpose")
+        self.assertIsNotNone(picker.agent_guard("Task", {"subagent_type": "Explore", "prompt": pick}))
+        for ok in picker.PICKER_TYPES:
+            self.assertIsNone(picker.agent_guard("Agent", {"subagent_type": ok, "prompt": pick}))
+
+    def test_other_agents_and_tools_are_left_alone(self):
+        self.assertIsNone(picker.agent_guard("Agent", {"subagent_type": "general-purpose", "prompt": "review PR 12"}))
+        self.assertIsNone(picker.agent_guard("Bash", {"command": "echo INDEX: SITUATION:"}))
+        self.assertIsNone(picker.agent_guard("Agent", None), "a malformed call never raises")
+
 
 if __name__ == "__main__":
     unittest.main()

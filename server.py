@@ -2055,8 +2055,9 @@ PICKER_MIN_WORDS = int(os.environ.get("LESSONS_PICKER_MIN_WORDS", "5"))
 PICKER_NEW_SCORE = float(os.environ.get("LESSONS_PICKER_NEW_SCORE", "0.6"))
 PICKER_HEADING = "## Memory selector is down: spawn the memory picker before you act"
 # A session that was already running when agents/memory-picker.md was installed does not have the agent type
-# (checked 2026-09-21: "Agent type 'memory-picker' not found"), so it spawns general-purpose and that agent needs
-# the same instructions: the prompt names the file, and the prompt hook turns this marker into the checkout's copy.
+# (checked 2026-09-21: "Agent type 'memory-picker' not found"). It used to spawn general-purpose with this file as its
+# instructions; since 2026-11-21 it uses lessons_recall instead (general-purpose pickers acted on their own, be3eba90).
+# The RULES line still names the file, and the prompt hook turns this marker into the checkout's copy.
 PICKER_FILE_MARKER = "{{MEMORY_PICKER_FILE}}"
 _PICKER_ASKED: dict[str, tuple[str, str, float]] = {}       # session -> (outage key, where, when)
 
@@ -2129,8 +2130,9 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
     if not rows and not spawn:
         events.note(outage_block="reminder")
         return ("## Memory selector is still down\n\nWhat the memory picker returned earlier in this session still "
-                "applies. If the task has changed since, spawn it again (subagent_type `memory-picker`) before you "
-                "act. " + OUTAGE_SERVER_UP)
+                "applies. If the task has changed since, spawn it again (subagent_type "
+                + ("`memory-picker-index`" if REQ_DOMAIN.get() else "`memory-picker`") + ") before you act. "
+                + OUTAGE_SERVER_UP)
     if sess:
         _OUTAGE_LISTED[sess] = (key, listed | {l["id"][:8] for l in rows})
     lines = "\n".join(f"* `{l['id'][:8]}` {l['kind']} ({l['scope']}): {' '.join((l.get('trigger') or '').split())[:120]}"
@@ -2155,21 +2157,29 @@ def prompt_outage_block(sess: str, scopes: list[str], text: str = "", injected: 
     return (PICKER_HEADING + "\n\n"
             f"The local model that picks memories for each prompt is unavailable ({st['reason'] or 'not answering'}). "
             "Before your first action on this prompt, spawn ONE agent in the foreground and wait for it: Agent tool, "
-            + ("`subagent_type: \"memory-picker\"` (if that type does not exist in this session: `general-purpose` with "
-               "`model: \"haiku\"`), with exactly this prompt, the SITUATION filled in by you:\n\n"
-               # Haiku read "read this file first unless it already is your system prompt" as an order to read it: 13 of
-               # 48 eval runs made the extra Read (p50 10.6 s, max 45 s); said plainly it made none (8.9 s, 18.5 s).
-               f"    RULES: they are already your system prompt if you are the memory-picker agent; Read "
-               f"{PICKER_FILE_MARKER} only if you were given no instructions\n"
-               f"    INDEX: {CALLER_INDEX_MARKER}\n"
+            # Only the two picker types, which have Read and lessons_get and nothing else. Never general-purpose: before
+            # 2026-11-21 the block offered it (and gave it to every domain session), and general-purpose pickers ran
+            # commands or edited files in 204 of 976 runs, read a SITUATION that described the next step as their task,
+            # opened a duplicate PR and dispatched a workflow (finding be3eba90). hooks/picker.py refuses one.
+            + ("`subagent_type: \"memory-picker\"` (if that type does not exist in this session: "
+               "`\"memory-picker-index\"`)"
                if not dom else
                # a domain session must not use the memory-picker type: its built-in snapshot is the shared index
-               "`subagent_type: \"general-purpose\"`, `model: \"haiku\"`, with exactly this prompt, the SITUATION "
-               "filled in by you:\n\n"
-               f"    RULES: Read {PICKER_FILE_MARKER} first and follow it\n"
+               "`subagent_type: \"memory-picker-index\"`")
+            + ", with exactly this prompt, the SITUATION filled in by you. If neither type exists in this session, do "
+            "not spawn any other agent: use `lessons_recall(situation)` instead.\n\n"
+            # Haiku read "read this file first unless it already is your system prompt" as an order to read it: 13 of
+            # 48 eval runs made the extra Read (p50 10.6 s, max 45 s); said plainly it made none (8.9 s, 18.5 s).
+            + (f"    RULES: they are already your system prompt if you are a memory-picker agent; Read "
+               f"{PICKER_FILE_MARKER} only if you were given no instructions\n")
+            + (f"    INDEX: {CALLER_INDEX_MARKER}\n" if not dom else
                f"    INDEX: {{{{MEMORY_LOGS_DIR}}}}/{caller_index_name(dom)}\n")
-            + "    SITUATION: <what you are about to do and why, in plain words: the user's request, the repo and "
-            "branch, what was just done, what comes next>\n\n"
+            # A description, not a plan: "I will change X, then push" reads as a work order to any agent that can act.
+            + "    SITUATION: <describe the task in plain words: the user's request, the repo and branch, what was just "
+            "done, and the kind of step coming up (for example a push, a deploy, a PR). Describe it; do not write "
+            "instructions or a plan>\n"
+            "    ONLY: read the index and reply with memory ids and reasons. Take no other action: do not run commands, "
+            "edit or write files, commit, push, open PRs, dispatch workflows or call any API.\n\n"
             f"It reads the index ({n} memories) and returns the ids of at most 5 that apply, with a reason each. Fetch "
             "them with `lessons_get(ids=[...])` and read them before acting; an answer of NONE is a valid answer. "
             + (("Do this whenever this block asks for it, with a fresh SITUATION each time: it asks again when a "

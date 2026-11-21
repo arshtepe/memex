@@ -50,6 +50,32 @@ def require(session: str, block: str) -> bool:
     return True
 
 
+# The only agent types allowed to pick memories: both have Read and lessons_get and nothing else. A general-purpose
+# picker has every tool and treats a SITUATION that describes the next step as its task: 204 of 976 ran commands or
+# edited files, one opened a duplicate PR, one dispatched a workflow apply (finding be3eba90, 2026-11-21).
+PICKER_TYPES = ("memory-picker", "memory-picker-index")
+
+
+def agent_guard(tool: str, inp: dict) -> str | None:
+    """A stop message when an Agent call is a memory picker (its prompt has the INDEX and SITUATION lines) of any
+    other type; None for every other call. Never raises."""
+    try:
+        if tool not in ("Agent", "Task"):
+            return None
+        prompt = str((inp or {}).get("prompt") or "")
+        if "INDEX:" not in prompt or "SITUATION:" not in prompt:
+            return None
+        kind = str((inp or {}).get("subagent_type") or "general-purpose")
+        if kind in PICKER_TYPES:
+            return None
+        return (f"STOP: a memory picker must be subagent_type \"memory-picker\" or \"memory-picker-index\", not "
+                f"\"{kind}\". Those two can only read the index and fetch memories; any other agent has every tool and "
+                "may act on the SITUATION. Spawn one of them with the same prompt. If neither type exists in this "
+                "session, do not spawn a picker: use lessons_recall(situation) instead.")
+    except Exception:  # noqa: BLE001  a guard error must never block a tool
+        return None
+
+
 def spawned(transcript_path: str, since: float) -> bool:
     """True when the transcript holds an Agent (or Task) call naming the index file, made after `since`."""
     try:
@@ -108,6 +134,6 @@ def block(session: str, transcript_path: str, agent_id: str = "") -> tuple[str |
     _save(session, state)
     return ("STOP: the memory selector is down and this task has not had its memories picked yet. Spawn the "
             "memory-picker agent first, exactly as the \"Memory selector is down: spawn the memory picker\" block "
-            "in your last prompt says (Agent tool, subagent_type memory-picker, the INDEX and SITUATION lines), read "
+            "in your last prompt says (Agent tool, the subagent_type it names, the INDEX, SITUATION and ONLY lines), read "
             "what it returns, then make this call again. If you are a subagent, you cannot spawn agents: just make "
             f"the call again. (Stopped {state['stops']} of {MAX_STOPS} times; after that calls go through.)"), "picker_stop"

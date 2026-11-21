@@ -501,6 +501,11 @@ class Outage(unittest.TestCase):
         self.assertIn("INDEX: {{MEMORY_INDEX_FILE}}", out, "the block gives the exact prompt line for the agent")
         self.assertIn('subagent_type: "memory-picker"', out)
         self.assertIn("SITUATION:", out)
+        # Never general-purpose: those pickers ran commands or edited files in 204 of 976 runs (be3eba90, 2026-11-21)
+        self.assertNotIn("general-purpose", out)
+        self.assertIn('"memory-picker-index"', out, "the fallback type is the index-reading picker")
+        self.assertIn("Take no other action", out, "the prompt itself forbids acting")
+        self.assertNotIn("what comes next", out, "the SITUATION is a description, not a plan")
         index = os.path.join(ROOT, "logs-test", "memory-index.md")
         self.assertTrue(os.path.exists(index), "the compact index is written where the host can read it")
         with open(index) as fh:
@@ -533,7 +538,7 @@ class Outage(unittest.TestCase):
         self.assertNotIn("{{MEMORY_INDEX_FILE}}", printed, "the marker must never reach a session")
         self.assertNotIn("{{MEMORY_PICKER_FILE}}", printed)
         self.assertIn(os.path.join(ROOT, "agents", "memory-picker.md"), printed,
-                      "a session without the agent type spawns general-purpose, which needs the instructions file")
+                      "the RULES line names the instructions file in case an agent got none")
         self.assertIn(os.path.join(ROOT, "logs", "memory-index.md"), printed,
                       "the path is this checkout's logs dir: the hook computes it from its own location")
 

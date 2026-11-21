@@ -285,7 +285,7 @@ that names a skill can require it:
 Check: in a NEW Claude Code session, the start shows `# Memories from past sessions` and `**Your session id:`; run
 `claude mcp list` (with the right `CLAUDE_CONFIG_DIR`) and see `lessons` connected. The start block is saved to a file
 and only its first 2 KB shown when it is large; that is a known limit, not a failed install. Also check the hooks
-merged in full: `settings.json` must hold every command in `config/settings.hooks.json` (11 entries across
+merged in full: `settings.json` must hold every command in `config/settings.hooks.json` (12 entries across
 SessionStart, UserPromptSubmit, PreCompact, SessionEnd, Stop, PreToolUse and PostToolUseFailure).
 
 ## 7. Client devices

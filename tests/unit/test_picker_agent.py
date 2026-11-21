@@ -69,9 +69,21 @@ class Install(unittest.TestCase):
     def test_a_snapshot_is_installed_once(self):
         json.dump({"ver": "abcd1234"}, open(os.path.join(self.picker, "current.json"), "w"))
         open(os.path.join(self.picker, "snap-abcd1234.md"), "w").write(SNAP)
-        self.assertEqual(picker_agent.install(), f"snapshot abcd1234 (installed: {self.target})")
+        index = os.path.join(self.dir, "agents", "memory-picker-index.md")
+        self.assertEqual(picker_agent.install(), f"snapshot abcd1234 (installed: {self.target}, {index})")
         self.assertIn(os.path.join(self.picker, "delta-abcd1234.md"), open(self.target).read())
         self.assertEqual(picker_agent.install(), "snapshot abcd1234", "unchanged: not rewritten")
+
+    def test_the_index_reading_type_is_installed_beside_it_without_the_snapshot(self):
+        # Domain sessions (Truth Systems) must not get the shared snapshot, and before 2026-11-21 they were told to use
+        # general-purpose instead, which acted on its own in 204 of 976 runs (be3eba90). This type reads the INDEX file.
+        json.dump({"ver": "abcd1234"}, open(os.path.join(self.picker, "current.json"), "w"))
+        open(os.path.join(self.picker, "snap-abcd1234.md"), "w").write(SNAP)
+        picker_agent.install()
+        text = open(os.path.join(self.dir, "agents", "memory-picker-index.md"), encoding="utf-8").read()
+        self.assertEqual(text, open(picker_agent.INDEX_TEMPLATE, encoding="utf-8").read())
+        self.assertNotIn("INDEX snapshot", text)
+        self.assertIn("tools: Read, mcp__lessons__lessons_get\n", text)
 
     def test_a_missing_snapshot_file_falls_back_to_plain(self):
         json.dump({"ver": "gone0000"}, open(os.path.join(self.picker, "current.json"), "w"))

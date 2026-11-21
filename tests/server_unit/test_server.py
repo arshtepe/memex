@@ -595,6 +595,24 @@ class PickerOnlyWhenReallyDown(unittest.TestCase):
     def test_an_open_breaker_asks_for_the_picker(self):
         self.assertIn(server.PICKER_HEADING, self.block(True, time.time() + 300, "pk-breaker"))
 
+    def test_no_session_is_ever_offered_a_general_purpose_picker(self):
+        # Before 2026-11-21 a domain session (Truth Systems) was told to spawn general-purpose, and general-purpose
+        # pickers ran commands or edited files in 204 of 976 runs (be3eba90). Both paths name only the two picker types.
+        plain = self.block(False, 0.0, "pk-plain")
+        token = server.REQ_DOMAIN.set("truthsystems")
+        try:
+            dom = self.block(False, 0.0, "pk-dom")
+        finally:
+            server.REQ_DOMAIN.reset(token)
+        for out in (plain, dom):
+            self.assertNotIn("general-purpose", out)
+            self.assertIn("Take no other action", out)
+            self.assertIn("do not write instructions or a plan", out)
+        self.assertIn('subagent_type: "memory-picker"` (if that type', plain)
+        self.assertIn('subagent_type: "memory-picker-index"`', dom)
+        self.assertIn("memory-index-truthsystems.md", dom, "the domain picker reads its domain's index")
+        self.assertNotIn('"memory-picker"`', dom, "the snapshot type serves the shared index, never a domain")
+
 
 class PickerSnapshot(unittest.TestCase):
     """The picker's index snapshot (a prompt-cache prefix in its agent file) and one delta per live snapshot version:

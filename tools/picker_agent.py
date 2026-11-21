@@ -20,6 +20,11 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 TEMPLATE = os.path.join(ROOT, "agents", "memory-picker.md")
+# The same picker without the snapshot: it Reads the INDEX file its prompt names. Domain sessions (Truth Systems) use it,
+# because the snapshot is the shared index. Before 2026-11-21 those sessions were told to spawn general-purpose instead,
+# and general-purpose pickers ran commands or edited files in 204 of 976 runs (finding be3eba90); this type has only
+# Read and lessons_get.
+INDEX_TEMPLATE = os.path.join(ROOT, "agents", "memory-picker-index.md")
 PICKER_DIR = os.path.join(ROOT, "logs", "picker")
 
 
@@ -87,14 +92,25 @@ def wanted() -> tuple[str, str]:
         return template, "plain (no snapshot yet)"
 
 
+def files() -> list[tuple[str, str]]:
+    """(target path, text) for both picker types in every config dir: the snapshot one and the index-reading one."""
+    text, _ = wanted()
+    out = [(t, text) for t in targets()]
+    with open(INDEX_TEMPLATE, encoding="utf-8") as fh:
+        plain = fh.read()
+    out += [(os.path.join(os.path.dirname(t), "memory-picker-index.md"), plain) for t in targets()]
+    return out
+
+
 def install() -> str:
-    """Write the agent file into every target that differs; returns what is installed where. Never raises."""
+    """Write both agent files into every target that differs; returns what is installed where. Never raises."""
     try:
-        text, what = wanted()
+        _, what = wanted()
+        todo = files()
     except Exception as e:  # noqa: BLE001  a session start must never fail over this
         return f"error: {type(e).__name__}: {e}"[:200]
     done = []
-    for target in targets():
+    for target, text in todo:
         try:
             try:
                 with open(target, encoding="utf-8", newline="") as fh:
@@ -115,8 +131,8 @@ def install() -> str:
 
 if __name__ == "__main__":
     if "--check" in sys.argv:
-        text, what = wanted()
-        for target in targets():
+        _, what = wanted()
+        for target, text in files():
             try:
                 same = open(target, encoding="utf-8", newline="").read() == text
             except OSError:
