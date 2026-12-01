@@ -87,7 +87,8 @@ class Clients(unittest.TestCase):
             os.makedirs(os.path.dirname(os.path.join(home, rel)), exist_ok=True)
             with open(os.path.join(home, rel), "w") as fh:
                 fh.write(body)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("LESSONS_TOKEN")}
+        # CLAUDE_CONFIG_DIR would point at the running session's account, whose domain adds a header these tests do not expect.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("LESSONS_TOKEN") and k != "CLAUDE_CONFIG_DIR"}
         env["HOME"] = home
         return subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=20).stdout.strip()
 

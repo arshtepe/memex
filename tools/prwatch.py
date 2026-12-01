@@ -162,7 +162,10 @@ def check_events(pr: dict, ignore_checks: set) -> list[dict]:
     for c in (rollup.get("contexts") or {}).get("nodes") or []:
         name = c.get("name") or c.get("context") or "?"
         if (c.get("conclusion") or c.get("state")) in FAILED_CHECK and name not in ignore_checks:
-            out.append(event("checks", f"X{sha[:12]}:{name}", sha, f"check failed: {name}", c.get("detailsUrl") or c.get("targetUrl")))
+            url = c.get("detailsUrl") or c.get("targetUrl") or ""
+            # Keyed by the run's own URL too: a rerun of the same check on the same commit is a new job, and
+            # its failure must not pass as one already seen (2026-12-01, PR 3045's console rerun went unreported).
+            out.append(event("checks", f"X{sha[:12]}:{name}:{url.rsplit('/', 1)[-1]}", sha, f"check failed: {name}", url))
     if rollup.get("state") == "SUCCESS":
         out.append(event("passing", f"S{sha[:12]}", sha, f"all checks passed on {sha[:12]}"))
     return out

@@ -54,15 +54,15 @@ class WhatCounts(unittest.TestCase):
                reviews=[{"databaseId": 6, "state": "COMMENTED", "updatedAt": T0, "body": "summary", "url": "",
                          "author": {"login": "truthsystems-bb-agent[bot]"}}],
                checks=[{"__typename": "CheckRun", "name": "tests", "conclusion": "FAILURE", "detailsUrl": "d"}])
-        self.assertEqual(keys(p), ["T1", "C2", "C3", "C4", "C5", "R6", "Xabc123def456:tests"])
+        self.assertEqual(keys(p), ["T1", "C2", "C3", "C4", "C5", "R6", "Xabc123def456:tests:d"])
 
     def test_each_kind_can_be_turned_off(self):
         run = {"__typename": "CheckRun", "name": "tests", "conclusion": "FAILURE", "detailsUrl": "d"}
         p = pr([thread(comment(1, "RIP21"))], [comment(2, "RIP21")],
                [{"databaseId": 3, "state": "APPROVED", "updatedAt": T0, "body": "", "url": "", "author": {"login": "RIP21"}}], [run])
-        self.assertEqual(keys(p, skip={"threads"}), ["C2", "R3", "Xabc123def456:tests"])
-        self.assertEqual(keys(p, skip={"comments"}), ["T1", "R3", "Xabc123def456:tests"])
-        self.assertEqual(keys(p, skip={"reviews"}), ["T1", "C2", "Xabc123def456:tests"])
+        self.assertEqual(keys(p, skip={"threads"}), ["C2", "R3", "Xabc123def456:tests:d"])
+        self.assertEqual(keys(p, skip={"comments"}), ["T1", "R3", "Xabc123def456:tests:d"])
+        self.assertEqual(keys(p, skip={"reviews"}), ["T1", "C2", "Xabc123def456:tests:d"])
         self.assertEqual(keys(p, skip={"checks"}), ["T1", "C2", "R3"])
 
     def test_mine_bots_and_one_login_can_be_turned_off(self):
@@ -114,9 +114,16 @@ class WhatCounts(unittest.TestCase):
         run = {"__typename": "CheckRun", "name": "tests", "conclusion": "FAILURE", "detailsUrl": "d"}
         ok = dict(run, name="lint", conclusion="SUCCESS")
         status = {"__typename": "StatusContext", "context": "ci/x", "state": "ERROR", "targetUrl": "t"}
-        self.assertEqual(keys(pr(checks=[run, ok, status])), ["Xabc123def456:tests", "Xabc123def456:ci/x"])
-        self.assertEqual(keys(pr(checks=[run], sha="ffff000011112222"), {"Xabc123def456:tests": "abc123def4567890"}),
-                         ["Xffff00001111:tests"], "a new commit failing is a new event")
+        self.assertEqual(keys(pr(checks=[run, ok, status])), ["Xabc123def456:tests:d", "Xabc123def456:ci/x:t"])
+        self.assertEqual(keys(pr(checks=[run], sha="ffff000011112222"), {"Xabc123def456:tests:d": "abc123def4567890"}),
+                         ["Xffff00001111:tests:d"], "a new commit failing is a new event")
+
+    def test_a_rerun_failing_again_is_a_new_event(self):
+        first = {"__typename": "CheckRun", "name": "console", "conclusion": "FAILURE",
+                 "detailsUrl": "https://github.com/o/r/actions/runs/1/job/111"}
+        rerun = dict(first, detailsUrl="https://github.com/o/r/actions/runs/1/job/222")
+        self.assertEqual(keys(pr(checks=[rerun]), {"Xabc123def456:console:111": "abc123def4567890"}),
+                         ["Xabc123def456:console:222"], "the rerun's failure is not the acked one")
 
     def test_all_checks_passing_is_an_update(self):
         p = pr(rollup="SUCCESS")
