@@ -221,7 +221,8 @@ BACKGROUND = {"phase"}     # lookups no session waits on: their failures must no
 VIA = os.environ.get("LESSONS_SELECTOR_VIA", "").strip()
 VIA_RETRY_S = float(os.environ.get("LESSONS_SELECTOR_VIA_RETRY", "60"))   # after a failed peer, go direct this long
 _remote = None                  # set_remote(fn): fn(body) -> {"ids": [...] or None}; raises when the peer is unreachable
-_via = {"ok": 0, "failed": 0, "last_error": "", "down_until": 0.0, "undecided_until": 0.0}
+_via = {"ok": 0, "failed": 0, "last_error": "", "down_until": 0.0, "undecided_until": 0.0, "streak": 0, "inflight": 0}
+_via_lock = threading.Lock()
 # When the peer answers "could not decide" its box is down, and that box is ours too: ask again only after this long.
 # Every prompt still paid a round trip, and a peer that stalled held the prompt hook past its own limit (2026-12-09:
 # 258 prompts in 14 days got no memory because the server waited 25 s while the hook gives up at 24 s).
@@ -319,6 +320,22 @@ def delegating() -> bool:
     return bool(VIA and _remote) and time.time() >= _via["down_until"]
 
 
+def _claim_peer() -> bool:
+    """Whether this call may ask the peer. While it answers, every call may. While it is failing, one call at a time
+    probes it and the rest go straight on: on 2026-12-09, right after a restart, 17 calls were already waiting on a
+    peer that timed out, and each one waited the whole timeout (10 to 14 s) for nothing."""
+    with _via_lock:
+        if not delegating() or (_via["streak"] and _via["inflight"]):
+            return False
+        _via["inflight"] += 1
+        return True
+
+
+def _release_peer() -> None:
+    with _via_lock:
+        _via["inflight"] = max(0, _via["inflight"] - 1)
+
+
 def _delegate(situation: str, limit: int | None, context: str | None, timeout: float | None, kind: str | None,
               purpose: str) -> tuple[bool, list[str] | None]:
     """(True, ids) when the peer answered; ids None means its box could not decide, which is an answer here too
@@ -329,14 +346,14 @@ def _delegate(situation: str, limit: int | None, context: str | None, timeout: f
                      "purpose": purpose})
     except Exception as e:  # noqa: BLE001
         _via.update(failed=_via["failed"] + 1, last_error=f"{type(e).__name__}: {e}"[:200],
-                    down_until=time.time() + VIA_RETRY_S)
+                    down_until=time.time() + VIA_RETRY_S, streak=_via["streak"] + 1)
         if events:
             events.emit("selector.via", ok=False, peer=VIA, purpose=purpose, error=_via["last_error"], fallback="direct",
                         ms=round((time.perf_counter() - t0) * 1000))
         return False, None
     ids = r.get("ids") if isinstance(r, dict) else None
     ids = None if ids is None else [str(i)[:8] for i in ids][:(limit or MAX_PICKS)]
-    _via.update(ok=_via["ok"] + 1, down_until=0.0,
+    _via.update(ok=_via["ok"] + 1, down_until=0.0, streak=0,
                 undecided_until=time.time() + VIA_UNDECIDED_S if ids is None else 0.0)
     if events:
         events.emit("selector.via", ok=True, peer=VIA, purpose=purpose, ids=ids, ms=round((time.perf_counter() - t0) * 1000))
@@ -901,9 +918,13 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
             return None
         if purpose == "prompt":
             timeout = min(timeout or PROMPT_TIMEOUT, VIA_PROMPT_S)
-        answered, ids = _delegate(situation, limit, context, timeout, kind, purpose)
-        if answered:
-            return ids
+        if _claim_peer():                  # else the failing peer is being probed by another call: go on without it
+            try:
+                answered, ids = _delegate(situation, limit, context, timeout, kind, purpose)
+            finally:
+                _release_peer()
+            if answered:
+                return ids
     if purpose != "warm" and not _box["up"]:
         if events:
             events.emit("selector.call", ok=False, purpose=purpose, skipped="box_down", error=f"box down: {_box['reason']}")

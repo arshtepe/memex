@@ -251,7 +251,7 @@ class ViaPeer(unittest.TestCase):
     def setUp(self):
         fake_llm.control(reset=True)
         selector._breaker.update({"fails": 0, "open_until": 0.0})
-        selector._via.update(ok=0, failed=0, last_error="", down_until=0.0, undecided_until=0.0)
+        selector._via.update(ok=0, failed=0, last_error="", down_until=0.0, undecided_until=0.0, streak=0, inflight=0)
         selector.invalidate()
         self.sent = []
         self.addCleanup(setattr, selector, "VIA", selector.VIA)
@@ -295,6 +295,34 @@ class ViaPeer(unittest.TestCase):
         selector._via["undecided_until"] = time.time() - 1
         self.peer({"ids": ["ffff6666"]})
         self.assertEqual(self.ask(purpose="prompt"), ["ffff6666"])
+
+    def test_while_the_peer_fails_only_one_call_waits_on_it(self):
+        # 2026-12-09: 17 calls in flight each waited out a dead peer's 10-14 s timeout
+        import threading
+        gate = threading.Event()
+        started = []
+
+        def slow(body):
+            started.append(body)
+            gate.wait(5)
+            raise TimeoutError("timed out")
+        selector.set_remote(slow)
+        selector._via["streak"] = 1                  # the peer failed before
+        fake_llm.control(mode="none")
+        t = threading.Thread(target=self.ask)
+        t.start()
+        for _ in range(50):
+            if started:
+                break
+            time.sleep(0.01)
+        t0 = time.time()
+        for _ in range(5):
+            self.ask()
+        self.assertLess(time.time() - t0, 2, "the others do not wait on the peer while one probes it")
+        gate.set()
+        t.join()
+        self.assertEqual(len(started), 1)
+        self.assertEqual(selector._via["inflight"], 0)
 
     def test_an_unreachable_peer_falls_back_to_the_box_and_is_skipped_for_a_while(self):
         self.peer(raises=ConnectionRefusedError("peer down"))
