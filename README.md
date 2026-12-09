@@ -1,8 +1,10 @@
-# memex
+<p align="center">
+  <img src="docs/images/banner.svg" alt="memex: long-term memory for AI agents" width="100%">
+</p>
 
-Long-term memory for Claude Code. It remembers how you like to work, what went wrong before, and what is true about
-your machines and projects, and it brings the right pieces into every new session. It runs on your own computer, macOS
-or Windows, and two computers can share one memory.
+Long-term memory for AI coding agents. It remembers how you like to work, what went wrong before, and what is true
+about your machines and projects, and it brings the right pieces into every new session. It runs on your own
+computer, macOS or Windows, and two computers can share one memory. It works with Claude Code today.
 
 ## Get started
 
@@ -16,20 +18,27 @@ run every check yourself. Never print secrets, merge into my existing Claude Cod
 ask me before installing any software.
 ```
 
-Claude Code clones this repo, asks you a few questions, and sets up the rest.
+It clones this repo, asks you a few questions, and sets up the rest.
 
 ## What you get
 
 - Every session starts knowing your standing rules and what you were in the middle of.
-- When you correct Claude, the lesson is saved, so the next session does not repeat the mistake.
+- When you correct the agent, the lesson is saved, so the next session does not repeat the mistake.
 - Before a risky step, such as a push or a deploy, the session is reminded of your rules for it.
-- Several Claude sessions can work at once without stepping on each other's files.
+- Several sessions can work at once without stepping on each other's files.
 - If you want, it learns from your past sessions on day one.
+
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
+  <img src="docs/images/how-it-works-light.svg" alt="memex sends rules and memories to the agent session at session start, on every prompt and before a push or deploy; your corrections come back as lessons" width="100%">
+</picture>
+
+Memories live in a small server on your computer. Hooks in the agent ask it what applies at each step and save what
+you teach it. Details are in [AGENTS.md](AGENTS.md).
 
 ## Good to know
 
-Your memories stay on your machines. It needs Docker and Python 3, and setup checks both. How it works inside is in
-[AGENTS.md](AGENTS.md).
-
-Setup offers a daily backup of the memory to a compressed file outside Docker (`tools/install_backup.py`), so a broken
-Docker disk does not take your memories with it. Restore with `python3 tools/backup.py restore <file> --yes`.
+It needs Docker and Python 3; setup checks both. Your memories stay on your machines, and setup offers a daily
+compressed backup outside Docker. Restore with `python3 tools/backup.py restore <file> --yes`.
