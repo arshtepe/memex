@@ -109,6 +109,10 @@ class Picker(unittest.TestCase):
 
     def test_other_agents_and_tools_are_left_alone(self):
         self.assertIsNone(picker.agent_guard("Agent", {"subagent_type": "general-purpose", "prompt": "review PR 12"}))
+        # 2026-12-09: an analysis agent whose brief mentioned picker runs ("first message contains "INDEX:" and
+        # "SITUATION:"") was refused; only the block's own lines count
+        mention = 'Picker runs are those whose first user message contains "INDEX:" and "SITUATION:". Measure them.'
+        self.assertIsNone(picker.agent_guard("Agent", {"subagent_type": "general-purpose", "prompt": mention}))
         self.assertIsNone(picker.agent_guard("Bash", {"command": "echo INDEX: SITUATION:"}))
         self.assertIsNone(picker.agent_guard("Agent", None), "a malformed call never raises")
 

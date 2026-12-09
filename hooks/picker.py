@@ -12,6 +12,7 @@ from __future__ import annotations  # hooks may run under macOS system python 3.
 import hashlib
 import json
 import os
+import re
 import time
 
 STATE = os.environ.get("LESSONS_HOOK_STATE_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state")
@@ -63,7 +64,9 @@ def agent_guard(tool: str, inp: dict) -> str | None:
         if tool not in ("Agent", "Task"):
             return None
         prompt = str((inp or {}).get("prompt") or "")
-        if "INDEX:" not in prompt or "SITUATION:" not in prompt:
+        # A picker prompt has the block's own INDEX and SITUATION lines; a prompt that only mentions the words in a
+        # sentence (an agent analysing picker runs, 2026-12-09) is not one.
+        if not (re.search(r"(?m)^\s*INDEX:\s*\S", prompt) and re.search(r"(?m)^\s*SITUATION:", prompt)):
             return None
         kind = str((inp or {}).get("subagent_type") or "general-purpose")
         if kind in PICKER_TYPES:
