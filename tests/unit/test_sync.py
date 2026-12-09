@@ -224,3 +224,54 @@ class Validation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PeerBreaker(unittest.TestCase):
+    """A peer that is away is retried with a growing wait, not on every round: in November an absent peer took 507
+    failed rounds, each waiting out a connection timeout and holding up the other peer behind it."""
+
+    def setUp(self):
+        from unittest import mock
+        fresh("breaker")
+        import sync.worker
+        self.worker = importlib.reload(sync.worker)
+        self.calls, self.events = [], []
+        self.fail = True
+
+        def sync_peer(p, materialize):
+            self.calls.append(p["name"])
+            if self.fail:
+                raise TimeoutError("timed out")
+            return {"pulled": 0, "pushed": 0}
+        self.patches = [mock.patch.object(self.worker.transport, "peers", lambda: [{"name": "away"}]),
+                        mock.patch.object(self.worker, "sync_peer", sync_peer)]
+        for p in self.patches:
+            p.start()
+        self.addCleanup(lambda: [p.stop() for p in self.patches])
+
+    def emit(self, name, **kw):
+        self.events.append((name, kw))
+
+    def test_the_wait_doubles_and_is_capped(self):
+        self.assertEqual([self.worker.backoff(n) for n in (0, 1, 2, 3)], [0, 10, 20, 40])
+        self.assertEqual(self.worker.backoff(40), self.worker.BACKOFF_MAX)
+
+    def test_a_failing_peer_is_skipped_until_its_turn_and_logged_once(self):
+        for _ in range(20):
+            self.worker.run_once(None, self.emit)
+        self.assertEqual(len(self.calls), 1, "not tried again within the wait")
+        self.assertEqual([e for e, _ in self.events], ["sync.peer"], "one log line, not one per round")
+        st = self.worker.status["peers"]["away"]
+        self.assertEqual(st["fails"], 1)
+        st["retry_at"] = time.time() - 1                 # its turn
+        self.worker.run_once(None, self.emit)
+        self.assertEqual((len(self.calls), st["fails"]), (2, 2))
+        self.assertGreater(st["retry_at"] - time.time(), 15, "the second failure waits longer")
+
+    def test_sync_now_tries_at_once_and_success_closes_the_breaker(self):
+        self.worker.run_once(None, self.emit)
+        self.fail = False
+        self.worker.run_once(None, self.emit, True)
+        st = self.worker.status["peers"]["away"]
+        self.assertEqual((st["fails"], st["retry_at"], st["error"]), (0, 0.0, None))
+        self.assertIn("sync.peer_up", [e for e, _ in self.events])

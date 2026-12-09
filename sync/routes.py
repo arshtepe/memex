@@ -165,5 +165,5 @@ def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
         """Run one sync round with every peer now and return how it went."""
         if not trusted(request):
             return local_only()
-        await asyncio.to_thread(worker.run_once, materialize, emit)
+        await asyncio.to_thread(worker.run_once, materialize, emit, True)     # tries peers whose breaker is open too
         return JSONResponse({"peers": worker.status["peers"]})

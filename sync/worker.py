@@ -10,6 +10,11 @@ from . import engine, transport
 
 SYNC_EVERY = float(os.environ.get("LESSONS_SYNC_EVERY", "10"))
 BATCH = 500
+# Circuit breaker per peer. A peer that fails is tried again after SYNC_EVERY, then twice that, and so on up to
+# BACKOFF_MAX, instead of on every round and on every local write: in November a peer that was away (the new Mac) took
+# 507 failed rounds, each waiting out a connection timeout and holding up the other peer's sync behind it. Success
+# closes the breaker at once; /sync/now (pair.py now) tries every peer regardless.
+BACKOFF_MAX = float(os.environ.get("LESSONS_SYNC_BACKOFF_MAX", "600"))
 
 paused = False
 status: dict = {"peers": {}}
@@ -50,20 +55,30 @@ def sync_peer(p: dict, materialize) -> dict:
     return {"pulled": got, "pushed": sent}
 
 
-def run_once(materialize, emit=lambda *a, **k: None) -> None:
+def backoff(fails: int) -> float:
+    """Seconds to wait before trying a peer again after `fails` failures in a row."""
+    return min(BACKOFF_MAX, SYNC_EVERY * 2 ** max(0, fails - 1)) if fails else 0.0
+
+
+def run_once(materialize, emit=lambda *a, **k: None, force: bool = False) -> None:
     with _round:                                                   # the loop and /sync/now never interleave
         for p in transport.peers():
             st = status["peers"].setdefault(p["name"], {})
+            if not force and time.time() < st.get("retry_at", 0.0):
+                continue                                           # breaker open: this peer waits its turn
             try:
                 r = sync_peer(p, materialize)
-                st.update(ok_at=time.time(), error=None, **r)
+                if st.get("fails"):
+                    emit("sync.peer_up", peer=p["name"], after_fails=st["fails"])
+                st.update(ok_at=time.time(), error=None, fails=0, retry_at=0.0, **r)
                 if r["pulled"] or r["pushed"]:
                     emit("sync.peer", peer=p["name"], **r)
-            except Exception as e:  # noqa: BLE001  a peer being away is normal; it is retried
+            except Exception as e:  # noqa: BLE001  a peer being away is normal; it is retried with a growing wait
                 msg = f"{type(e).__name__}: {e}"[:200]
-                if st.get("error") != msg:
-                    emit("sync.peer", peer=p["name"], ok=False, error=msg)
-                st.update(error=msg, error_at=time.time())
+                fails = st.get("fails", 0) + 1
+                if st.get("error") != msg or fails == 1:
+                    emit("sync.peer", peer=p["name"], ok=False, error=msg, fails=fails, retry_s=backoff(fails))
+                st.update(error=msg, error_at=time.time(), fails=fails, retry_at=time.time() + backoff(fails))
 
 
 def start(materialize, emit=lambda *a, **k: None) -> None:

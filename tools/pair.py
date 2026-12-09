@@ -123,7 +123,12 @@ def print_status() -> int:
     for p in st["peers"]:
         when = time.strftime("%H:%M:%S", time.localtime(p["ok_at"])) if p.get("ok_at") else "never"
         line = f"  peer '{p['name']}' {p['url']}: last good sync {when}, pulled {p.get('pulled', 0)}, pushed {p.get('pushed', 0)}"
-        print(line + (f"; last error: {p['error']}" if p.get("error") else ""))
+        if p.get("error"):
+            line += f"; last error: {p['error']}"
+            if p.get("fails"):
+                wait = max(0, int((p.get("retry_at") or 0) - time.time()))
+                line += f" ({p['fails']} failures in a row, next try in {wait}s; `pair.py now` tries at once)"
+        print(line)
     return 0
 
 
