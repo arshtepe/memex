@@ -66,13 +66,34 @@ def _cache_path() -> str:
     return os.path.join(STATE, "action-rules.json")
 
 
-def load(server: str) -> list[dict]:
-    path = _cache_path()
+def _stale(path: str) -> list[dict]:
     try:
-        if time.time() - os.path.getmtime(path) < CACHE_TTL:
-            with open(path) as fh:
-                return json.load(fh)
+        with open(path) as fh:
+            return json.load(fh)
     except (OSError, ValueError):
+        return []
+
+
+def _age(path: str) -> float:
+    try:
+        return time.time() - os.path.getmtime(path)
+    except OSError:
+        return float("inf")
+
+
+def load(server: str) -> list[dict]:
+    """The rule list, fetched at most once a minute per machine. A fetch that fails also waits out the minute: on
+    2026-12-09 a slow server timed the fetch out, nothing marked the attempt, and every tool call of ~25 sessions
+    asked again (568 requests in 30 min, each queued behind the last, median 12.7 min) until the server stalled."""
+    path = _cache_path()
+    tried = path + ".tried"
+    if _age(path) < CACHE_TTL or _age(tried) < CACHE_TTL:
+        return _stale(path)
+    try:                                  # claim this refresh, so the other hooks keep the old list meanwhile
+        os.makedirs(STATE, exist_ok=True)
+        with open(tried, "w"):
+            pass
+    except OSError:
         pass
     try:
         with urllib.request.urlopen(server + "/actions/rules", timeout=1.5) as r:
@@ -84,11 +105,7 @@ def load(server: str) -> list[dict]:
         os.replace(tmp, path)
         return rules
     except Exception:  # noqa: BLE001  server down: a stale list beats none, none beats blocking
-        try:
-            with open(path) as fh:
-                return json.load(fh)
-        except (OSError, ValueError):
-            return []
+        return _stale(path)
 
 
 def seen_path(session: str) -> str:

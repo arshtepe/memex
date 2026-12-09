@@ -105,6 +105,40 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.run_guard("Bash", command="git push")[0], 0)
 
 
+class RuleListFetch(unittest.TestCase):
+    """2026-12-09: a slow server timed the rule fetch out, nothing marked the attempt, and every tool call of ~25
+    sessions asked again (568 requests in 30 min) until the server stalled. A failed fetch waits out the minute too."""
+
+    def setUp(self):
+        from unittest import mock
+        self.state = tempfile.mkdtemp(prefix="lessons-rulefetch-")
+        self.calls = []
+
+        def urlopen(*a, **kw):
+            self.calls.append(a)
+            raise TimeoutError("timed out")
+        self.patches = [mock.patch.object(action_rules, "STATE", self.state),
+                        mock.patch.object(action_rules.urllib.request, "urlopen", urlopen)]
+        for p in self.patches:
+            p.start()
+        self.addCleanup(lambda: [p.stop() for p in self.patches])
+
+    def test_a_failed_fetch_is_not_retried_within_the_minute(self):
+        self.assertEqual(action_rules.load("http://127.0.0.1:9"), [])
+        for _ in range(20):
+            self.assertEqual(action_rules.load("http://127.0.0.1:9"), [])
+        self.assertEqual(len(self.calls), 1, "one attempt a minute, however many tool calls ask")
+
+    def test_the_old_list_is_kept_while_a_fetch_fails(self):
+        path = os.path.join(self.state, "action-rules.json")
+        with open(path, "w") as fh:
+            json.dump([{"id": "aaaa1111", "on": ["bash:git push"]}], fh)
+        os.utime(path, (0, 0))                  # expired
+        self.assertEqual(action_rules.load("http://127.0.0.1:9")[0]["id"], "aaaa1111")
+        self.assertEqual(action_rules.load("http://127.0.0.1:9")[0]["id"], "aaaa1111")
+        self.assertEqual(len(self.calls), 1)
+
+
 class SkillRules(unittest.TestCase):
     """A delivered rule that says "load the X skill" keeps stopping edits until the skill is loaded (2026-09-15, 8c0030cc:
     the session retried its edit and never loaded ship-platform-feature)."""

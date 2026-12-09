@@ -251,7 +251,7 @@ class ViaPeer(unittest.TestCase):
     def setUp(self):
         fake_llm.control(reset=True)
         selector._breaker.update({"fails": 0, "open_until": 0.0})
-        selector._via.update(ok=0, failed=0, last_error="", down_until=0.0)
+        selector._via.update(ok=0, failed=0, last_error="", down_until=0.0, undecided_until=0.0)
         selector.invalidate()
         self.sent = []
         self.addCleanup(setattr, selector, "VIA", selector.VIA)
@@ -273,15 +273,28 @@ class ViaPeer(unittest.TestCase):
         self.peer({"ids": ["aaaa1111", "ffff6666", "eeee5555", "abcdef12"]})
         self.assertEqual(self.ask(limit=2, context="ctx", purpose="prompt", timeout=20), ["aaaa1111", "ffff6666"])
         self.assertEqual(fake_llm.requests(), [], "a delegated selection must not touch the box from here")
+        # a prompt waits at most VIA_PROMPT_S for the peer, inside the prompt hook's 24 s (2026-12-09: 25 s waits)
         self.assertEqual(self.sent[-1], {"situation": "about to push the branch", "limit": 2, "context": "ctx",
-                                         "timeout": 20, "kind": None, "purpose": "prompt"})
+                                         "timeout": selector.VIA_PROMPT_S, "kind": None, "purpose": "prompt"})
+        self.assertLess(selector.VIA_PROMPT_S + 2, 24)
 
     def test_the_peers_none_and_empty_are_answers(self):
         self.peer({"ids": None})
         self.assertIsNone(self.ask(), "the peer's box could not decide: the same box, so no second try here")
+        selector._via["undecided_until"] = 0.0
         self.peer({"ids": []})
         self.assertEqual(self.ask(), [])
         self.assertEqual(fake_llm.requests(), [])
+
+    def test_a_peer_that_could_not_decide_is_not_asked_again_for_a_while(self):
+        self.peer({"ids": None})
+        self.assertIsNone(self.ask(purpose="prompt"))
+        self.assertIsNone(self.ask(purpose="prompt"))
+        self.assertEqual(len(self.sent), 1, "its box is down: no round trip per prompt meanwhile")
+        self.assertEqual(fake_llm.requests(), [], "and no direct call to that same box either")
+        selector._via["undecided_until"] = time.time() - 1
+        self.peer({"ids": ["ffff6666"]})
+        self.assertEqual(self.ask(purpose="prompt"), ["ffff6666"])
 
     def test_an_unreachable_peer_falls_back_to_the_box_and_is_skipped_for_a_while(self):
         self.peer(raises=ConnectionRefusedError("peer down"))

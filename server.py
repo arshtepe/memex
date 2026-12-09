@@ -16,6 +16,7 @@ Everything served back is framed as guidance from the past, not the current stat
 """
 import asyncio
 import datetime as dt
+import threading
 import time
 import functools
 import hashlib
@@ -76,7 +77,7 @@ _real_memory = Memory.from_config(CONFIG)
 log.info("mem0 ready (user=%s, dims=%d)", USER, EMBED_DIMS)
 import memory_sync  # noqa: E402
 
-memory = memory_sync.SyncedMemory(_real_memory)   # every write is also recorded for sync (memory_sync.py)
+memory = memory_sync.SyncedMemory(_real_memory, on_write=lambda **kw: store_changed(**kw))   # writes also recorded for sync
 
 # ---- taxonomy ---------------------------------------------------------------
 # kind -> (label for the stored text, injected at session start?, cap per session start)
@@ -626,9 +627,50 @@ class PersonalOff(ValueError):
 WHOLE_STORE = 100_000
 
 
+# The whole-store reads behind every hook route, cached briefly and fetched one at a time. On 2026-12-09 ~25 sessions
+# sent 568 /actions/rules requests in 30 minutes; each read the whole store (a Qdrant scroll of ~1,400 points) in the
+# shared thread pool, the queue grew faster than it drained, and every route waited 12 to 25 minutes behind it. A write
+# from this server (memory_sync.SyncedMemory) or from a peer (memory_sync.Store) drops the cache at once; recall
+# counters alone do not, since nothing that reads these lists depends on them within LIST_TTL_S.
+LIST_TTL_S = float(os.environ.get("LESSONS_LIST_TTL", "20"))
+COUNTER_ONLY = {"times_recalled"}
+_LIST_GEN = [0]
+_LIST_CACHE: dict = {}
+_LIST_LOCKS: dict = {}
+_LIST_GUARD = threading.Lock()
+
+
+def store_changed(fields: set | None = None) -> None:
+    if fields and fields <= COUNTER_ONLY:
+        return
+    _LIST_GEN[0] += 1
+
+
+def _get_all(filters: dict, limit: int) -> dict:
+    key = (json.dumps(filters, sort_keys=True, default=str), limit)
+
+    def fresh():
+        hit = _LIST_CACHE.get(key)
+        return hit if hit and hit[0] == _LIST_GEN[0] and time.monotonic() - hit[1] < LIST_TTL_S else None
+
+    hit = fresh()
+    if hit:
+        return hit[2]
+    with _LIST_GUARD:
+        lock = _LIST_LOCKS.setdefault(key, threading.Lock())
+    with lock:                             # one read per key at a time; the rest wait for it and share the answer
+        hit = fresh()
+        if hit:
+            return hit[2]
+        gen = _LIST_GEN[0]                 # a write during the read leaves this entry already out of date
+        res = memory.get_all(filters=filters, top_k=limit)
+        _LIST_CACHE[key] = (gen, time.monotonic(), res)
+        return res
+
+
 def all_lessons(scopes: list[str] | None = None, status: str | None = "active", kind: str | None = None,
                 limit: int = WHOLE_STORE, include_hidden: bool = False) -> list[dict]:
-    res = memory.get_all(filters=base_filters(scopes, status, kind), top_k=limit)
+    res = _get_all(base_filters(scopes, status, kind), limit)
     rows = [to_lesson(r) for r in res.get("results", [])]
     if not include_hidden:
         rows = visible(rows)
@@ -2530,12 +2572,32 @@ async def context(request: Request) -> Response:
         return resp
 
 
+WORKERS = int(os.environ.get("LESSONS_WORKERS", "32"))
+# Per-prompt lookups embed the prompt (Ollama) and search the store, seconds each under load. Only this many run at
+# once; a prompt that cannot start within PROMPT_WAIT_S gets no memory at once instead of queueing behind the others.
+# The prompt hook gives up at 24 s, so work that starts later is wasted and only makes the queue longer: on 2026-12-09
+# prompts took up to 27 minutes behind a backlog nobody was waiting for any more.
+PROMPT_MAX = int(os.environ.get("LESSONS_PROMPT_MAX", "6"))
+PROMPT_WAIT_S = float(os.environ.get("LESSONS_PROMPT_WAIT", "8"))
+_prompt_slots: list = []                 # one asyncio.Semaphore, made inside the running loop
+
+
 @mcp.custom_route("/prompt", methods=["POST"])
 async def prompt(request: Request) -> Response:
     body = await json_body(request)
     with events.span("http.prompt", scope=body.get("scope"), trigger=body.get("trigger"),
                      **hook_fields(request, body)):
-        resp = await _prompt(request)
+        if not _prompt_slots:
+            _prompt_slots.append(asyncio.Semaphore(PROMPT_MAX))
+        try:
+            await asyncio.wait_for(_prompt_slots[0].acquire(), PROMPT_WAIT_S)
+        except asyncio.TimeoutError:
+            events.note(shed=True, injected=False)
+            return PlainTextResponse("")
+        try:
+            resp = await _prompt(request)
+        finally:
+            _prompt_slots[0].release()
         events.note(result_chars=resp_chars(resp), result_tok_est=resp_chars(resp) // 4,
                     injected=resp_chars(resp) > 0)
         return resp
@@ -2931,14 +2993,28 @@ async def lessons_aging(request: Request) -> Response:
         return JSONResponse(out)
 
 
+_RULES_OUT: dict = {}
+
+
+def _action_rules_out() -> list[dict]:
+    rows = all_lessons(None, "active", None)
+    return [{"id": l["id"], "kind": l["kind"], "scope": l["scope"], "on": l.get("on") or [], "on_mode": l.get("on_mode") or "after",
+             "trigger": (l.get("trigger") or "")[:150], "skill": l.get("skill") or "", "text": fmt(l, brief=True)}
+            for l in rows if l.get("on") and (l["confidence"] >= INJECT_MIN_CONF or l.get("pinned"))]
+
+
 @mcp.custom_route("/actions/rules", methods=["GET"])
 async def action_rules_route(request: Request) -> Response:
-    """hooks/action_rules.py (cached a minute): every active memory delivered at an action, pre-rendered."""
+    """hooks/action_rules.py (cached a minute): every active memory delivered at an action, pre-rendered. A fresh
+    answer is served straight from the event loop, so it never waits for a worker thread behind slow prompt lookups."""
     with events.span("http.action_rules"):
-        rows = await asyncio.to_thread(all_lessons, None, "active", None)
-        out = [{"id": l["id"], "kind": l["kind"], "scope": l["scope"], "on": l.get("on") or [], "on_mode": l.get("on_mode") or "after",
-                "trigger": (l.get("trigger") or "")[:150], "skill": l.get("skill") or "", "text": fmt(l, brief=True)}
-               for l in rows if l.get("on") and (l["confidence"] >= INJECT_MIN_CONF or l.get("pinned"))]
+        hit = _RULES_OUT.get("v")
+        if hit and hit[0] == _LIST_GEN[0] and time.monotonic() - hit[1] < LIST_TTL_S:
+            out = hit[2]
+        else:
+            gen = _LIST_GEN[0]
+            out = await asyncio.to_thread(_action_rules_out)
+            _RULES_OUT["v"] = (gen, time.monotonic(), out)
         events.note(n=len(out))
         return JSONResponse(out)
 
@@ -3003,10 +3079,16 @@ def _select_via_peer(body: dict) -> dict:
     peer = next((p for p in transport.peers() if p["name"] == selector.VIA), None)
     if not peer:
         raise RuntimeError(f"no paired peer named {selector.VIA!r}")
-    return transport.call(peer, "POST", "/sync/select", body, timeout=float(body.get("timeout") or selector.TIMEOUT) + 5)
+    # +2 s for the round trip; a prompt's timeout is already capped at selector.VIA_PROMPT_S, inside the hook's 24 s
+    return transport.call(peer, "POST", "/sync/select", body, timeout=float(body.get("timeout") or selector.TIMEOUT) + 2)
 
 
-memory_sync.setup(mcp, _real_memory, user=USER, collection=COLLECTION, on_change=selector.mark_stale,
+def _peer_changed() -> None:
+    selector.mark_stale()
+    store_changed()
+
+
+memory_sync.setup(mcp, _real_memory, user=USER, collection=COLLECTION, on_change=_peer_changed,
                   trusted=_trusted, failed=_auth_failed, emit=events.emit,
                   accept=lambda fields: PERSONAL_ENABLED or fields.get("category") != "personal",
                   select=select_for_peer)
@@ -3062,6 +3144,10 @@ if __name__ == "__main__":
 
     async def serve():
         # one app on two or three sockets; the port a request came in on decides what it may do (auth.py)
+        # More threads than asyncio's default (cpus + 4, so 9 here): a few slow embedding calls must not leave the
+        # cheap hook routes waiting for a free thread (load test 2026-12-09).
+        import concurrent.futures
+        asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS))
         await asyncio.gather(*servers)
 
     asyncio.run(serve())

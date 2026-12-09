@@ -49,8 +49,9 @@ class SyncedMemory:
     A failure to record never fails the write itself; it is logged, and that change stays on this server until the
     memory is written again."""
 
-    def __init__(self, real):
+    def __init__(self, real, on_write=None):
         self._real = real
+        self._on_write = on_write or (lambda **kw: None)   # the server drops its cached memory lists (server.store_changed)
 
     def __getattr__(self, name):
         return getattr(self._real, name)
@@ -64,6 +65,7 @@ class SyncedMemory:
 
     def add(self, *a, **kw):
         res = self._real.add(*a, **kw)
+        self._on_write()
         for r in (res or {}).get("results", []) or []:
             if r.get("id"):
                 p = self._real.vector_store.get(vector_id=r["id"])
@@ -73,12 +75,14 @@ class SyncedMemory:
 
     def update(self, memory_id, *a, **kw):
         res = self._real.update(memory_id, *a, **kw)
+        self._on_write(fields=set((kw.get("metadata") or {}).keys()))
         if kw.get("metadata"):
             self._record(engine.record_update, memory_id, dict(kw["metadata"]))
         return res
 
     def delete(self, memory_id, *a, **kw):
         res = self._real.delete(memory_id, *a, **kw)
+        self._on_write()
         self._record(engine.record_delete, memory_id)
         return res
 

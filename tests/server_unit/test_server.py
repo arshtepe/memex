@@ -567,6 +567,53 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ListCache(unittest.TestCase):
+    """2026-12-09: every hook route read the whole store on each call; ~25 sessions queued 568 of them in 30 minutes
+    and every route waited 12 to 25 minutes. The read is cached briefly, one fetch at a time, and dropped on writes."""
+
+    def setUp(self):
+        server._LIST_CACHE.clear()
+        self.calls = 0
+
+        def get_all(**kw):
+            self.calls += 1
+            time.sleep(0.05)
+            return {"results": []}
+        p = mock.patch.object(server.memory, "get_all", side_effect=get_all)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(server._LIST_CACHE.clear)
+
+    def test_repeated_reads_share_one_fetch(self):
+        for _ in range(50):
+            server.all_lessons(None, "active", None)
+        self.assertEqual(self.calls, 1)
+
+    def test_concurrent_reads_wait_for_one_fetch(self):
+        import threading
+        ts = [threading.Thread(target=server.all_lessons, args=(None, "active", None)) for _ in range(40)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(self.calls, 1, "a burst of hook calls must not start a fetch each")
+
+    def test_a_write_drops_the_cache_but_a_recall_counter_does_not(self):
+        server.all_lessons(None, "active", None)
+        server.store_changed({"times_recalled"})
+        server.all_lessons(None, "active", None)
+        self.assertEqual(self.calls, 1)
+        server.store_changed({"status", "updated_at"})
+        server.all_lessons(None, "active", None)
+        self.assertEqual(self.calls, 2)
+
+    def test_entries_expire(self):
+        with mock.patch.object(server, "LIST_TTL_S", 0.0):
+            server.all_lessons(None, "active", None)
+            server.all_lessons(None, "active", None)
+        self.assertEqual(self.calls, 2)
+
+
 class PickerOnlyWhenReallyDown(unittest.TestCase):
     """One slow selection is not an outage (2026-09-21: box up, model loaded, a cold 20 s call asked for a ~100k-token
     picker spawn and stopped the session's next tool call). The spawn is asked for only when the box is marked down

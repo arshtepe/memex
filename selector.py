@@ -221,7 +221,13 @@ BACKGROUND = {"phase"}     # lookups no session waits on: their failures must no
 VIA = os.environ.get("LESSONS_SELECTOR_VIA", "").strip()
 VIA_RETRY_S = float(os.environ.get("LESSONS_SELECTOR_VIA_RETRY", "60"))   # after a failed peer, go direct this long
 _remote = None                  # set_remote(fn): fn(body) -> {"ids": [...] or None}; raises when the peer is unreachable
-_via = {"ok": 0, "failed": 0, "last_error": "", "down_until": 0.0}
+_via = {"ok": 0, "failed": 0, "last_error": "", "down_until": 0.0, "undecided_until": 0.0}
+# When the peer answers "could not decide" its box is down, and that box is ours too: ask again only after this long.
+# Every prompt still paid a round trip, and a peer that stalled held the prompt hook past its own limit (2026-12-09:
+# 258 prompts in 14 days got no memory because the server waited 25 s while the hook gives up at 24 s).
+VIA_UNDECIDED_S = float(os.environ.get("LESSONS_SELECTOR_VIA_UNDECIDED", "30"))
+# The most a prompt waits for the peer: well inside the prompt hook's 24 s, with room for the cosine fallback after it.
+VIA_PROMPT_S = float(os.environ.get("LESSONS_SELECTOR_VIA_PROMPT", "12"))
 
 
 # One loaded context is shared by all of LM Studio's parallel slots, and every selection carries the whole index. On
@@ -330,7 +336,8 @@ def _delegate(situation: str, limit: int | None, context: str | None, timeout: f
         return False, None
     ids = r.get("ids") if isinstance(r, dict) else None
     ids = None if ids is None else [str(i)[:8] for i in ids][:(limit or MAX_PICKS)]
-    _via.update(ok=_via["ok"] + 1, down_until=0.0)
+    _via.update(ok=_via["ok"] + 1, down_until=0.0,
+                undecided_until=time.time() + VIA_UNDECIDED_S if ids is None else 0.0)
     if events:
         events.emit("selector.via", ok=True, peer=VIA, purpose=purpose, ids=ids, ms=round((time.perf_counter() - t0) * 1000))
     return True, ids
@@ -888,6 +895,12 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
     if not ENABLED or not situation.strip():
         return None
     if delegate and purpose != "warm" and delegating():
+        if time.time() < _via["undecided_until"]:      # the peer's box (ours too) could not decide a moment ago
+            if events:
+                events.emit("selector.via", ok=True, peer=VIA, purpose=purpose, ids=None, skipped="peer_undecided")
+            return None
+        if purpose == "prompt":
+            timeout = min(timeout or PROMPT_TIMEOUT, VIA_PROMPT_S)
         answered, ids = _delegate(situation, limit, context, timeout, kind, purpose)
         if answered:
             return ids
