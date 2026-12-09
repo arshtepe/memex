@@ -316,10 +316,14 @@ class Process(unittest.TestCase):
         self.put(1, pr(title="before"))
         p = subprocess.Popen(self.args("watch", "1", "--interval", "0.1"), env=self.env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(p.kill)
-        time.sleep(1)
+        # change the title only after the watcher has recorded "before" as its baseline: on a loaded machine its first
+        # look can take longer than a fixed sleep, and then it records "after" and never wakes (2026-12-09, load 95)
+        deadline = time.time() + 30
+        while time.time() < deadline and "before" not in (open(self.state).read() if os.path.exists(self.state) else ""):
+            time.sleep(0.1)
         self.assertIsNone(p.poll())
         self.put(1, pr(title="after"))
-        out, _ = p.communicate(timeout=10)
+        out, _ = p.communicate(timeout=30)
         self.assertIn("title changed from before to after", out)
 
     def test_max_wait_gives_up_saying_so(self):
