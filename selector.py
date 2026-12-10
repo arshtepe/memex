@@ -96,15 +96,19 @@ def model_entry(d: dict, i: int = 0) -> dict:
     key_file = str(d.get("key_file") or DEFAULT_KEY_FILE)
     if not os.path.isabs(key_file):
         key_file = os.path.join(KEY_DIR, key_file)
+    domains = d.get("domains") or []
+    if not isinstance(domains, list) or not all(isinstance(x, str) and x.strip() for x in domains):
+        raise ValueError(f"model {i}: domains must be a list of domain names, e.g. [\"truthsystems\"]")
     return {"name": str(d.get("name") or f"{provider}:{d['model']}"), "provider": provider, "model": str(d["model"]),
-            "url": (url or ANTHROPIC_URL).rstrip("/"), "key_file": key_file, "extra_body": extra}
+            "url": (url or ANTHROPIC_URL).rstrip("/"), "key_file": key_file, "extra_body": extra,
+            "domains": [x.strip() for x in domains]}
 
 
-def load_models() -> tuple[list[dict], str]:
+def load_models(_single_only: bool = False) -> tuple[list[dict], str]:
     """The ordered model list: $LESSONS_SELECTOR_MODELS (JSON), else the models file, else the single model set by the
     older per-setting variables. A bad list is reported and replaced by that single model, never half-used."""
-    raw, source = os.environ.get("LESSONS_SELECTOR_MODELS"), "LESSONS_SELECTOR_MODELS"
-    if not (raw and raw.strip()):
+    raw, source = (None, "") if _single_only else (os.environ.get("LESSONS_SELECTOR_MODELS"), "LESSONS_SELECTOR_MODELS")
+    if not _single_only and not (raw and raw.strip()):
         try:
             with open(MODELS_FILE) as fh:
                 raw, source = fh.read(), MODELS_FILE
@@ -130,7 +134,24 @@ def load_models() -> tuple[list[dict], str]:
     return [model_entry(single)], "; ".join(x for x in (error, extra_error) if x)
 
 
-MODELS, CONFIG_ERROR = load_models()
+def split_models(models: list[dict]) -> tuple[list[dict], dict]:
+    """(the shared failover chain, {domain: its own models in order}). A model with `domains` serves only requests from
+    sessions in those domains (scopes.json), and only when the shared chain cannot answer, so a paid key set for work
+    (e.g. an Anthropic key on the work account) is never spent on other projects. It is never part of the shared chain:
+    failover cannot move every session onto it. If every model listed is domain-only, the shared chain is the single
+    model set by the older per-setting variables."""
+    shared = [m for m in models if not m.get("domains")]
+    by_domain: dict = {}
+    for m in models:
+        for dom in m.get("domains") or []:
+            by_domain.setdefault(dom, []).append(m)
+    if not shared:
+        shared = [m for m in load_models(_single_only=True)[0]]
+    return shared, by_domain
+
+
+_ALL_MODELS, CONFIG_ERROR = load_models()
+MODELS, DOMAIN_MODELS = split_models(_ALL_MODELS)
 _active = {"i": 0, "since": time.time(), "promote_checked": 0.0}
 _switch_lock = threading.Lock()
 
@@ -672,6 +693,13 @@ def index_status() -> dict:
             "active_for_s": round(time.time() - _active["since"]), "config_error": CONFIG_ERROR,
             "models": [{"name": x["name"], "provider": x["provider"], "model": x["model"], "url": x["url"]} for x in MODELS],
             "have_key": bool(_key()),
+            "domain_models": {dom: [{"name": x["name"], "provider": x["provider"], "model": x["model"],
+                                     "have_key": bool(_key(x)) or (x["provider"] == "anthropic"
+                                                                   and bool(os.environ.get("ANTHROPIC_API_KEY"))),
+                                     "fails": _dom_breaker.get(x["name"], {}).get("fails", 0),
+                                     "breaker_open_for_s": max(0, round(_dom_breaker.get(x["name"], {}).get("open_until", 0) - time.time())),
+                                     "last_error": _dom_breaker.get(x["name"], {}).get("last_error", "")}
+                                    for x in ms] for dom, ms in DOMAIN_MODELS.items()},
             "records": _cache["n"], "age_s": round(age) if age is not None else None,
             "ttl_s": INDEX_TTL, "last_error": _last_error, "prompt_timeout_s": PROMPT_TIMEOUT,
             "breaker_open_for_s": max(0, round(_breaker["open_until"] - time.time())),
@@ -723,6 +751,7 @@ def _order_stats() -> dict:
 def invalidate() -> None:
     with _lock:
         _cache.update({"text": None, "built": 0.0, "n": 0})
+    _dom_cache.clear()
 
 
 # A write marks the index stale; the keeper rebuilds it, warms the new text on the box, and only then swaps it in.
@@ -735,6 +764,8 @@ _rebuild_since: dict = {}          # when a deferred rebuild first yielded (see 
 
 def mark_stale() -> None:
     _stale.set()
+    for c in list(_dom_cache.values()):
+        c["stale"] = True
 
 
 def _rebuild_now(loader) -> None:
@@ -904,10 +935,107 @@ def user_message(task: str, context: str | None = None, kind: str | None = None)
 
 def select(situation: str, scopes: list[str], loader, limit: int | None = None, context: str | None = None,
            timeout: float | None = None, kind: str | None = None, purpose: str = "recall",
-           delegate: bool = True) -> list[str] | None:
+           delegate: bool = True, domain: str | None = None, domain_loader=None) -> list[str] | None:
     """Return chosen 8-char id prefixes, [] for 'nothing relevant', or None meaning 'could not decide',
     which the caller must treat as a signal to fall back to cosine. The distinction matters: [] is an
-    answer, None is an outage."""
+    answer, None is an outage.
+
+    `domain` is the calling session's domain (scopes.json). When the shared chain cannot decide and that domain has
+    models of its own (`domains` in the model list), they answer instead, from an index of that domain's and global
+    memories only (`domain_loader`), so other projects' memories never reach that domain's API."""
+    t0 = time.time()
+    out = _select_shared(situation, scopes, loader, limit, context, timeout, kind, purpose, delegate)
+    if out is not None or not ENABLED or not situation.strip() or not domain or not DOMAIN_MODELS.get(domain) \
+            or purpose in BACKGROUND or purpose in YIELDING:
+        return out
+    left = (timeout or TIMEOUT) - (time.time() - t0)
+    return _select_domain(domain, situation, domain_loader or loader, limit, context, max(DOMAIN_MIN_S, left), kind,
+                          purpose)
+
+
+def _parse_ids(text: str, limit: int | None) -> list[str]:
+    if re.search(r"\bNONE\b", text, re.I) and not re.search(r"\b[0-9a-f]{8}\b", text):
+        return []
+    return list(dict.fromkeys(re.findall(r"\b[0-9a-f]{8}\b", text)))[:(limit or MAX_PICKS)]
+
+
+# Domain-only models (see split_models). Hosted APIs: no box, no context admission, no warm-up; each model has its own
+# breaker, and the index is that domain's memories plus global ones, rebuilt after writes at most every
+# DOMAIN_REBUILD_S so the API's prompt cache is not rewritten on every recorded memory.
+DOMAIN_MIN_S = float(os.environ.get("LESSONS_SELECTOR_DOMAIN_MIN", "6"))
+DOMAIN_REBUILD_S = float(os.environ.get("LESSONS_SELECTOR_DOMAIN_REBUILD", "120"))
+_dom_cache: dict = {}            # domain -> {"text", "built", "n", "sha1", "stale"}
+_dom_breaker: dict = {}          # model name -> {"fails", "open_until", "last_error"}
+
+
+def _domain_system(domain: str, loader) -> str | None:
+    c = _dom_cache.get(domain) or {}
+    age = time.time() - c.get("built", 0.0)
+    if c.get("text") and age < INDEX_TTL and not (c.get("stale") and age >= DOMAIN_REBUILD_S):
+        return c["text"]
+    try:
+        rows = loader()
+    except Exception as e:  # noqa: BLE001
+        if events:
+            events.emit("selector.index_build", ok=False, domain=domain, error=f"index load failed: {e}")
+        return c.get("text")
+    index = build_index(rows)
+    if not index:
+        return None
+    import hashlib
+    text = PROMPT.replace("{index}", index).replace("{max_picks}", str(MAX_PICKS))
+    _dom_cache[domain] = {"text": text, "built": time.time(), "n": index.count("\n[") + 1, "stale": False,
+                          "sha1": hashlib.sha1(text.encode()).hexdigest()[:12]}
+    if events:
+        events.emit("selector.index_build", ok=True, domain=domain, records=_dom_cache[domain]["n"], chars=len(text),
+                    tok_est=len(text) // 4, changed=text != c.get("text"))
+    return text
+
+
+def _select_domain(domain: str, situation: str, loader, limit, context, timeout: float, kind, purpose):
+    system = _domain_system(domain, loader)
+    if not system:
+        return None
+    umsg = user_message(situation, context, kind)
+    t0 = time.perf_counter()
+    for m in DOMAIN_MODELS.get(domain) or []:
+        br = _dom_breaker.setdefault(m["name"], {"fails": 0, "open_until": 0.0, "last_error": ""})
+        if time.time() < br["open_until"]:
+            continue
+        left = timeout - (time.perf_counter() - t0)
+        if left < 1:
+            break
+        try:
+            d = _chat(system, umsg, 48, left, m)
+        except Exception as e:  # noqa: BLE001
+            detail = getattr(e, "detail", "")
+            err = (f"{e}" if isinstance(e, ChatError) else f"{type(e).__name__}: {e}") + (f" | {detail}" if detail else "")
+            br["fails"] += 1
+            br["last_error"] = err
+            if br["fails"] >= BREAKER_FAILS:
+                br["open_until"] = time.time() + BREAKER_OPEN_S
+            if events:
+                events.emit("selector.call", ok=False, domain=domain, model=m["model"], model_name=m["name"],
+                            provider=m["provider"], purpose=purpose, kind=kind, error=err[:300],
+                            breaker_open=br["open_until"] > time.time(), ms=round((time.perf_counter() - t0) * 1000))
+            continue
+        br.update(fails=0, open_until=0.0, last_error="")
+        out = _parse_ids(d["text"], limit)
+        if events:
+            events.emit("selector.call", ok=True, domain=domain, model=d["model"], provider=m["provider"],
+                        model_name=m["name"], purpose=purpose, kind=kind, context_chars=len(context or ""),
+                        user_msg=umsg, index_sha1=_dom_cache.get(domain, {}).get("sha1"),
+                        ms=round((time.perf_counter() - t0) * 1000), prompt_tokens=d["prompt_tokens"],
+                        completion_tokens=d["completion_tokens"], cached_tokens=d["cached_tokens"],
+                        raw=" ".join(d["text"].split())[:120], ids=out)
+        return out
+    return None
+
+
+def _select_shared(situation: str, scopes: list[str], loader, limit: int | None = None, context: str | None = None,
+                   timeout: float | None = None, kind: str | None = None, purpose: str = "recall",
+                   delegate: bool = True) -> list[str] | None:
+    """The shared chain: the paired peer, then this server's own model list (failover between them)."""
     global _last_error
     if not ENABLED or not situation.strip():
         return None
@@ -995,10 +1123,7 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
         if _breaker["open_until"] and events:
             events.emit("selector.breaker", state="closed", after_fails=_breaker["fails"], by=purpose)
         _breaker.update({"fails": 0, "open_until": 0.0})
-    if re.search(r"\bNONE\b", text, re.I) and not re.search(r"\b[0-9a-f]{8}\b", text):
-        out = []
-    else:
-        out = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{8}\b", text)))[:(limit or MAX_PICKS)]
+    out = _parse_ids(text, limit)
     if events:
         events.emit("selector.call", ok=True, model=d["model"], provider=m["provider"], model_name=m["name"], purpose=purpose, kind=kind,
                     context_chars=len(context or ""),

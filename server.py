@@ -947,9 +947,14 @@ def _do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
         events.note(**events.text_fields("context", context))
     # Redacted before it leaves for the selector host: context carries earlier prompts, and a pasted key in
     # one of those is exactly the thing that must not be shipped around the network or logged.
+    # A domain session (scopes.json) may also be answered by models kept for its domain, e.g. a paid key for work,
+    # from an index of only its domain's and global memories. Requests a peer relays (/selector/select) carry no
+    # domain, so a key on this device is never spent, nor its index sent, for another machine.
+    dom = REQ_DOMAIN.get() or None
     picked = selector.select(redact(situation), scopes, lambda: all_lessons(None, "active", None), limit,
                              context=redact(context) if context else None, timeout=timeout, kind=kind,
-                             purpose=purpose)
+                             purpose=purpose, domain=dom,
+                             domain_loader=(lambda: domain_filter(all_lessons(None, "active", None), dom)) if dom else None)
     if picked is None:
         err = selector.index_status()["last_error"]
         if outage is not None:

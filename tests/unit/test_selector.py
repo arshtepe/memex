@@ -482,6 +482,100 @@ class models:
         self.sel._active.update(active)
 
 
+class DomainModels(unittest.TestCase):
+    """A model with `domains` (e.g. a work key) answers only that domain's sessions, only when the shared chain cannot,
+    from that domain's memories only; it is never in the shared failover chain."""
+
+    def setUp(self):
+        fake_llm.start()
+        fake_llm.control(reset=True)
+        selector._breaker.update({"fails": 0, "open_until": 0.0})
+        selector._set_box(True)
+        selector.invalidate()
+        selector._dom_breaker.clear()
+        url = f"http://127.0.0.1:{fake_llm.PORT}/v1"
+        self.shared = {"name": "lan", "provider": "openai", "url": url, "model": "fake-selector"}
+        self.work = {"name": "work", "provider": "openai", "url": url, "model": "work-model", "extra_body": {},
+                     "domains": ["truthsystems"]}
+        self.old = (selector.MODELS, selector.DOMAIN_MODELS, dict(selector._active))
+        selector.MODELS, selector.DOMAIN_MODELS = selector.split_models(
+            [selector.model_entry(e, i) for i, e in enumerate((self.shared, self.work))])
+        selector._active.update(i=0)
+
+        def restore():
+            selector.MODELS, selector.DOMAIN_MODELS, active = self.old
+            selector._active.update(active)
+            selector._set_box(True)
+            selector.invalidate()
+            fake_llm.control(reset=True)
+        self.addCleanup(restore)
+
+    def ask(self, **kw):
+        work_rows = [ROWS[0]]                       # what domain_filter leaves for the domain: aaaa1111 only
+        return selector.select("about to push the branch", ["repo:test"], lambda: ROWS,
+                               domain_loader=lambda: work_rows, **kw)
+
+    def test_the_work_model_is_not_in_the_shared_chain(self):
+        self.assertEqual([m["name"] for m in selector.MODELS], ["lan"])
+        self.assertEqual({d: [m["name"] for m in ms] for d, ms in selector.DOMAIN_MODELS.items()}, {"truthsystems": ["work"]})
+
+    def test_only_domain_models_listed_keeps_the_single_shared_model(self):
+        shared, by_domain = selector.split_models([selector.model_entry(self.work)])
+        self.assertEqual(len(shared), 1)
+        self.assertFalse(shared[0]["domains"])
+        self.assertIn("truthsystems", by_domain)
+
+    def test_bad_domains_value_is_refused(self):
+        with self.assertRaises(ValueError):
+            selector.model_entry({**self.work, "domains": "truthsystems"})
+
+    def test_shared_down_work_session_gets_the_work_model_with_only_its_memories(self):
+        selector._set_box(False, "unreachable")
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        self.assertEqual(self.ask(domain="truthsystems"), ["aaaa1111"])
+        reqs = fake_llm.requests()
+        self.assertEqual([r.get("model") for r in reqs], ["work-model"])
+        system = json.dumps(reqs[0])
+        self.assertIn("aaaa1111", system)
+        self.assertNotIn("ffff6666", system, "memories outside the domain never reach its model")
+
+    def test_shared_down_other_sessions_get_nothing_from_the_work_model(self):
+        selector._set_box(False, "unreachable")
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        self.assertIsNone(self.ask())
+        self.assertIsNone(self.ask(domain="other"))
+        self.assertIsNone(self.ask(domain="truthsystems", purpose="phase"), "background lookups never spend the key")
+        self.assertEqual(fake_llm.requests(), [])
+
+    def test_shared_up_the_work_model_is_not_called(self):
+        fake_llm.control(mode="ids", ids=["ffff6666"])
+        self.assertEqual(self.ask(domain="truthsystems"), ["ffff6666"])
+        self.assertEqual([r.get("model") for r in fake_llm.requests()], ["fake-selector"])
+
+    def test_a_failing_work_model_opens_its_own_breaker(self):
+        selector._set_box(False, "unreachable")
+        fake_llm.control(mode="error", status=500)
+        self.assertIsNone(self.ask(domain="truthsystems"))
+        self.assertIsNone(self.ask(domain="truthsystems"))
+        self.assertGreater(selector._dom_breaker["work"]["open_until"], time.time())
+        n = len(fake_llm.requests())
+        self.assertIsNone(self.ask(domain="truthsystems"))
+        self.assertEqual(len(fake_llm.requests()), n, "an open breaker sends nothing")
+        self.assertEqual(selector._breaker["open_until"], 0.0, "the shared breaker is not touched")
+
+    def test_a_write_rebuilds_the_domain_index_but_not_on_every_write(self):
+        selector._set_box(False, "unreachable")
+        fake_llm.control(mode="none")
+        self.ask(domain="truthsystems")
+        built = selector._dom_cache["truthsystems"]["built"]
+        selector.mark_stale()
+        self.ask(domain="truthsystems")
+        self.assertEqual(selector._dom_cache["truthsystems"]["built"], built, "too soon: the cached prefix is kept")
+        selector._dom_cache["truthsystems"]["built"] -= selector.DOMAIN_REBUILD_S
+        self.ask(domain="truthsystems")
+        self.assertGreater(selector._dom_cache["truthsystems"]["built"], built)
+
+
 class ModelList(unittest.TestCase):
     """An ordered list: the first model that is up serves; lower ones take over when it goes down, and the server moves
     back up, not often, once a higher one answers again."""
