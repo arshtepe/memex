@@ -13,6 +13,7 @@ selection a paired server asks for never uses a domain model. The key is read wi
   selector_models.py list
   selector_models.py domain NAME [--org org:x]... [--account @example.com]...
   selector_models.py add NAME --provider anthropic|openai --model ID [--url URL] [--domain NAME]... [--key-file F]
+                         [--effort low|medium|high]       # anthropic: brief thinking, recommended (low)
   selector_models.py key NAME                  # prompts for the key of model NAME (or pipe it on stdin)
   selector_models.py remove NAME
 
@@ -145,6 +146,11 @@ def cmd_add(a) -> int:
         return 2
     if a.domain:
         entry["domains"] = sorted(set(a.domain))
+    if a.effort:
+        if a.provider != "anthropic":
+            print("--effort is for anthropic models", file=sys.stderr)
+            return 2
+        entry["effort"] = a.effort
     sys.path.insert(0, ROOT)
     try:
         from selector import model_entry        # the server's own check, so a bad entry fails here, not at startup
@@ -223,6 +229,8 @@ def main(argv=None) -> int:
     ad.add_argument("--url")
     ad.add_argument("--domain", action="append", default=[])
     ad.add_argument("--key-file")
+    ad.add_argument("--effort", choices=("low", "medium", "high"),
+                    help="anthropic: think briefly before picking (low is enough; off answered NONE far too often)")
     ad.add_argument("--position", type=int, help="place in the list (0 = first); default last")
     ad.set_defaults(fn=cmd_add)
     k = sub.add_parser("key")

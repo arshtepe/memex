@@ -4,8 +4,8 @@
     {"name": "lan-qwen", "provider": "openai", "url": "${LESSONS_SELECTOR_URL}", "model": "swift-qwen3.8-27b"},
     {"name": "openrouter", "provider": "openai", "url": "https://openrouter.ai/api/v1", "model": "qwen/qwen3.8-27b",
      "key_file": "openrouter.key", "extra_body": {"temperature": 0}},
-    {"name": "anthropic", "provider": "anthropic", "model": "claude-haiku-4-5", "key_file": "anthropic.key"},
-    {"name": "work-anthropic", "provider": "anthropic", "model": "claude-haiku-5-5", "key_file": "work-anthropic.key",
+    {"name": "anthropic", "provider": "anthropic", "model": "claude-haiku-5-5", "key_file": "anthropic.key", "effort": "low"},
+    {"name": "work-anthropic", "provider": "anthropic", "model": "claude-haiku-5-5", "key_file": "work-anthropic.key", "effort": "low",
      "domains": ["truthsystems"]}
   ]
 }

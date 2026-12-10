@@ -515,6 +515,19 @@ class DomainModels(unittest.TestCase):
         return selector.select("about to push the branch", ["repo:test"], lambda: ROWS,
                                domain_loader=lambda: work_rows, **kw)
 
+    def test_an_answer_without_ids_or_none_is_not_an_answer(self):
+        self.assertEqual(selector._parse_ids("aaaa1111, ffff6666", 3), ["aaaa1111", "ffff6666"])
+        self.assertEqual(selector._parse_ids("NONE", 3), [])
+        self.assertIsNone(selector._parse_ids("The task is vague, so I need more context", 3))
+        self.assertIsNone(selector._parse_ids("3576,3547,3548,3543", 3), "PR numbers are not memory ids")
+
+    def test_effort_is_only_for_anthropic(self):
+        self.assertEqual(selector.model_entry({**self.work, "provider": "anthropic", "effort": "low"})["effort"], "low")
+        with self.assertRaises(ValueError):
+            selector.model_entry({**self.work, "effort": "low"})          # openai
+        with self.assertRaises(ValueError):
+            selector.model_entry({**self.work, "provider": "anthropic", "effort": "max"})
+
     def test_the_work_model_is_not_in_the_shared_chain(self):
         self.assertEqual([m["name"] for m in selector.MODELS], ["lan"])
         self.assertEqual({d: [m["name"] for m in ms] for d, ms in selector.DOMAIN_MODELS.items()}, {"truthsystems": ["work"]})
@@ -712,6 +725,19 @@ class AnthropicProvider(unittest.TestCase):
         self.assertEqual(req["thinking"], {"type": "disabled"})
         self.assertNotIn("temperature", req, "sampling params are a 400 on current models")
         self.assertNotIn("chat_template_kwargs", req, "Chat Completions extras never reach the Messages API")
+
+    def test_effort_turns_adaptive_thinking_on(self):
+        self.sel.MODELS = [self.sel.model_entry({"provider": "anthropic", "model": "claude-haiku-5-5", "effort": "low",
+                                                 "url": f"http://127.0.0.1:{fake_llm.PORT}", "key_file": self.key})]
+        try:
+            fake_llm.control(mode="ids", ids=["aaaa1111"])
+            self.assertEqual(self.ask(), ["aaaa1111"])
+            req = fake_llm.requests()[-1]
+            self.assertEqual(req["thinking"], {"type": "adaptive"})
+            self.assertEqual(req["output_config"], {"effort": "low"})
+            self.assertGreaterEqual(req["max_tokens"], 2048, "room to think before the ids")
+        finally:
+            self.use("claude-opus-5")
 
     def test_fable_keeps_thinking_on_with_room(self):
         self.use("claude-fable-5-1")

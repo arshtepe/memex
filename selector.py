@@ -96,12 +96,15 @@ def model_entry(d: dict, i: int = 0) -> dict:
     key_file = str(d.get("key_file") or DEFAULT_KEY_FILE)
     if not os.path.isabs(key_file):
         key_file = os.path.join(KEY_DIR, key_file)
+    effort = str(d.get("effort") or "").strip().lower()
+    if effort and (provider != "anthropic" or effort not in ("low", "medium", "high")):
+        raise ValueError(f"model {i}: effort is for anthropic models: low, medium or high")
     domains = d.get("domains") or []
     if not isinstance(domains, list) or not all(isinstance(x, str) and x.strip() for x in domains):
         raise ValueError(f"model {i}: domains must be a list of domain names, e.g. [\"truthsystems\"]")
     return {"name": str(d.get("name") or f"{provider}:{d['model']}"), "provider": provider, "model": str(d["model"]),
             "url": (url or ANTHROPIC_URL).rstrip("/"), "key_file": key_file, "extra_body": extra,
-            "domains": [x.strip() for x in domains]}
+            "domains": [x.strip() for x in domains], "effort": effort}
 
 
 def load_models(_single_only: bool = False) -> tuple[list[dict], str]:
@@ -876,7 +879,14 @@ def _chat_anthropic(system: str, umsg: str, max_tokens: int, timeout: float, m: 
     params = {"model": m["model"], "max_tokens": max_tokens,
               "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
               "messages": [{"role": "user", "content": umsg}]}
-    if m["model"].startswith(("claude-fable", "claude-mythos")):
+    if m.get("effort"):
+        # 2026-12-10, work sessions on claude-haiku-5-5: with thinking off it answered NONE on 23 of 38 live prompts,
+        # missed the Russian-DM rule for "check memory" (the pending question named it) and sometimes answered in prose
+        # or with 6-char ids. Replaying the same 38 with adaptive thinking at effort low: 3 NONE, 0 malformed, the
+        # rule picked 6 of 6 times, p50 2.7 s, max 5.2 s, ~370 output tokens.
+        params.update(max_tokens=max(max_tokens, 2048), thinking={"type": "adaptive"},
+                      output_config={"effort": m["effort"]})
+    elif m["model"].startswith(("claude-fable", "claude-mythos")):
         # thinking is always on for these and "disabled" is a 400: give it room, keep it short
         params.update(max_tokens=max(max_tokens, 2048), output_config={"effort": "low"})
     else:
@@ -953,10 +963,14 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
                           purpose)
 
 
-def _parse_ids(text: str, limit: int | None) -> list[str]:
-    if re.search(r"\bNONE\b", text, re.I) and not re.search(r"\b[0-9a-f]{8}\b", text):
-        return []
-    return list(dict.fromkeys(re.findall(r"\b[0-9a-f]{8}\b", text)))[:(limit or MAX_PICKS)]
+def _parse_ids(text: str, limit: int | None) -> list[str] | None:
+    """Ids picked, [] for NONE, or None when the answer is neither (prose, PR numbers): not an answer, so the caller
+    falls back instead of treating it as "nothing applies" (2026-12-10: Haiku replied "The task is vague ..." and
+    "3576,3547,3548,3543", and both were counted as NONE)."""
+    ids = list(dict.fromkeys(re.findall(r"\b[0-9a-f]{8}\b", text)))[:(limit or MAX_PICKS)]
+    if ids:
+        return ids
+    return [] if re.search(r"\bNONE\b", text, re.I) else None
 
 
 # Domain-only models (see split_models). Hosted APIs: no box, no context admission, no warm-up; each model has its own
@@ -1021,8 +1035,14 @@ def _select_domain(domain: str, situation: str, loader, limit, context, timeout:
                             provider=m["provider"], purpose=purpose, kind=kind, error=err[:300],
                             breaker_open=br["open_until"] > time.time(), ms=round((time.perf_counter() - t0) * 1000))
             continue
-        br.update(fails=0, open_until=0.0, last_error="")
         out = _parse_ids(d["text"], limit)
+        if out is None:
+            if events:
+                events.emit("selector.call", ok=False, domain=domain, model=m["model"], model_name=m["name"],
+                            provider=m["provider"], purpose=purpose, kind=kind, error="no ids and no NONE in the answer",
+                            raw=" ".join(d["text"].split())[:120], ms=round((time.perf_counter() - t0) * 1000))
+            continue
+        br.update(fails=0, open_until=0.0, last_error="")
         if events:
             events.emit("selector.call", ok=True, domain=domain, model=d["model"], provider=m["provider"],
                         model_name=m["name"], purpose=purpose, kind=kind, context_chars=len(context or ""),
@@ -1126,6 +1146,12 @@ def _select_shared(situation: str, scopes: list[str], loader, limit: int | None 
             events.emit("selector.breaker", state="closed", after_fails=_breaker["fails"], by=purpose)
         _breaker.update({"fails": 0, "open_until": 0.0})
     out = _parse_ids(text, limit)
+    if out is None:                    # answered, but not with ids or NONE: an outage for this prompt, not "nothing"
+        if events:
+            events.emit("selector.call", ok=False, model=m["model"], purpose=purpose, kind=kind,
+                        error="no ids and no NONE in the answer", raw=" ".join(text.split())[:120],
+                        ms=round((time.perf_counter() - t0) * 1000))
+        return None
     if events:
         events.emit("selector.call", ok=True, model=d["model"], provider=m["provider"], model_name=m["name"], purpose=purpose, kind=kind,
                     context_chars=len(context or ""),
