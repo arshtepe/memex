@@ -101,8 +101,12 @@ Workspace pool (9) and coordination policy (8) keep their defaults unless the us
        (e.g. `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://api.inference.wandb.ai/v1`) and
        the model id;
      - or **Anthropic** (Messages API): the model id [`claude-sonnet-5-5`; `claude-opus-5-5` picks better and costs
-       twice as much, `claude-haiku-4-5` costs half]. Check the current ids at
-       https://platform.claude.com/docs/en/models/overview before writing one down.
+       twice as much, `claude-haiku-5-5` costs far less]. Check the current ids at
+       https://platform.claude.com/docs/en/models/overview before writing one down. **A Haiku model needs thinking
+       on:** set `"effort"` on its entry (`--effort` in the helper). Measured 2026-12-10 on 38 live prompts:
+       without thinking Haiku 5.5 answered NONE on 23 and missed a rule the prompt named; with `"effort": "low"`
+       it answered NONE on 3, at about 2.7 s a prompt; with `"high"`, NONE on 4 at about 4.4 s (max 7.9 s), picking
+       differently on 31 of the 38 (no ground truth said which level picks better).
    - **None** (embedding fallbacks only).
 
    More than one is fine, in order of preference: e.g. the local model first and an API as its fallback for when

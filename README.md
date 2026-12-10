@@ -40,5 +40,9 @@ you teach it. Details are in [AGENTS.md](AGENTS.md).
 
 ## Good to know
 
+Picking memories with Claude Haiku over the API needs thinking on: give the model an `effort` (`--effort` in
+`tools/selector_models.py`). Without it, Haiku answered "nothing applies" on most prompts and missed rules it had in
+front of it.
+
 It needs Docker and Python 3; setup checks both. Your memories stay on your machines, and setup offers a daily
 compressed backup outside Docker. Restore with `python3 tools/backup.py restore <file> --yes`.
