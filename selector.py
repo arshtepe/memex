@@ -1002,6 +1002,8 @@ def _select_domain(domain: str, situation: str, loader, limit, context, timeout:
         br = _dom_breaker.setdefault(m["name"], {"fails": 0, "open_until": 0.0, "last_error": ""})
         if time.time() < br["open_until"]:
             continue
+        if m["provider"] == "anthropic" and not (_key(m) or os.environ.get("ANTHROPIC_API_KEY")):
+            continue                               # listed but its key file not added yet: nothing to call
         left = timeout - (time.perf_counter() - t0)
         if left < 1:
             break
