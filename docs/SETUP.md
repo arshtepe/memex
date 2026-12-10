@@ -110,6 +110,10 @@ Workspace pool (9) and coordination policy (8) keep their defaults unless the us
 
    If the choice needs an API key, ask the user to put it into `~/.memex/memex/.llm_key` themselves, or to
    tell you where the key file already is. Never ask for the key in chat.
+
+   A model can also be kept for one **domain** only (question 7): e.g. a company's API key that should pay for that
+   company's sessions and nothing else. It serves only sessions in that domain, only when the shared models cannot
+   answer, and sees only that domain's memories plus global ones. Ask whether any key is meant for one domain.
 5. **Claude accounts on this machine.** Which Claude Code config dirs are in use: the default (`~/.claude`,
    `~/.claude.json`) and any `CLAUDE_CONFIG_DIR=...` ones (e.g. a work account behind a shell alias)? Hooks and the
    MCP server are registered per config dir. Is `settings.json` shared between them (symlink) or separate?
@@ -118,6 +122,9 @@ Workspace pool (9) and coordination policy (8) keep their defaults unless the us
 7. **Projects and scopes.** Which git remote owners or repos belong to which organisation, e.g.
    `SpeechifyInc/ -> org:speechify`, `myname/ -> org:side-projects`? Any repo whose scope name should differ from its
    remote name? Any folders without a git remote that still belong to an organisation?
+   Should any organisation be a separate **domain** [none]: its sessions see only its own memories plus global
+   ones, and other sessions do not see its memories? A domain is recognised by its orgs and/or by the email suffix
+   of the Claude account the session runs under (e.g. a work account `@example.com`).
 8. **Coordination policy.** Repos where work is strictly one branch per checkout [none], and shared machine
    resources sessions must take turns on (a GPU, a device) [`gpu`, `lan-llm`].
 9. **Workspace pool** (optional). Should sessions be able to take or clone their own checkouts under
@@ -207,14 +214,22 @@ Edit only what the answers require.
     OpenAI-compatible Chat Completions API, with `url` its base URL; `anthropic` for the Messages API), `model`, and
     `key_file` when it needs a key. Give hosted `openai` entries `"extra_body": {}`: the default is the local Qwen
     settings, which hosted APIs reject.
+  - Or with the helper instead of editing JSON: `python3 tools/selector_models.py add <name> --provider
+    anthropic|openai --model <id> [--url <base url>] [--domain <domain>]`; `list` shows models, domains and which
+    keys are present (never their contents). `--domain` makes the model serve only that domain (see below).
   - **Keys:** `.llm_key` for the first model, or a file per model in `secrets/` named by its `key_file`. The user
-    fills each one. Do not open them.
+    fills each one, e.g. with `python3 tools/selector_models.py key <name>` (reads it without echo, writes it mode
+    600). Do not open them. Keys never leave the device: `secrets/`, `.llm_key` and `models.json` are git-ignored,
+    sync carries memories and not files, and a selection a paired server asks for never uses a domain model.
   - **None:** change nothing; the server treats the model as down and uses the fallbacks.
 - `.env`: `LESSONS_PERSONAL_MEMORIES=true` only if the user said yes to question 13; otherwise leave it `false`.
 - `.llm_key`: filled by the user (answer 4), or left empty when the server needs no key. Do not open it.
 - `docker-compose.yml`: `LESSONS_USER` (answer 3; keep the old value when migrating, or memories will not be found).
 - `scopes.json`: `remotes` from answer 7 (first match wins, owner prefixes like `SpeechifyInc/`), `repo_aliases`
   for renamed scopes, `paths` for folders without a remote.
+  Domains from answer 7: `python3 tools/selector_models.py domain <name> --org org:<x> [--account @<company>.com]`
+  (or `"domains": {"<name>": {"orgs": [...], "accounts": [...]}}` in `scopes.json`). Remove any domain the shipped
+  file has that is not the user's. scopes.json is part of the image: deploy after changing it.
 - `policy.json`: repos from answer 8 that are `per_branch`. `resources.json`: resources from answer 8.
 - `~/.memex/workspaces/config.json` (answer 9): copy `config/workspaces.config.json` and replace the repos.
 
