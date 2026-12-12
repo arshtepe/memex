@@ -19,11 +19,26 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
 import qdrant_key  # noqa: E402
 QDRANT_HEADERS = qdrant_key.headers({"Content-Type": "application/json"})
 COLLECTION = "lessons_test"
-CONTAINER = "lessons-mem0_lessons-test_1"
+
+
+def container_of(service: str) -> str:
+    """The running container of a compose service. Compose names it project_service_1 (Docker Desktop 20.10) or
+    project-service-1 (Docker 29, Windows), so look it up by its labels; the old name if docker cannot say."""
+    project = os.environ.get("COMPOSE_PROJECT_NAME", "lessons-mem0")
+    try:
+        out = subprocess.run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={project}",
+                              "--filter", f"label=com.docker.compose.service={service}", "--format", "{{.Names}}"],
+                             capture_output=True, text=True, timeout=20).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        out = []
+    return out[0] if out else f"{project}_{service}_1"
+
+
+CONTAINER = container_of("lessons-test")
 # the second test server, for replication tests (tests/integration/test_sync.py)
 BASE_B = "http://127.0.0.1:18865"
 COLLECTION_B = "lessons_test_b"
-CONTAINER_B = "lessons-mem0_lessons-test-b_1"
+CONTAINER_B = container_of("lessons-test-b")
 
 
 def sid(tag: str = "") -> str:

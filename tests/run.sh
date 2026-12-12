@@ -32,11 +32,20 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_
 export LESSONS_HOOK_LOG_DIR="${LESSONS_HOOK_LOG_DIR:-$(mktemp -d -t lessons-test-logs)}"
 # Same for the session-start hook installing the memory-picker agent (tools/picker_agent.py).
 export LESSONS_PICKER_AGENT="${LESSONS_PICKER_AGENT:-$(mktemp -d -t lessons-test-agents)/memory-picker.md}"
+# And from the machine's own Claude login: the hooks read the account from CLAUDE_CONFIG_DIR/.claude.json, and on a
+# machine signed in to a work account (the second Mac, 2026-12-12) every test session became a work-domain session
+# whose prompt hook hid the test memories. An empty config dir means no account, as on a fresh install.
+export CLAUDE_CONFIG_DIR="$(mktemp -d -t lessons-test-claude)"
 STAGES=("${@:-static unit server integration}")
 [ "${STAGES[*]}" = "fast" ] && STAGES=(static unit)
 STAGES=(${STAGES[*]})
 FAILED=()
-TEST_CONTAINER=lessons-mem0_lessons-test_1
+# Compose names a container project_service_1 (Docker Desktop 20.10 here) or project-service-1 (Docker 29 on the
+# second Mac, Windows): find it by its compose labels instead of by name.
+container_of() {
+  docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-lessons-mem0}" \
+    --filter "label=com.docker.compose.service=$1" --format '{{.Names}}' | head -1
+}
 
 stage() { echo; echo "=== $1"; }
 fail() { FAILED+=("$1"); echo "--- FAILED: $1"; }
@@ -45,7 +54,7 @@ test_server_up() {
   # B is the second server for the replication tests (tests/integration/test_sync.py)
   docker compose --profile test up -d --build --no-deps lessons-test lessons-test-b >/dev/null 2>&1 || { echo "cannot start the test servers"; return 1; }
   for _ in $(seq 1 90); do curl -sf -m 2 localhost:18765/health >/dev/null && curl -sf -m 2 localhost:18865/health >/dev/null && return 0; sleep 1; done
-  echo "test server not healthy"; docker logs --tail 20 $TEST_CONTAINER 2>&1 | grep -v httpx; return 1
+  echo "test server not healthy"; docker logs --tail 20 "$(container_of lessons-test)" 2>&1 | grep -v httpx; return 1
 }
 
 for s in "${STAGES[@]}"; do
@@ -73,7 +82,7 @@ for s in "${STAGES[@]}"; do
     server)
       stage "server unit (in the test container)"
       if test_server_up; then
-        docker exec $TEST_CONTAINER python -m unittest discover -s /app/tests/server_unit -t /app 2>&1 | grep -v "httpx\|INFO \|WARNING mem0\|qdrant" | tail -4
+        docker exec "$(container_of lessons-test)" python -m unittest discover -s /app/tests/server_unit -t /app 2>&1 | grep -v "httpx\|INFO \|WARNING mem0\|qdrant" | tail -4
         [ "${PIPESTATUS[0]}" = 0 ] || fail server
       else fail server; fi ;;
     integration)

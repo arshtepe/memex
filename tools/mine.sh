@@ -59,5 +59,5 @@ for it in items:
 json.dump(items, open(sys.argv[1], "w"), indent=1)
 print(f"{len(items)} proposals -> {sys.argv[1]}")
 PY
-docker exec -i lessons-mem0_lessons_1 python -c "$(cat "$HERE/import_memories.py")" < "$OUT"
+docker exec -i "$(cd "$HERE/.." && docker compose ps -q lessons)" python -c "$(cat "$HERE/import_memories.py")" < "$OUT"
 echo "Review with: lessons_proposed, then lesson_approve / lesson_reject."

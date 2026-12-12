@@ -54,5 +54,5 @@ for i in $(seq 1 45); do
   fi
   sleep 1
 done
-echo "NOT HEALTHY after 45s; last container log lines:"; docker logs --tail 20 lessons-mem0_lessons_1 2>&1 | grep -v httpx
+echo "NOT HEALTHY after 45s; last container log lines:"; docker logs --tail 20 "$(docker compose ps -q lessons)" 2>&1 | grep -v httpx
 exit 1

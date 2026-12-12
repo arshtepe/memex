@@ -1,7 +1,7 @@
 """Unit tests for server.py's own logic. Run INSIDE the test container (tests/run.sh does it): server.py needs mem0,
 and there it talks to the test collection (LESSONS_COLLECTION=lessons_test), never the real store.
 
-    docker exec lessons-mem0_lessons-test_1 python -m unittest discover -s /app/tests/server_unit -t /app
+    docker exec "$(docker compose ps -q lessons-test)" python -m unittest discover -s /app/tests/server_unit -t /app
 """
 from __future__ import annotations
 

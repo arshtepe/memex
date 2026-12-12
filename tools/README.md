@@ -15,7 +15,7 @@ Manual loop used for the first import (2026-09-07), rerunnable weekly.
 
 3. Import through the server's own do_record so the duplicate check applies:
 
-       cat memories.json | docker exec -i lessons-mem0_lessons_1 python -c "$(cat ~/.memex/memex/tools/import_memories.py)"
+       cat memories.json | docker exec -i "$(cd ~/.memex/memex && docker compose ps -q lessons)" python -c "$(cat ~/.memex/memex/tools/import_memories.py)"
 
    Rows refused as duplicates are printed with the existing memory they matched.
 
