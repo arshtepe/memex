@@ -6,6 +6,14 @@ over HTTPS while exchanging public keys, with the TLS certificate each saw bound
 can take part. The proof key comes from the code through Argon2id (64 MiB, 3 passes), so a captured exchange cannot be
 guessed offline within the code's minute: about 4.4 trillion codes at roughly 1,700 guesses a second on an RTX 4090. Wrong codes burn the code and lock pairing after a few. Afterwards every request is signed with the
 sender's key (with a nonce; replays refused) and the peer's certificate is pinned.
+
+Post-quantum (2026-12-12): each server also has an ML-DSA-65 identity key and an ML-DSA-65 TLS certificate. Every request
+carries an ML-DSA signature next to the Ed25519 one. Two paired servers that both run this code swap their ML-DSA keys
+once over the already-authenticated channel (POST /sync/pq); from then on each requires the other's ML-DSA signature
+on every request, and connects with the server name PQ_SNI, which makes the other side present its ML-DSA certificate
+(pinned like the classic one). A peer on older code never announces, so it keeps the classic path and keeps working.
+Key exchange is already hybrid ML-KEM (X25519MLKEM768, OpenSSL 3.5 default). A stored ML-DSA key is never replaced:
+changing it takes removing the peer and pairing again.
 """
 from __future__ import annotations
 
@@ -33,6 +41,11 @@ KDF_MEMORY_KIB = int(os.environ.get("LESSONS_PAIR_KDF_MEMORY_KIB", str(64 * 1024
 KDF_PASSES = int(os.environ.get("LESSONS_PAIR_KDF_PASSES", "3"))
 CODE_LEN, CODE_MAX_SPECIAL = 7, 3
 MAX_SKEW_S = 300
+# The server name a client sends to get the ML-DSA certificate. Older clients send the peer's host or nothing.
+PQ_SNI = "memex-pq.invalid"
+# Every ML-DSA signature starts with what it is for, so one can never be passed off as the other.
+REQ_PREFIX, ANNOUNCE_PREFIX = b"memex-sync request mldsa65\n", b"memex-sync announce mldsa65\n"
+PQ_PUB_LEN, PQ_SIG_LEN = 1952, 3309                                   # ML-DSA-65 (FIPS 204)
 # Sync is off unless the user asked for a second machine (docs/two-servers.md). Off: no sync listener, no pairing, no
 # outgoing sync, and docker-compose publishes no sync port, so a single-computer install has nothing reachable from
 # outside the machine. Writes are still recorded (memory_sync.SyncedMemory), so turning it on later catches up.
@@ -57,41 +70,71 @@ class AuthError(Exception):
 
 # ---- identity ------------------------------------------------------------------
 def ensure_identity() -> dict:
-    """{"node", "pubkey" (Ed25519 raw, b64), "fingerprint" (sha256 of the TLS cert), "cert", "key"}; made once."""
+    """{"node", "pubkey" (Ed25519 raw, b64), "fingerprint" (sha256 of the TLS cert), "cert", "key",
+    "pq_pubkey" (ML-DSA-65 raw, b64), "pq_fingerprint", "pq_cert", "pq_key"}; each key is made once."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519, mldsa
     from cryptography.x509.oid import NameOID
     import datetime as dt
     os.makedirs(TLS_DIR, mode=0o700, exist_ok=True)
-    cert_p, key_p, id_p = (os.path.join(TLS_DIR, n) for n in ("cert.pem", "key.pem", "identity.pem"))
+    cert_p, key_p, id_p, pq_id_p, pq_cert_p, pq_key_p = (os.path.join(TLS_DIR, n) for n in (
+        "cert.pem", "key.pem", "identity.pem", "identity-mldsa.pem", "cert-mldsa.pem", "key-mldsa.pem"))
 
     def write_private(path, data):
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
 
-    if not os.path.exists(id_p):
-        write_private(id_p, ed25519.Ed25519PrivateKey.generate().private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    if not (os.path.exists(cert_p) and os.path.exists(key_p)):
-        key = ec.generate_private_key(ec.SECP256R1())
+    def pem(key):
+        return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+
+    def self_signed(key, cert_path, key_path, algorithm):
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"lessons-{engine.NODE}")])
         now = dt.datetime.now(dt.timezone.utc)
         cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
                 .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=1))
-                .not_valid_after(now + dt.timedelta(days=3650)).sign(key, hashes.SHA256()))
-        write_private(key_p, key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                               serialization.NoEncryption()))
-        with open(cert_p, "wb") as fh:
+                .not_valid_after(now + dt.timedelta(days=3650)).sign(key, algorithm))
+        write_private(key_path, pem(key))
+        with open(cert_path, "wb") as fh:
             fh.write(cert.public_bytes(serialization.Encoding.PEM))
-    with open(id_p, "rb") as fh:
-        priv = serialization.load_pem_private_key(fh.read(), password=None)
-    pub = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    with open(cert_p, "rb") as fh:
-        der = ssl.PEM_cert_to_DER_cert(fh.read().decode())
-    return {"node": engine.NODE, "pubkey": base64.b64encode(pub).decode(), "fingerprint": hashlib.sha256(der).hexdigest(),
-            "cert": cert_p, "key": key_p, "_priv": priv}
+
+    def fingerprint(cert_path):
+        with open(cert_path, "rb") as fh:
+            return hashlib.sha256(ssl.PEM_cert_to_DER_cert(fh.read().decode())).hexdigest()
+
+    def load(path):
+        with open(path, "rb") as fh:
+            return serialization.load_pem_private_key(fh.read(), password=None)
+
+    if not os.path.exists(id_p):
+        write_private(id_p, pem(ed25519.Ed25519PrivateKey.generate()))
+    if not (os.path.exists(cert_p) and os.path.exists(key_p)):
+        self_signed(ec.generate_private_key(ec.SECP256R1()), cert_p, key_p, hashes.SHA256())
+    if not os.path.exists(pq_id_p):
+        write_private(pq_id_p, pem(mldsa.MLDSA65PrivateKey.generate()))
+    if not (os.path.exists(pq_cert_p) and os.path.exists(pq_key_p)):
+        self_signed(mldsa.MLDSA65PrivateKey.generate(), pq_cert_p, pq_key_p, None)   # ML-DSA signs without a separate hash
+    priv, pq_priv = load(id_p), load(pq_id_p)
+    raw = (serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return {"node": engine.NODE, "pubkey": base64.b64encode(priv.public_key().public_bytes(*raw)).decode(),
+            "fingerprint": fingerprint(cert_p), "cert": cert_p, "key": key_p, "_priv": priv,
+            "pq_pubkey": base64.b64encode(pq_priv.public_key().public_bytes(*raw)).decode(),
+            "pq_fingerprint": fingerprint(pq_cert_p), "pq_cert": pq_cert_p, "pq_key": pq_key_p, "_pq_priv": pq_priv}
+
+
+def sni_callback(ident: dict):
+    """For the sync port's TLS context: a client that asks for PQ_SNI gets the ML-DSA certificate, anyone else the
+    classic one (older peers pin that). TLS 1.3 only on the ML-DSA side, the only version that can carry it."""
+    pq = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    pq.minimum_version = ssl.TLSVersion.TLSv1_3
+    pq.load_cert_chain(ident["pq_cert"], ident["pq_key"])
+
+    def cb(sslobj, server_name, _ctx):
+        if server_name == PQ_SNI:
+            sslobj.context = pq
+        return None
+    return cb
 
 
 # ---- pairing code: shown on one machine, typed on the other --------------------------------
@@ -216,8 +259,10 @@ def remove_peer(name: str) -> bool:
 
 
 def peers() -> list[dict]:
-    rows = engine.db().execute("SELECT name, url, pubkey, fingerprint, added_at FROM peer_links ORDER BY name").fetchall()
-    return [{"name": r[0], "url": r[1], "pubkey": r[2], "fingerprint": r[3], "added_at": r[4]} for r in rows]
+    rows = engine.db().execute("SELECT name, url, pubkey, fingerprint, added_at, pq_pubkey, pq_fingerprint FROM peer_links "
+                               "ORDER BY name").fetchall()
+    return [{"name": r[0], "url": r[1], "pubkey": r[2], "fingerprint": r[3], "added_at": r[4], "pq_pubkey": r[5],
+             "pq_fingerprint": r[6]} for r in rows]
 
 
 # ---- signed requests ---------------------------------------------------------------
@@ -230,9 +275,11 @@ def sign_headers(method: str, path: str, body: bytes) -> dict:
     ts = str(int(time.time()))
     # Ed25519 is deterministic: without a nonce two identical requests in one second would look like a replay
     nonce = secrets.token_hex(12)
-    sig = me["_priv"].sign(_message(method, path, ts, nonce, body))
+    msg = _message(method, path, ts, nonce, body)
+    # both, always: a peer on older code reads only the Ed25519 one, an upgraded peer requires both
     return {"X-Lessons-Node": engine.NODE, "X-Lessons-Time": ts, "X-Lessons-Nonce": nonce,
-            "X-Lessons-Signature": base64.b64encode(sig).decode()}
+            "X-Lessons-Signature": base64.b64encode(me["_priv"].sign(msg)).decode(),
+            "X-Lessons-PQ-Signature": base64.b64encode(me["_pq_priv"].sign(REQ_PREFIX + msg)).decode()}
 
 
 def verify_request(method: str, path: str, headers: dict, body: bytes) -> str:
@@ -249,8 +296,10 @@ def verify_request(method: str, path: str, headers: dict, body: bytes) -> str:
             raise ValueError("missing nonce")
         if abs(time.time() - int(ts)) > MAX_SKEW_S:
             raise AuthError("request time outside the allowed window")
-        Ed25519PublicKey.from_public_bytes(base64.b64decode(peer["pubkey"])).verify(
-            base64.b64decode(sig), _message(method, path, ts, nonce, body))
+        msg = _message(method, path, ts, nonce, body)
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(peer["pubkey"])).verify(base64.b64decode(sig), msg)
+        if peer.get("pq_pubkey"):                     # once a peer has announced its ML-DSA key, never accept less
+            _pq_verify(peer["pq_pubkey"], headers.get("x-lessons-pq-signature") or "", REQ_PREFIX + msg)
     except (ValueError, InvalidSignature):
         raise AuthError("bad signature") from None
     with _mu:
@@ -263,14 +312,26 @@ def verify_request(method: str, path: str, headers: dict, body: bytes) -> str:
     return node
 
 
+class _Conn(http.client.HTTPSConnection):
+    """HTTPSConnection that sends a chosen TLS server name (PQ_SNI) instead of the host's."""
+    sni: str | None = None
+
+    def connect(self):
+        http.client.HTTPConnection.connect(self)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.sni or self.host)
+
+
 def https(url: str, fingerprint: str | None, method: str, path: str, body: dict | None = None, sign: bool = True,
-          timeout: float = 30) -> tuple[dict, str]:
+          timeout: float = 30, sni: str | None = None) -> tuple[dict, str]:
     """HTTPS to a peer. With a fingerprint, nothing is sent unless the certificate matches it. Returns (json, seen fp)."""
     u = urlparse(url)
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE          # trust comes from the pinned fingerprint, not from a CA
-    conn = http.client.HTTPSConnection(u.hostname, u.port, timeout=timeout, context=ctx)
+    if sni:
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    conn = _Conn(u.hostname, u.port, timeout=timeout, context=ctx)
+    conn.sni = sni
     try:
         conn.connect()
         der = conn.sock.getpeercert(binary_form=True)
@@ -292,4 +353,70 @@ def https(url: str, fingerprint: str | None, method: str, path: str, body: dict 
 
 
 def call(peer: dict, method: str, path: str, body: dict | None = None, timeout: float = 30) -> dict:
+    """A signed request to a paired peer: over its ML-DSA certificate once it announced one (no fallback to the
+    classic certificate after that, so nobody can downgrade the connection), else the classic path."""
+    if peer.get("pq_fingerprint"):
+        return https(peer["url"], peer["pq_fingerprint"], method, path, body, sign=True, timeout=timeout, sni=PQ_SNI)[0]
     return https(peer["url"], peer["fingerprint"], method, path, body, sign=True, timeout=timeout)[0]
+
+
+# ---- post-quantum upgrade of a pairing ----------------------------------------------------
+def _pq_verify(pub_b64: str, sig_b64: str, msg: bytes) -> None:
+    """ValueError or InvalidSignature unless sig is the ML-DSA-65 signature of msg by pub."""
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+    sig = base64.b64decode(sig_b64 or "", validate=True)
+    if len(sig) != PQ_SIG_LEN:
+        raise ValueError("missing or malformed ML-DSA signature")
+    MLDSA65PublicKey.from_public_bytes(base64.b64decode(pub_b64, validate=True)).verify(sig, msg)
+
+
+def _announce_msg(node: str, pq_pubkey: str, pq_fingerprint: str) -> bytes:
+    return ANNOUNCE_PREFIX + "\n".join([node, pq_pubkey, pq_fingerprint]).encode()
+
+
+def announcement() -> dict:
+    """This server's ML-DSA key and certificate fingerprint, with proof it holds the key."""
+    me = ensure_identity()
+    proof = me["_pq_priv"].sign(_announce_msg(engine.NODE, me["pq_pubkey"], me["pq_fingerprint"]))
+    return {"node": engine.NODE, "pq_pubkey": me["pq_pubkey"], "pq_fingerprint": me["pq_fingerprint"],
+            "proof": base64.b64encode(proof).decode()}
+
+
+def store_announcement(name: str, a: dict) -> bool:
+    """Record a peer's ML-DSA key and certificate fingerprint, received over its authenticated channel. True if new.
+    The same values again are fine; different ones are refused: a key is changed only by pairing again."""
+    from cryptography.exceptions import InvalidSignature
+    try:
+        pub, fp, proof = a.get("pq_pubkey"), a.get("pq_fingerprint"), a.get("proof")
+        if not (isinstance(pub, str) and isinstance(fp, str) and isinstance(proof, str)):
+            raise ValueError("missing fields")
+        if len(base64.b64decode(pub, validate=True)) != PQ_PUB_LEN or len(fp) != 64 or not all(c in "0123456789abcdef" for c in fp):
+            raise ValueError("bad key material")
+        _pq_verify(pub, proof, _announce_msg(name, pub, fp))
+    except (ValueError, InvalidSignature, TypeError):
+        raise AuthError("bad post-quantum announcement") from None
+    with _mu:
+        peer = next((p for p in peers() if p["name"] == name), None)
+        if not peer:
+            raise AuthError("not a paired peer")
+        if peer.get("pq_pubkey"):
+            if (peer["pq_pubkey"], peer["pq_fingerprint"]) != (pub, fp):
+                raise AuthError("this peer already has a different post-quantum key; remove it and pair again to change it")
+            return False
+        engine.db().execute("UPDATE peer_links SET pq_pubkey=?, pq_fingerprint=? WHERE name=?", (pub, fp, name))
+    return True
+
+
+def upgrade(peer: dict) -> bool:
+    """Swap ML-DSA keys with a paired peer over the classic signed channel. False if the peer runs older code
+    (it has no /sync/pq yet); it is asked again later."""
+    try:
+        reply = https(peer["url"], peer["fingerprint"], "POST", "/sync/pq", announcement(), sign=True)[0]
+    except RuntimeError as e:
+        if "HTTP 404" in str(e):
+            return False
+        if "HTTP 409" in str(e):
+            raise AuthError(f"the peer refused our post-quantum key: {str(e)[-160:]}") from None
+        raise
+    store_announcement(peer["name"], reply)
+    return True

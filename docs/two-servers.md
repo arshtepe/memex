@@ -24,8 +24,14 @@ This is different from docs/other-devices.md, where a device runs no server and 
   certificates), so someone in between can neither learn it nor insert their own key.
 - Pairing swaps public keys. Nothing secret is copied between the machines and no token is stored in a file you edit.
 - Afterwards every request is signed with the machine's Ed25519 key (timestamp, nonce, body hash; replays refused)
-  and sent over TLS pinned to the certificate seen at pairing. Port 8767 serves only the three sync routes; pairing
+  and sent over TLS pinned to the certificate seen at pairing. Port 8767 serves only the sync routes; pairing
   codes, status and peer management are available only on the machine itself (port 8765).
+- Post-quantum: the TLS key exchange is hybrid ML-KEM (X25519MLKEM768, OpenSSL 3.5's default), so recorded traffic
+  cannot be decrypted later by a quantum computer. Each server also has ML-DSA-65 keys. Two paired servers that both
+  run this code swap them once on their own (`POST /sync/pq`, signed); from then on every request needs a valid
+  ML-DSA signature as well as the Ed25519 one, and the connection uses the server's ML-DSA certificate (pinned, no
+  fallback to the classic one). A peer on older code keeps the classic path until it is updated. `/sync/status` shows
+  `post_quantum` per peer. A stored ML-DSA key is never replaced: to change it, remove the peer and pair again.
 - Keys live in the server's data volume (`/data/tls`). `pair.py remove <peer>` revokes a peer at once.
 
 ## Setup (instructions for an LLM agent)

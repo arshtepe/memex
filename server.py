@@ -3142,8 +3142,10 @@ if __name__ == "__main__":
         tls_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         tls_sock.bind(("0.0.0.0", SYNC_PORT))
         log.info("sync as node %s on https port %d (certificate %s)", ident["node"], SYNC_PORT, ident["fingerprint"][:16])
-        servers.append(uvicorn.Server(uvicorn.Config(app, log_level="info", lifespan="off", ssl_certfile=ident["cert"],
-                                                     ssl_keyfile=ident["key"])).serve(sockets=[tls_sock]))
+        tls_cfg = uvicorn.Config(app, log_level="info", lifespan="off", ssl_certfile=ident["cert"], ssl_keyfile=ident["key"])
+        tls_cfg.load()                       # builds tls_cfg.ssl; serve() skips load() once loaded
+        tls_cfg.ssl.sni_callback = transport.sni_callback(ident)   # PQ_SNI -> the ML-DSA certificate
+        servers.append(uvicorn.Server(tls_cfg).serve(sockets=[tls_sock]))
     else:
         log.info("sync is off (LESSONS_SYNC); no sync port")
 

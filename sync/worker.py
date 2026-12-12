@@ -60,6 +60,28 @@ def backoff(fails: int) -> float:
     return min(BACKOFF_MAX, SYNC_EVERY * 2 ** max(0, fails - 1)) if fails else 0.0
 
 
+PQ_RETRY_S = 3600
+
+
+def _post_quantum(p: dict, st: dict, emit) -> dict:
+    """Swap ML-DSA keys with a peer that has not announced one yet (transport.upgrade). A peer on older code is asked
+    again after PQ_RETRY_S and meanwhile synced the classic way. Returns the peer as it is now stored."""
+    if p.get("pq_pubkey") or time.time() < st.get("pq_retry_at", 0.0):
+        return p
+    try:
+        if transport.upgrade(p):
+            emit("sync.pq", peer=p["name"], side="initiator")
+            st.pop("pq_note", None)
+            return next((q for q in transport.peers() if q["name"] == p["name"]), p)
+        st.update(pq_note="peer runs code without post-quantum sync yet", pq_retry_at=time.time() + PQ_RETRY_S)
+    except transport.AuthError as e:
+        emit("sync.pq_refused", peer=p["name"], reason=str(e)[:120])
+        st.update(pq_note=str(e)[:160], pq_retry_at=time.time() + PQ_RETRY_S)
+    except Exception as e:  # noqa: BLE001  the swap failing never stops the sync itself; asked again in a few minutes
+        st.update(pq_note=f"{type(e).__name__}: {e}"[:160], pq_retry_at=time.time() + 300)
+    return p
+
+
 def run_once(materialize, emit=lambda *a, **k: None, force: bool = False) -> None:
     with _round:                                                   # the loop and /sync/now never interleave
         for p in transport.peers():
@@ -67,6 +89,7 @@ def run_once(materialize, emit=lambda *a, **k: None, force: bool = False) -> Non
             if not force and time.time() < st.get("retry_at", 0.0):
                 continue                                           # breaker open: this peer waits its turn
             try:
+                p = _post_quantum(p, st, emit)
                 r = sync_peer(p, materialize)
                 if st.get("fails"):
                     emit("sync.peer_up", peer=p["name"], after_fails=st["fails"])

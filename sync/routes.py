@@ -1,5 +1,5 @@
 """The /sync/* HTTP routes. Pairing codes, status and peer management answer only on the trusted (loopback) port;
-a peer reaches /sync/pair/hello, /sync/pair, signed /sync/ops and signed /sync/select on the sync port (which routes a
+a peer reaches /sync/pair/hello, /sync/pair, signed /sync/ops, /sync/pq and /sync/select on the sync port (which routes a
 port serves is the application's auth middleware's job)."""
 from __future__ import annotations
 
@@ -117,6 +117,26 @@ def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
             emit("sync.received", sender=sender, **r)
         return JSONResponse(r)
 
+    @mcp.custom_route("/sync/pq", methods=["POST"])
+    async def sync_pq(request: Request) -> Response:
+        """A paired peer announces its ML-DSA key and certificate (signed like /sync/ops); the reply is ours.
+        From then on each side requires the other's ML-DSA signature and certificate (sync/transport.py)."""
+        body = await request.body()
+        sender = await signed_sender(request, body)
+        if isinstance(sender, Response):
+            return sender
+        if sender == "local":
+            return JSONResponse({"error": "only from a paired peer"}, status_code=400)
+        try:
+            b = json.loads(body or b"{}")
+            new = await asyncio.to_thread(transport.store_announcement, sender, b if isinstance(b, dict) else {})
+        except (ValueError, transport.AuthError) as e:
+            emit("sync.pq_refused", peer=sender, reason=str(e)[:120])
+            return JSONResponse({"error": str(e)}, status_code=409)
+        if new:
+            emit("sync.pq", peer=sender, side="responder")
+        return JSONResponse(await asyncio.to_thread(transport.announcement))
+
     @mcp.custom_route("/sync/select", methods=["POST"])
     async def sync_select(request: Request) -> Response:
         """Pick memories for a paired peer's session with this server's selector, so two servers that share one model
@@ -140,8 +160,10 @@ def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
 
         def build():
             me = transport.ensure_identity()
-            return {"node": engine.NODE, "fingerprint": me["fingerprint"], "ops": engine.count(), "paused": worker.paused,
+            return {"node": engine.NODE, "fingerprint": me["fingerprint"], "pq_fingerprint": me["pq_fingerprint"],
+                    "ops": engine.count(), "paused": worker.paused,
                     "peers": [{"name": p["name"], "url": p["url"], "fingerprint": p["fingerprint"][:16],
+                               "post_quantum": bool(p.get("pq_pubkey")),
                                "cursors": dict(zip(("in", "out"), worker.cursors(p["name"]))),
                                **worker.status["peers"].get(p["name"], {})} for p in transport.peers()]}
         return JSONResponse(await asyncio.to_thread(build))

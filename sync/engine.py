@@ -98,6 +98,11 @@ def db() -> sqlite3.Connection:
             CREATE TABLE IF NOT EXISTS peer_links (name TEXT PRIMARY KEY, url TEXT, pubkey TEXT NOT NULL, fingerprint TEXT NOT NULL,
                 added_at REAL);
         """)
+        # post-quantum keys a peer announced over its signed channel (sync/transport.py); empty for peers on older code
+        have = {r[1] for r in _conn.execute("PRAGMA table_info(peer_links)")}
+        for col in ("pq_pubkey", "pq_fingerprint"):
+            if col not in have:
+                _conn.execute(f"ALTER TABLE peer_links ADD COLUMN {col} TEXT")
     return _conn
 
 

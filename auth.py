@@ -30,7 +30,7 @@ WINDOW_S = float(os.environ.get("LESSONS_AUTH_WINDOW_S", "600"))
 BLOCK_S = float(os.environ.get("LESSONS_AUTH_BLOCK_S", "900"))
 OPEN_PATHS = ("/health",)
 SYNC_PORT = int(os.environ.get("LESSONS_SYNC_PORT", "8767"))
-SYNC_PATHS = ("/sync/pair/hello", "/sync/pair", "/sync/ops", "/sync/select")
+SYNC_PATHS = ("/sync/pair/hello", "/sync/pair", "/sync/ops", "/sync/pq", "/sync/select")
 LOCAL_TOKEN = os.environ.get("LESSONS_LOCAL_TOKEN", "required").strip().lower()      # required | optional (tests)
 _noted: dict[str, float] = {}
 

@@ -228,5 +228,137 @@ class PinnedTransport(unittest.TestCase):
         self.assertEqual(len(self.seen), before)
 
 
+class PostQuantum(unittest.TestCase):
+    """ML-DSA keys swapped over the paired channel; afterwards a request without a valid ML-DSA signature is refused."""
+    def setUp(self):
+        self.mac, self.pc = node("mac"), node("pc")
+        self.pc.pair_with(MAC_URL, PC_URL, self.mac.current_code()["code"], wire(self.mac))
+
+    @staticmethod
+    def lower(h):
+        return {k.lower(): v for k, v in h.items()}
+
+    def test_announcements_are_stored_once_on_both_sides(self):
+        self.assertTrue(self.mac.store_announcement("pc", self.pc.announcement()))
+        self.assertFalse(self.mac.store_announcement("pc", self.pc.announcement()), "the same key again is a no-op")
+        self.assertTrue(self.pc.store_announcement("mac", self.mac.announcement()))
+        me = self.pc.ensure_identity()
+        self.assertEqual((self.mac.peers()[0]["pq_pubkey"], self.mac.peers()[0]["pq_fingerprint"]),
+                         (me["pq_pubkey"], me["pq_fingerprint"]))
+
+    def test_a_peer_on_older_code_still_verifies_without_the_ml_dsa_signature(self):
+        h = self.lower(self.pc.sign_headers("GET", "/sync/ops", b""))
+        del h["x-lessons-pq-signature"]
+        self.assertEqual(self.mac.verify_request("GET", "/sync/ops", h, b""), "pc")
+
+    def test_after_the_swap_the_ml_dsa_signature_is_required_and_checked(self):
+        self.mac.store_announcement("pc", self.pc.announcement())
+        good = self.lower(self.pc.sign_headers("GET", "/sync/ops", b""))
+        self.assertEqual(self.mac.verify_request("GET", "/sync/ops", good, b""), "pc")
+        missing = self.lower(self.pc.sign_headers("GET", "/sync/ops", b""))
+        del missing["x-lessons-pq-signature"]
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.verify_request("GET", "/sync/ops", missing, b"")
+        swapped = self.lower(self.pc.sign_headers("GET", "/sync/ops", b""))
+        swapped["x-lessons-pq-signature"] = good["x-lessons-pq-signature"]   # valid ML-DSA, other request
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.verify_request("GET", "/sync/ops", swapped, b"")
+
+    def test_an_announcement_proof_cannot_serve_as_a_request_signature(self):
+        # both are ML-DSA signatures by the same key; the prefixes keep one from passing as the other
+        self.mac.store_announcement("pc", self.pc.announcement())
+        h = self.lower(self.pc.sign_headers("GET", "/sync/ops", b""))
+        h["x-lessons-pq-signature"] = self.pc.announcement()["proof"]
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.verify_request("GET", "/sync/ops", h, b"")
+
+    def test_a_different_key_later_is_refused(self):
+        self.mac.store_announcement("pc", self.pc.announcement())
+        impostor = node("pc")                                    # same name, new keys
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.store_announcement("pc", impostor.announcement())
+        self.assertEqual(self.mac.peers()[0]["pq_pubkey"], self.pc.ensure_identity()["pq_pubkey"])
+
+    def test_forged_or_foreign_announcements_are_refused(self):
+        a = self.pc.announcement()
+        a["pq_fingerprint"] = "0" * 64                            # proof no longer matches
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.store_announcement("pc", a)
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.store_announcement("pc", node("stranger").announcement())   # proof names another node
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.store_announcement("stranger", node("stranger").announcement())  # not paired
+        self.assertIsNone(self.mac.peers()[0]["pq_pubkey"])
+
+
+class PostQuantumTransport(unittest.TestCase):
+    """The sync port's TLS: PQ_SNI gets the ML-DSA certificate, anything else the classic one."""
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = node("srv")
+        cls.ident = cls.srv.ensure_identity()
+        cls.old_peer = [False]
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.reply(200, {"ok": True})
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if cls.old_peer[0]:
+                    return self.reply(404, {"error": "not found"})
+                self.reply(200, cls.srv.announcement())
+
+        cls.httpd = HTTPServer(("127.0.0.1", 0), H)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cls.ident["cert"], cls.ident["key"])
+        ctx.sni_callback = cls.srv.sni_callback(cls.ident)
+        cls.httpd.socket = ctx.wrap_socket(cls.httpd.socket, server_side=True)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        cls.url = f"https://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.client = node("client")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def test_pq_server_name_gets_the_ml_dsa_certificate(self):
+        r, seen = self.client.https(self.url, self.ident["pq_fingerprint"], "GET", "/x", sni=self.client.PQ_SNI)
+        self.assertEqual((r, seen), ({"ok": True}, self.ident["pq_fingerprint"]))
+
+    def test_a_client_on_older_code_still_gets_the_classic_certificate(self):
+        _, seen = self.client.https(self.url, self.ident["fingerprint"], "GET", "/x")
+        self.assertEqual(seen, self.ident["fingerprint"])
+
+    def test_no_downgrade_once_the_ml_dsa_certificate_is_pinned(self):
+        peer = {"name": "srv", "url": self.url, "fingerprint": self.ident["fingerprint"],
+                "pq_fingerprint": self.ident["pq_fingerprint"]}
+        self.assertEqual(self.client.call(peer, "GET", "/x"), {"ok": True})
+        with self.assertRaises(self.client.PinError):            # the classic certificate does not pass the ML-DSA pin
+            self.client.https(self.url, self.ident["pq_fingerprint"], "GET", "/x")
+
+    def test_upgrade_stores_the_reply_and_skips_a_peer_on_older_code(self):
+        self.client.engine.db().execute("INSERT OR REPLACE INTO peer_links(name, url, pubkey, fingerprint, added_at) "
+                                        "VALUES('srv', ?, ?, ?, 0)", (self.url, self.ident["pubkey"], self.ident["fingerprint"]))
+        peer = next(p for p in self.client.peers() if p["name"] == "srv")
+        self.old_peer[0] = True
+        self.assertFalse(self.client.upgrade(peer))
+        self.assertIsNone(next(p for p in self.client.peers() if p["name"] == "srv")["pq_pubkey"])
+        self.old_peer[0] = False
+        self.assertTrue(self.client.upgrade(peer))
+        self.assertEqual(next(p for p in self.client.peers() if p["name"] == "srv")["pq_fingerprint"],
+                         self.ident["pq_fingerprint"])
+
+
 if __name__ == "__main__":
     unittest.main()
