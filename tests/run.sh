@@ -49,11 +49,21 @@ container_of() {
     --filter "label=com.docker.compose.service=$1" --format '{{.Names}}' | head -1
 }
 
+# The test servers run with LESSONS_LOCAL_TOKEN=optional: they answer anyone on this machine without a token. They are
+# stopped when the run ends, however it ends, if this run started them.
+TEST_SERVERS_STARTED=0
+stop_test_servers() {
+  [ "$TEST_SERVERS_STARTED" = 1 ] || return 0
+  docker compose --profile test stop -t 5 lessons-test lessons-test-b >/dev/null 2>&1 || echo "could not stop the test servers" >&2
+}
+trap stop_test_servers EXIT
+
 stage() { echo; echo "=== $1"; }
 fail() { FAILED+=("$1"); echo "--- FAILED: $1"; }
 
 test_server_up() {
   # B is the second server for the replication tests (tests/integration/test_sync.py)
+  TEST_SERVERS_STARTED=1
   docker compose --profile test up -d --build --no-deps lessons-test lessons-test-b >/dev/null 2>&1 || { echo "cannot start the test servers"; return 1; }
   for _ in $(seq 1 90); do curl -sf -m 2 localhost:18765/health >/dev/null && curl -sf -m 2 localhost:18865/health >/dev/null && return 0; sleep 1; done
   echo "test server not healthy"; docker logs --tail 20 "$(container_of lessons-test)" 2>&1 | grep -v httpx; return 1
