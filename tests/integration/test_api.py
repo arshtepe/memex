@@ -104,7 +104,7 @@ class Health(unittest.TestCase):
 
 class MemoryHygiene(unittest.TestCase):
     def test_the_worklist_lists_unclassified_titles_and_long_rules(self):
-        title = record(f"Hygiene route demo pipeline {time.time()}", "a long rule. " * 250, kind="lesson")   # prose: one 3000-char word is now redacted as a blob
+        title = record(f"Hygiene route demo pipeline {time.time()}", "x" * 3000, kind="lesson")
         code, d = api.get("/lessons/hygiene?limit=500")
         self.assertEqual(code, 200)
         self.assertEqual(set(d), {"unclassified", "when_titles", "long_rules", "odd_scopes", "buried_lead", "global_named", "recent_changes", "counts"})
