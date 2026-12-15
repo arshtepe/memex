@@ -67,8 +67,37 @@ class PathGuardTargets(unittest.TestCase):
         self.assertEqual(ops('cd "/tmp/other" && git add -A'), [("/tmp/other", "stage_all")])
 
     def test_read_only_commands_have_no_targets(self):
-        for cmd in ("ls -la", "git status", "git log --oneline -3", "cat a.txt | grep x"):
+        for cmd in ("ls -la", "git status", "git log --oneline -3", "cat a.txt | grep x", "git -c core.pager=cat log",
+                    "git --git-dir /x/.git status", "sed -n 's/a/b/p' f.txt", "perl -pe 's/a/b/' f.txt", "echo '(rm q)'"):
             self.assertEqual(ops(cmd), [], cmd)
+
+    def test_git_restore_is_an_edit_of_its_paths_or_of_the_whole_checkout(self):
+        self.assertEqual(ops("git restore src/a.py"), [(CWD + "/src/a.py", "edit")])
+        self.assertEqual(ops("git restore -s HEAD~1 -- a b"), [(CWD + "/a", "edit"), (CWD + "/b", "edit")])
+        self.assertEqual(ops("git restore ."), [(CWD, "branch")])
+        self.assertEqual(ops("git restore --staged :/"), [(CWD, "branch")])
+
+    def test_git_global_options_and_their_values_are_not_the_subcommand(self):
+        self.assertEqual(ops("git -c core.pager=cat checkout main"), [(CWD, "branch")])
+        self.assertEqual(ops("git --git-dir /x/.git checkout main"), [(CWD, "branch")])
+        self.assertEqual(ops("git --git-dir=/x/.git reset --hard"), [(CWD, "branch")])
+        self.assertEqual(ops("git --work-tree /tmp/wt switch dev"), [("/tmp/wt", "branch")])
+        self.assertEqual(ops("git --work-tree=/tmp/wt add -A"), [("/tmp/wt", "stage_all")])
+        self.assertEqual(ops("git -C sub -C deeper add -A"), [(CWD + "/sub/deeper", "stage_all")])
+
+    def test_combined_in_place_flags_edit_every_file(self):
+        two = [(CWD + "/a.txt", "edit"), (CWD + "/b.txt", "edit")]
+        for cmd in ("sed -Ei 's/x/y/' a.txt b.txt", "sed -i.bak 's/x/y/' a.txt b.txt", "sed -i -e 's/x/y/' a.txt b.txt",
+                    "sed --in-place=.bak 's/x/y/' a.txt b.txt", "perl -pi -e 's/x/y/' a.txt b.txt",
+                    "perl -pi.bak -e 's/x/y/' a.txt b.txt", "perl -i -pe 's/x/y/' a.txt b.txt"):
+            self.assertEqual(ops(cmd), two, cmd)
+        self.assertEqual(ops("sed -i '' 's/x/y/' a.txt"), [(CWD + "/a.txt", "edit")], "BSD sed's empty suffix word")
+        self.assertEqual(ops("sed -i .bak 's/x/y/' a.txt"), [(CWD + "/a.txt", "edit")], "BSD sed's suffix word")
+
+    def test_subshells_are_seen(self):
+        self.assertEqual(ops("(rm foo)"), [(CWD + "/foo", "edit")])
+        self.assertEqual(ops("true && (rm foo; touch bar)"), [(CWD + "/foo", "edit"), (CWD + "/bar", "edit")])
+        self.assertEqual(ops("(echo a)>out.txt"), [(CWD + "/out.txt", "edit")])
 
 
 class StopFeedbackFinished(unittest.TestCase):
