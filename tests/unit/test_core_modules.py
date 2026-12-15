@@ -18,6 +18,7 @@ import events  # noqa: E402
 import migrations  # noqa: E402
 import pathkey  # noqa: E402
 import presence  # noqa: E402
+from redaction import redact  # noqa: E402
 
 
 class PathKey(unittest.TestCase):
@@ -106,6 +107,40 @@ class Events(unittest.TestCase):
             self.assertEqual((f["q_preview"], f["q_len"]), ("my [x] text", 15))
         finally:
             events.set_redactor(lambda s: s)
+
+
+class Redaction(unittest.TestCase):
+    """redaction.py is pure and shared by the server and the hooks, so it is tested here where no Docker is needed."""
+
+    def test_secret_shapes_are_redacted(self):
+        pem = ("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAexamplexamplexample\nabcdEFGH1234\n"
+               "-----END RSA PRIVATE KEY-----")
+        cases = {
+            '{"api_key": "abc123secretvalue", "n": 1}': ('{"api_key": "[redacted]", "n": 1}', "abc123secretvalue"),
+            '{"password":"hunter2"}': ('{"password":"[redacted]"}', "hunter2"),
+            '{"access_token": "tok\\"en42"}': ('{"access_token": "[redacted]"}', "en42"),
+            "Authorization: Bearer abcDEF123456.xyz": ("Authorization: Bearer [redacted]", "abcDEF123456"),
+            "curl -H 'Authorization: Basic dXNlcjpwYXNzMTIz'": ("Authorization: Basic [redacted]", "dXNlcjpwYXNzMTIz"),
+            "use bearer eyz0123456789abc here": ("bearer [redacted] here", "eyz0123456789abc"),
+            "key AKIAABCDEFGHIJKLMNOP in env": ("key [redacted key] in env", "AKIAABCDEFGHIJKLMNOP"),
+            "github_pat_11ABCDEFG0123456789_abcdefghijklmnop": ("[redacted key]", "11ABCDEFG"),
+            "glpat-abcdefghij0123456789": ("[redacted key]", "glpat-"),
+            "hf_abcdefghijklmnopqrstuvwxyz012345": ("[redacted key]", "hf_abc"),
+            f"before\n{pem}\nafter": ("before\n[redacted private key]\nafter", "MIIE"),
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN cut off": ("[redacted private key]", "MIIE"),
+            "postgres://admin:s3cr3t@db.internal:5432/app": ("postgres://[redacted]@db.internal:5432/app", "s3cr3t"),
+            "https://user:pa55@example.com/x": ("https://[redacted]@example.com/x", "pa55"),
+        }
+        for text, (want, gone) in cases.items():
+            out = redact(text)
+            self.assertIn(want, out, text)
+            self.assertNotIn(gone, out, text)
+
+    def test_ordinary_text_is_untouched(self):
+        for t in ("ssh://git@example.com/repo.git", "https://example.com/a:b", "bearer authentication is used",
+                  '{"name": "token bucket"}', "the hf_model flag", "AKIA is the prefix", "Authorization: Basic auth",
+                  "fix the build on monorepo/1", "PR #101 merged"):
+            self.assertEqual(redact(t), t)
 
 
 if __name__ == "__main__":
