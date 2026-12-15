@@ -7,8 +7,8 @@ replaces a daily review that was turned off because reading every chat with Opus
 
 ## 1. Get the worklist
 
-    python3.14 ~/.memex/memex/tools/cleanup_worklist.py
-    python3.14 ~/.memex/memex/tools/volatile_sweep.py --json --limit 60
+    python3 ~/.memex/memex/tools/cleanup_worklist.py
+    python3 ~/.memex/memex/tools/volatile_sweep.py --json --limit 60
 
 If the first command fails because the memory server is down, say so in one line and stop; do not start or restart
 anything. From the second, keep only entries whose `verdict` is `CHECK FAILED`. A CHECK that passes proves one detail,

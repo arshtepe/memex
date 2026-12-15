@@ -91,11 +91,11 @@ class Install(unittest.TestCase):
 
 
 class Targets(unittest.TestCase):
-    """Every config dir the hooks run from gets the agent (2026-09-28: the Mac CLI's ~/.claude-work had none)."""
+    """Every config dir the hooks run from gets the agent (2026-09-28: a second config dir, e.g. ~/.claude-<account>, had none)."""
 
     def test_hooked_config_dirs_and_the_running_one(self):
         home = tempfile.mkdtemp()
-        for d, settings in ((".claude", '{"hooks": "lessons-mem0"}'), (".claude-work", '{"x": ".memex/memex/hooks"}'),
+        for d, settings in ((".claude", '{"hooks": "lessons-mem0"}'), (".claude-acct", '{"x": ".memex/memex/hooks"}'),
                             (".claude-other", '{"hooks": {}}'), ("custom", "{}")):
             os.makedirs(os.path.join(home, d))
             open(os.path.join(home, d, "settings.json"), "w").write(settings)
@@ -104,7 +104,7 @@ class Targets(unittest.TestCase):
             os.environ.pop("LESSONS_PICKER_AGENT", None)
             got = [os.path.relpath(t, home) for t in picker_agent.targets()]
         self.assertEqual(got, [".claude/agents/memory-picker.md", "custom/agents/memory-picker.md",
-                               ".claude-work/agents/memory-picker.md"])
+                               ".claude-acct/agents/memory-picker.md"])
 
     def test_tests_pin_a_single_target(self):
         with mock.patch.dict(os.environ, {"LESSONS_PICKER_AGENT": "/tmp/x/memory-picker.md"}):

@@ -1593,7 +1593,7 @@ def lesson_feedback(id: str, outcome: str, note: str = "", source: str = "", ses
     between accounts, and a contradiction may hold only in one. note is appended to the memory's evidence and
     synced to every machine: say only what the memory did in this task ("stopped an unverified count", "wrong:
     the flag was renamed"), not what the task was about. Leave out personal specifics (places, trips, people,
-    health, money, whereabouts): 2026-09-29 a note carried a private travel search into a work rule."""
+    health, money, whereabouts): the note travels with a rule into every session that is shown it."""
     exp = _EXPECT.get((id or "")[:8])
     exp = exp if exp and time.time() - exp[2] < 3600 else None
     if not session and exp:

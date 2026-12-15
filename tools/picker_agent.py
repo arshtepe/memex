@@ -30,7 +30,7 @@ PICKER_DIR = os.path.join(ROOT, "logs", "picker")
 
 def targets() -> list:
     """The agent file in every Claude Code config dir these hooks run from. A config dir has its own agents/, so a dir
-    without the file gets no memory-picker type: on 2026-09-28 a second CLI config (`claude` alias, ~/.claude-work) always
+    without the file gets no memory-picker type: on 2026-09-28 a second CLI config dir (e.g. ~/.claude-<account>) always
     fell back to a general-purpose agent and fetched about a third as many memories per prompt as the desktop app.
     ~/.claude, the running session's CLAUDE_CONFIG_DIR, and any other ~/.claude-* dir whose settings.json runs these
     hooks. tests/run.sh sets LESSONS_PICKER_AGENT so hooks run in the tests never rewrite a live agent file."""

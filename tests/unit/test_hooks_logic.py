@@ -165,7 +165,7 @@ class UserPrompt(unittest.TestCase):
 class Account(unittest.TestCase):
     def test_detect_reads_names_not_values_and_compares_accounts(self):
         home = tempfile.mkdtemp()
-        work = os.path.join(home, ".claude-work")
+        work = os.path.join(home, ".claude-acct")       # a second config dir (e.g. ~/.claude-<account>)
         os.makedirs(work)
         json.dump({"oauthAccount": {"emailAddress": "me@personal.com"},
                    "mcpServers": {"sentry": {"env": {"TOKEN": "secret-value"}}},

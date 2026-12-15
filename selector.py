@@ -881,14 +881,14 @@ def _chat_anthropic(system: str, umsg: str, max_tokens: int, timeout: float, m: 
               "messages": [{"role": "user", "content": umsg}]}
     if m.get("effort"):
         # 2026-12-10, work sessions on claude-haiku-5-5: with thinking off it answered NONE on 23 of 38 live prompts,
-        # missed the Russian-DM rule for "check memory" (the pending question named it) and sometimes answered in prose
+        # missed a rule the pending question named outright, and sometimes answered in prose
         # or with 6-char ids. Replaying the same 38 with adaptive thinking at effort low: 3 NONE, 0 malformed, the
         # rule picked 6 of 6 times, p50 2.7 s, max 5.2 s, ~370 output tokens.
         # room for the thinking before the ids: a cut-off answer has no ids and counts as a failure
         room = {"low": 2048, "medium": 4096, "high": 8192}[m["effort"]]
         params.update(max_tokens=max(max_tokens, room), thinking={"type": "adaptive"},
                       output_config={"effort": m["effort"]})
-    elif m["model"].startswith(("claude-fable", "claude-mythos")):
+    elif m["model"].startswith("claude-fable"):
         # thinking is always on for these and "disabled" is a 400: give it room, keep it short
         params.update(max_tokens=max(max_tokens, 2048), output_config={"effort": "low"})
     else:

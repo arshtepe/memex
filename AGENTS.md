@@ -57,6 +57,10 @@ plus its own org and repo. Derived from the git remote or the path (`config/scop
 pulls that scope in at prompt time, because desktop sessions routinely run in one folder while the work
 is in another.
 
+Domains (`scopes.json` "domains", e.g. work and personal) group orgs and accounts so a session is shown the memories
+that fit its context; they are a relevance filter, not access control: the caller names its own domain (the hook body
+or the X-Memex-Domain header), and a caller that names none sees every memory.
+
 ## How a memory can stop being true (`ages`)
 
 Kind says what a memory is; `ages` says what could make it false. A session sets it when recording; the kind supplies a
@@ -126,7 +130,8 @@ Rebuild with `docker compose up -d --build lessons`; hooks are plain files, no r
 
 - `cryptography` is pinned to 46.0.3: 47+ exits 132 (SIGILL) in Docker Desktop 20.10's arm64 VM.
 - Docker Desktop has 2 GB RAM; the stack idles around 1 GB. Raise it before enabling `infer=True`.
-- Auto-written notes are redacted server-side (JWTs, `*_API_KEY=`, `password for …`, long base64).
+- Memory text and auto-written notes are redacted server-side (JWTs, API keys and tokens, `*_API_KEY=`, JSON secret
+  fields, bearer headers, PEM private keys, URL passwords, `password for …`, long base64).
 - BM25 hybrid search and spaCy lemmatisation are uninstalled mem0 extras; recall is pure semantic.
 - The offline jobs (mine, note summarising, consolidation) talk to LM Studio at :1234 via
   `tools/local_llm.py`. A 3B-active MoE beats a 27B dense badly on a base M4: memory bandwidth,

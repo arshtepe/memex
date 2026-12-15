@@ -1,8 +1,8 @@
 """Which Claude account this session runs under, and what MCP servers that account has here.
 
 A user can run two accounts side by side: the desktop app and a plain `claude` use the default config
-(~/.claude.json, personal), and a shell alias starts the CLI with CLAUDE_CONFIG_DIR=~/.claude-work
-(work). MCP servers are defined per config file, so a tool present in one session can be missing in another.
+(~/.claude.json, personal), and a shell alias starts the CLI with CLAUDE_CONFIG_DIR set to a second config dir
+(e.g. ~/.claude-<account>, work). MCP servers are defined per config file, so a tool present in one session can be missing in another.
 On 2026-09-08 a work session could not find an MCP server, decided "this CLI build does not read
 ~/.claude.json", and recorded that as a finding: the entry had simply stayed in the personal config when the
 work CLI moved to its own directory. Knowing the account up front turns that into a one-line answer.

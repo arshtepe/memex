@@ -276,7 +276,7 @@ def session_behaviour(day: str) -> dict:
 
 
 # A feedback note that proposes a change. On 2026-09-10 the first check-in answers carried four such corrections
-# ("its CHECK line says port 3088; this checkout's .env uses PORT=3009", "two gaps worth adding", the tagging trap
+# (a CHECK line naming a port that the checkout's .env no longer used, "two gaps worth adding", the tagging trap
 # that fired three times) and they sat unread in the evidence text, because nothing surfaced them.
 SUGGESTS_EDIT = re.compile(r"\b(gaps? worth|worth (?:adding|noting)|one (?:addition|extension)|extension worth|should also say|"
                            r"traps? that (?:actually )?fired|says .{1,60}?(?:but|while|whereas|;) .{0,40}\buses\b|"

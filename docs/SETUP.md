@@ -96,7 +96,7 @@ Loom (8) keeps its default (not installed) unless the user brings it up.
 4. **A model to pick memories** *(host)*. Recommend yes: without one every prompt gets embedding matches only, which
    bring loosely related memories and miss ones worded differently. Then ask which kind:
    - **Local** (no data leaves the machine, no per-call cost): LM Studio, Ollama or vLLM on this machine or the LAN.
-     Its address [`http://127.0.0.1:1234/v1`] and the loaded model id [`swift-qwen3.8-27b`]. Needs a model that
+     Its address [`http://127.0.0.1:1234/v1`] and the loaded model id [`qwen3.8-27b`]. Needs a model that
      holds the whole memory index in context (about 35k tokens for ~470 memories in 2026-10, growing with the store),
      and a GPU that stays free for it: a selector that is down falls back to the picker subagent on every prompt.
    - **API** (no hardware, but every prompt sends the memory index and the task text to that provider):
