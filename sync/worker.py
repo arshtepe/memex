@@ -22,13 +22,15 @@ _round = threading.Lock()
 
 
 def cursors(name: str) -> tuple[int, int]:
-    row = engine.db().execute("SELECT cursor_in, cursor_out FROM peers WHERE name=?", (name,)).fetchone()
+    with engine.lock:
+        row = engine.db().execute("SELECT cursor_in, cursor_out FROM peers WHERE name=?", (name,)).fetchone()
     return (row[0], row[1]) if row else (0, 0)
 
 
 def _set_cursor(name: str, col: str, v: int) -> None:
-    engine.db().execute(f"INSERT INTO peers(name, {col}) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET {col}=excluded.{col}",
-                        (name, v))
+    with engine.lock:
+        engine.db().execute(f"INSERT INTO peers(name, {col}) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET {col}=excluded.{col}",
+                            (name, v))
 
 
 def sync_peer(p: dict, materialize) -> dict:
@@ -36,6 +38,16 @@ def sync_peer(p: dict, materialize) -> dict:
     cin, cout = cursors(name)
     while True:
         batch = transport.call(p, "GET", f"/sync/ops?after={cin}&limit={BATCH}").get("ops", [])
+        if not isinstance(batch, list):
+            raise ValueError("peer sent ops that are not a list")
+        # Each op's seq is the peer's log position and becomes our cursor: it must move forward, or a peer (broken or
+        # hostile) that repeats or rewinds it keeps this loop asking for the same batch for ever.
+        last = cin
+        for o in batch:
+            seq = o.get("seq") if isinstance(o, dict) else None
+            if not isinstance(seq, int) or isinstance(seq, bool) or seq <= last:
+                raise ValueError(f"peer sent an op whose seq {seq!r} does not follow {last}")
+            last = seq
         ok = [o for o in batch if engine.valid_op(o) is None]
         if ok:
             got += engine.apply(ok, materialize)["applied"]

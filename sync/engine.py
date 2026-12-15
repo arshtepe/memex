@@ -25,6 +25,9 @@ from typing import Callable
 DB = os.environ.get("LESSONS_SYNC_DB", "/data/sync.sqlite")
 NODE = os.environ.get("LESSONS_NODE_ID") or os.environ.get("LESSONS_DEVICE_NAME", "this-mac")
 MAX_OP_BYTES = 256_000
+# A peer's clock may run ahead of ours by this much. A far-future stamp would win every last-writer-wins field it
+# touches until real time caught up, and drags this server's clock forward with it.
+MAX_FUTURE_MS = 10 * 60 * 1000
 OP_TYPES = {"set", "delta", "append", "delete"}
 
 
@@ -44,7 +47,10 @@ class Rules:
 
 
 RULES = Rules()
+# Guards the one shared connection: a BEGIN..COMMIT on it from one thread would otherwise take in another thread's
+# statements. Every user of db(), in this package's other modules too, holds it (as `engine.lock`).
 _mu = threading.RLock()
+lock = _mu
 _clock = [0, 0]
 _conn: sqlite3.Connection | None = None
 changed = threading.Event()                    # set on every new operation; the worker waits on it
@@ -85,11 +91,15 @@ def db() -> sqlite3.Connection:
     """The one connection. Every table of the package is made here, once: executescript COMMITs any open transaction
     on this shared connection, and running it later from another thread ended a transaction mid-write (2026-09-14)."""
     global _conn
-    if _conn is None:
+    if _conn is not None:
+        return _conn
+    with _mu:
+        if _conn is not None:
+            return _conn
         os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
-        _conn = sqlite3.connect(DB, check_same_thread=False, isolation_level=None)
-        _conn.execute("PRAGMA journal_mode=WAL")
-        _conn.executescript("""
+        conn = sqlite3.connect(DB, check_same_thread=False, isolation_level=None)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript("""
             CREATE TABLE IF NOT EXISTS ops (seq INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT UNIQUE NOT NULL,
                 hlc TEXT NOT NULL, origin TEXT NOT NULL, mem TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS state (mem TEXT PRIMARY KEY, doc TEXT NOT NULL);
@@ -99,10 +109,11 @@ def db() -> sqlite3.Connection:
                 added_at REAL);
         """)
         # post-quantum keys a peer announced over its signed channel (sync/transport.py); empty for peers on older code
-        have = {r[1] for r in _conn.execute("PRAGMA table_info(peer_links)")}
+        have = {r[1] for r in conn.execute("PRAGMA table_info(peer_links)")}
         for col in ("pq_pubkey", "pq_fingerprint"):
             if col not in have:
-                _conn.execute(f"ALTER TABLE peer_links ADD COLUMN {col} TEXT")
+                conn.execute(f"ALTER TABLE peer_links ADD COLUMN {col} TEXT")
+        _conn = conn                            # published only once its tables exist
     return _conn
 
 
@@ -219,8 +230,8 @@ def valid_op(op: dict) -> str | None:
         ms, _ = parse_clock(op["hlc"])
     except (ValueError, IndexError):
         return "bad clock"
-    if ms > time.time() * 1000 + 24 * 3600 * 1000:
-        return "clock more than a day in the future"
+    if ms > time.time() * 1000 + MAX_FUTURE_MS:
+        return "clock more than 10 minutes in the future"
     if len(json.dumps(op["body"])) > MAX_OP_BYTES:
         return "too large"
     b = op["body"]
@@ -263,18 +274,22 @@ def ops_after(seq: int, limit: int = 500, exclude_origin: str | None = None) -> 
     if exclude_origin:
         q += " AND origin != ?"
         args.append(exclude_origin)
-    rows = db().execute(q + " ORDER BY seq LIMIT ?", (*args, limit)).fetchall()
+    with _mu:
+        rows = db().execute(q + " ORDER BY seq LIMIT ?", (*args, limit)).fetchall()
     return [{"seq": r[0], "op_id": r[1], "hlc": r[2], "origin": r[3], "mem": r[4], "type": r[5], "body": json.loads(r[6])}
             for r in rows]
 
 
 def count() -> int:
-    return db().execute("SELECT COUNT(*) FROM ops").fetchone()[0]
+    with _mu:
+        return db().execute("SELECT COUNT(*) FROM ops").fetchone()[0]
 
 
 def needs_baseline() -> bool:
-    return db().execute("SELECT v FROM meta WHERE k='genesis'").fetchone() is None
+    with _mu:
+        return db().execute("SELECT v FROM meta WHERE k='genesis'").fetchone() is None
 
 
 def mark_baseline(n: int) -> None:
-    db().execute("INSERT OR REPLACE INTO meta(k, v) VALUES('genesis', ?)", (json.dumps({"at": time.time(), "records": n}),))
+    with _mu:
+        db().execute("INSERT OR REPLACE INTO meta(k, v) VALUES('genesis', ?)", (json.dumps({"at": time.time(), "records": n}),))

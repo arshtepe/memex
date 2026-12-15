@@ -11,6 +11,42 @@ from starlette.responses import JSONResponse, Response
 
 from . import engine, transport, worker
 
+# Largest body each route reads. The sync port faces the network, and these are read before the signature is checked.
+PAIR_MAX, SMALL_MAX, OPS_MAX = 8 * 1024, 64 * 1024, 8 * 1024 * 1024
+OPS_LIMIT_MAX = 500
+
+
+class TooLarge(Exception):
+    pass
+
+
+async def read_capped(request: Request, limit: int) -> bytes:
+    """The request body, or TooLarge once it is (or says it will be) more than `limit` bytes."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > limit:
+                raise TooLarge()
+        except ValueError:
+            raise TooLarge() from None
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf += chunk
+        if len(buf) > limit:
+            raise TooLarge()
+    return bytes(buf)
+
+
+def ops_window(after, limit) -> tuple[int, int]:
+    """GET /sync/ops paging from query values: after >= 0, limit 1..OPS_LIMIT_MAX (SQLite reads LIMIT -1 as no limit
+    at all). ValueError for anything that is not a whole number."""
+    after, limit = int(after or 0), int(limit or OPS_LIMIT_MAX)
+    return max(0, after), min(max(1, limit), OPS_LIMIT_MAX)
+
+
+def too_large(limit: int) -> Response:
+    return JSONResponse({"error": f"request body over {limit} bytes"}, status_code=413)
+
 
 def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
     """mcp: the app to add routes to (FastMCP.custom_route). trusted(request) -> bool: came in on the loopback port.
@@ -84,7 +120,15 @@ def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
 
     @mcp.custom_route("/sync/pair", methods=["POST"])
     async def sync_pair(request: Request) -> Response:
-        b = await body_json(request)
+        try:
+            raw = await read_capped(request, PAIR_MAX)
+        except TooLarge:
+            return too_large(PAIR_MAX)
+        try:
+            b = json.loads(raw or b"{}")
+        except ValueError:
+            b = {}
+        b = b if isinstance(b, dict) else {}
         ip = request.client.host if request.client else "?"
         try:
             r = await asyncio.to_thread(transport.accept_pairing, b)
@@ -98,18 +142,28 @@ def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
     @mcp.custom_route("/sync/ops", methods=["GET", "POST"])
     async def sync_ops(request: Request) -> Response:
         """Operations for a paired peer (signed request), or for this machine on the loopback port."""
-        body = await request.body()
+        try:
+            body = await read_capped(request, OPS_MAX)
+        except TooLarge:
+            return too_large(OPS_MAX)
         sender = await signed_sender(request, body)
         if isinstance(sender, Response):
             return sender
         if request.method == "GET":
             q = request.query_params
-            ops = await asyncio.to_thread(engine.ops_after, int(q.get("after") or 0), min(int(q.get("limit") or 500), 500))
+            try:
+                after, limit = ops_window(q.get("after"), q.get("limit"))
+            except ValueError:
+                return JSONResponse({"error": "after and limit must be whole numbers"}, status_code=400)
+            ops = await asyncio.to_thread(engine.ops_after, after, limit)
             return JSONResponse({"node": engine.NODE, "ops": ops})
         try:
-            incoming = json.loads(body or b"{}").get("ops") or []
+            parsed = json.loads(body or b"{}")
+            incoming = (parsed.get("ops") if isinstance(parsed, dict) else None) or []
         except ValueError:
             return JSONResponse({"error": "bad json"}, status_code=400)
+        if not isinstance(incoming, list):
+            return JSONResponse({"error": "ops must be a list"}, status_code=400)
         good = [o for o in incoming[:1000] if engine.valid_op(o) is None]
         r = await asyncio.to_thread(engine.apply, good, materialize)
         r["refused"] = len(incoming) - len(good)
@@ -121,7 +175,10 @@ def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
     async def sync_pq(request: Request) -> Response:
         """A paired peer announces its ML-DSA key and certificate (signed like /sync/ops); the reply is ours.
         From then on each side requires the other's ML-DSA signature and certificate (sync/transport.py)."""
-        body = await request.body()
+        try:
+            body = await read_capped(request, SMALL_MAX)
+        except TooLarge:
+            return too_large(SMALL_MAX)
         sender = await signed_sender(request, body)
         if isinstance(sender, Response):
             return sender
@@ -141,7 +198,10 @@ def register(mcp, materialize, *, trusted, failed, emit, select=None) -> None:
     async def sync_select(request: Request) -> Response:
         """Pick memories for a paired peer's session with this server's selector, so two servers that share one model
         box share one cached index (selector.VIA). Signed like /sync/ops; the text arrives already redacted."""
-        body = await request.body()
+        try:
+            body = await read_capped(request, SMALL_MAX)
+        except TooLarge:
+            return too_large(SMALL_MAX)
         sender = await signed_sender(request, body)
         if isinstance(sender, Response):
             return sender

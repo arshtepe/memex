@@ -160,6 +160,31 @@ class Signatures(unittest.TestCase):
         with self.assertRaises(self.mac.AuthError):
             self.mac.verify_request("POST", "/sync/ops", h, body)
 
+    def test_a_replay_in_another_base64_spelling_is_still_a_replay(self):
+        body = b'{"ops": []}'
+        h = self.lower(self.pc.sign_headers("POST", "/sync/ops", body))
+        self.assertEqual(self.mac.verify_request("POST", "/sync/ops", h, body), "pc")
+        sig, alphabet = h["x-lessons-signature"], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        # the last data character of a 64-byte value carries 4 unused bits: flipping one spells the same bytes
+        other = sig[:85] + alphabet[alphabet.index(sig[85]) ^ 1] + sig[86:]
+        self.assertNotEqual(other, sig)
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.verify_request("POST", "/sync/ops", dict(h, **{"x-lessons-signature": other}), body)
+        with self.assertRaises(self.mac.AuthError):
+            self.mac.verify_request("POST", "/sync/ops", dict(h, **{"x-lessons-signature": sig + "!"}), body)
+
+    def test_the_replay_cache_is_capped(self):
+        self.mac._seen_sigs.clear()
+        old = self.mac.MAX_SEEN_SIGS
+        self.mac.MAX_SEEN_SIGS = 3
+        try:
+            for _ in range(5):
+                h = self.lower(self.pc.sign_headers("GET", "/sync/ops?after=0", b""))
+                self.mac.verify_request("GET", "/sync/ops?after=0", h, b"")
+            self.assertEqual(len(self.mac._seen_sigs), 3)
+        finally:
+            self.mac.MAX_SEEN_SIGS = old
+
     def test_identical_requests_in_the_same_second_both_verify(self):
         # 2026-09-14: the worker and /sync/now sent the same GET in one second; a deterministic signature was
         # taken for a replay, and the refusals counted toward blocking the peer's address
@@ -183,6 +208,36 @@ class Signatures(unittest.TestCase):
         self.mac.remove_peer("pc")
         with self.assertRaises(self.mac.AuthError):
             self.mac.verify_request("GET", "/sync/ops", self.lower(self.pc.sign_headers("GET", "/sync/ops", b"")), b"")
+
+
+class RouteLimits(unittest.TestCase):
+    """sync/routes.py reads bodies on the network-facing port before their signature is checked."""
+
+    @staticmethod
+    def request(chunks, length=None):
+        class R:
+            headers = {} if length is None else {"content-length": str(length)}
+
+            async def stream(self):
+                for c in chunks:
+                    yield c
+        return R()
+
+    def test_bodies_are_capped_by_declared_and_actual_size(self):
+        import asyncio
+        from sync import routes
+        self.assertEqual(asyncio.run(routes.read_capped(self.request([b"ab", b"cd"], 4), 8)), b"abcd")
+        for req in (self.request([b"x"], 9), self.request([b"x" * 5, b"x" * 5]), self.request([b"x"], "nan")):
+            with self.assertRaises(routes.TooLarge):
+                asyncio.run(routes.read_capped(req, 8))
+
+    def test_ops_paging_is_clamped(self):
+        from sync import routes
+        self.assertEqual(routes.ops_window(None, None), (0, 500))
+        self.assertEqual(routes.ops_window("-5", "-1"), (0, 1), "LIMIT -1 would mean everything")
+        self.assertEqual(routes.ops_window("10", "100000"), (10, 500))
+        with self.assertRaises(ValueError):
+            routes.ops_window("x", "1")
 
 
 class PinnedTransport(unittest.TestCase):

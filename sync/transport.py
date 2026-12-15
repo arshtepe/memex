@@ -4,7 +4,7 @@ Each server has an Ed25519 identity key and a self-signed TLS certificate in its
 machine shows a short code (valid 60 seconds, single use) and it is typed on the other; both sides prove knowledge of it
 over HTTPS while exchanging public keys, with the TLS certificate each saw bound into the proof, so nobody in between
 can take part. The proof key comes from the code through Argon2id (64 MiB, 3 passes), so a captured exchange cannot be
-guessed offline within the code's minute: about 4.4 trillion codes at roughly 1,700 guesses a second on an RTX 4090. Wrong codes burn the code and lock pairing after a few. Afterwards every request is signed with the
+guessed offline within the code's minute: about 4.4 trillion codes at roughly 1,700 guesses a second on a high-end GPU. Wrong codes burn the code and lock pairing after a few. Afterwards every request is signed with the
 sender's key (with a nonce; replays refused) and the peer's certificate is pinned.
 
 Post-quantum (2026-12-12): each server also has an ML-DSA-65 identity key and an ML-DSA-65 TLS certificate. Every request
@@ -36,7 +36,7 @@ CODE_TTL = float(os.environ.get("LESSONS_PAIR_CODE_TTL_S", "60"))
 MAX_FAILS = int(os.environ.get("LESSONS_PAIR_MAX_FAILS", "5"))
 LOCK_WINDOW_S = float(os.environ.get("LESSONS_PAIR_LOCK_S", "600"))
 # Argon2id (RFC 9106) for the code: memory-hard, so a GPU cannot run thousands of guesses side by side the way it does
-# with PBKDF2 (300,000 PBKDF2-SHA256 rounds until 2026-10-01: ~29,500 guesses/s on an RTX 4090 against ~1,700 here).
+# with PBKDF2 (300,000 PBKDF2-SHA256 rounds until 2026-10-01: ~29,500 guesses/s on a high-end GPU against ~1,700 here).
 KDF_MEMORY_KIB = int(os.environ.get("LESSONS_PAIR_KDF_MEMORY_KIB", str(64 * 1024)))
 KDF_PASSES = int(os.environ.get("LESSONS_PAIR_KDF_PASSES", "3"))
 CODE_LEN, CODE_MAX_SPECIAL = 7, 3
@@ -54,7 +54,9 @@ CODE_ALNUM = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz"     # no
 CODE_SPECIAL = "#$%*+=?@"
 
 _mu = threading.RLock()
-_seen_sigs: dict[str, float] = {}
+_seen_sigs: dict[bytes, float] = {}
+MAX_SEEN_SIGS = 20_000                 # replay cache entries; past this the oldest go first
+NONCE_MIN, NONCE_MAX = 32, 128         # pairing nonce, characters
 _code = {"value": None, "until": 0.0}
 _fails: list[float] = []
 _locked_until = [0.0]
@@ -188,25 +190,41 @@ def _https_url(url: str) -> str:
 
 
 def _add_link(name: str, url: str, pubkey: str, fingerprint: str) -> None:
-    engine.db().execute("INSERT INTO peer_links(name, url, pubkey, fingerprint, added_at) VALUES(?,?,?,?,?) ON CONFLICT(name) "
-                        "DO UPDATE SET url=excluded.url, pubkey=excluded.pubkey, fingerprint=excluded.fingerprint, "
-                        "added_at=excluded.added_at", (name, url, pubkey, fingerprint, time.time()))
+    with engine.lock:
+        engine.db().execute("INSERT INTO peer_links(name, url, pubkey, fingerprint, added_at) VALUES(?,?,?,?,?) ON CONFLICT(name) "
+                            "DO UPDATE SET url=excluded.url, pubkey=excluded.pubkey, fingerprint=excluded.fingerprint, "
+                            "added_at=excluded.added_at", (name, url, pubkey, fingerprint, time.time()))
+
+
+def _pairing_shape(req) -> tuple[str, str]:
+    """(name, url) of a well-formed pairing request, else ValueError. Cheap: no key derivation, no state."""
+    if not isinstance(req, dict):
+        raise ValueError("not a pairing request")
+    name, url = _clean_name(req.get("name")), _https_url(req.get("url"))
+    for k in ("pubkey", "fingerprint", "nonce", "peer_fingerprint", "proof"):
+        if not isinstance(req.get(k), str):
+            raise ValueError(f"missing {k}")
+    hexdigits = set("0123456789abcdef")
+    try:
+        pub = base64.b64decode(req["pubkey"], validate=True)
+    except ValueError:
+        raise ValueError("bad key material") from None
+    hex64 = all(len(req[k]) == 64 and set(req[k]) <= hexdigits for k in ("fingerprint", "peer_fingerprint", "proof"))
+    if len(pub) != 32 or not hex64 or not NONCE_MIN <= len(req["nonce"]) <= NONCE_MAX or not req["nonce"].isascii():
+        raise ValueError("bad key material")
+    return name, url
 
 
 def accept_pairing(req: dict) -> dict:
-    """The machine showing the code. Refuses and burns the code on any failure; locks after MAX_FAILS."""
+    """The machine showing the code. A malformed request is refused without touching the code; a well-formed one
+    that fails refuses and burns the code; MAX_FAILS of those lock pairing."""
+    name, url = _pairing_shape(req)          # before any state: junk must not burn a code someone is about to type
     with _mu:
         now = time.time()
         if now < _locked_until[0]:
             raise AuthError("pairing is locked after repeated wrong codes; try again later")
         me = ensure_identity()
         try:
-            name, url = _clean_name(req.get("name")), _https_url(req.get("url"))
-            for k in ("pubkey", "fingerprint", "nonce", "peer_fingerprint", "proof"):
-                if not isinstance(req.get(k), str):
-                    raise ValueError(f"missing {k}")
-            if len(base64.b64decode(req["pubkey"])) != 32 or len(req["fingerprint"]) != 64 or len(req["nonce"]) < 32:
-                raise ValueError("bad key material")
             if not secrets.compare_digest(req["peer_fingerprint"], me["fingerprint"]):
                 raise AuthError("the other side saw a different certificate (someone in between?)")
             code = _code["value"]
@@ -252,15 +270,16 @@ def pair_with(peer_url: str, my_url: str, code: str, post) -> dict:
 
 
 def remove_peer(name: str) -> bool:
-    with _mu:
+    with _mu, engine.lock:
         a = engine.db().execute("DELETE FROM peer_links WHERE name=?", (name,)).rowcount
         engine.db().execute("DELETE FROM peers WHERE name=?", (name,))
     return bool(a)
 
 
 def peers() -> list[dict]:
-    rows = engine.db().execute("SELECT name, url, pubkey, fingerprint, added_at, pq_pubkey, pq_fingerprint FROM peer_links "
-                               "ORDER BY name").fetchall()
+    with engine.lock:
+        rows = engine.db().execute("SELECT name, url, pubkey, fingerprint, added_at, pq_pubkey, pq_fingerprint FROM peer_links "
+                                   "ORDER BY name").fetchall()
     return [{"name": r[0], "url": r[1], "pubkey": r[2], "fingerprint": r[3], "added_at": r[4], "pq_pubkey": r[5],
              "pq_fingerprint": r[6]} for r in rows]
 
@@ -297,7 +316,8 @@ def verify_request(method: str, path: str, headers: dict, body: bytes) -> str:
         if abs(time.time() - int(ts)) > MAX_SKEW_S:
             raise AuthError("request time outside the allowed window")
         msg = _message(method, path, ts, nonce, body)
-        Ed25519PublicKey.from_public_bytes(base64.b64decode(peer["pubkey"])).verify(base64.b64decode(sig), msg)
+        raw_sig = base64.b64decode(sig, validate=True)
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(peer["pubkey"])).verify(raw_sig, msg)
         if peer.get("pq_pubkey"):                     # once a peer has announced its ML-DSA key, never accept less
             _pq_verify(peer["pq_pubkey"], headers.get("x-lessons-pq-signature") or "", REQ_PREFIX + msg)
     except (ValueError, InvalidSignature):
@@ -306,9 +326,12 @@ def verify_request(method: str, path: str, headers: dict, body: bytes) -> str:
         now = time.time()
         for k in [k for k, t in _seen_sigs.items() if now - t > 2 * MAX_SKEW_S]:
             del _seen_sigs[k]
-        if sig in _seen_sigs:
+        # keyed on the decoded bytes: the same signature in another base64 spelling is the same request
+        if raw_sig in _seen_sigs:
             raise AuthError("replayed request")
-        _seen_sigs[sig] = now
+        while len(_seen_sigs) >= MAX_SEEN_SIGS:
+            del _seen_sigs[next(iter(_seen_sigs))]                # oldest first (insertion order)
+        _seen_sigs[raw_sig] = now
     return node
 
 
@@ -403,7 +426,8 @@ def store_announcement(name: str, a: dict) -> bool:
             if (peer["pq_pubkey"], peer["pq_fingerprint"]) != (pub, fp):
                 raise AuthError("this peer already has a different post-quantum key; remove it and pair again to change it")
             return False
-        engine.db().execute("UPDATE peer_links SET pq_pubkey=?, pq_fingerprint=? WHERE name=?", (pub, fp, name))
+        with engine.lock:
+            engine.db().execute("UPDATE peer_links SET pq_pubkey=?, pq_fingerprint=? WHERE name=?", (pub, fp, name))
     return True
 
 

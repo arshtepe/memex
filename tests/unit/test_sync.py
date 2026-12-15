@@ -221,6 +221,72 @@ class Validation(unittest.TestCase):
         for b in bad:
             self.assertIsNotNone(self.e.valid_op(b), b if isinstance(b, str) else b["type"])
 
+    def test_a_clock_more_than_ten_minutes_ahead_is_refused(self):
+        now = int(time.time() * 1000)
+        self.assertIsNotNone(self.e.valid_op(op(f"{now + 20 * 60000:013d}.00000.pc", "set", {"fields": {}})))
+        self.assertIsNone(self.e.valid_op(op(f"{now + 60000:013d}.00000.pc", "set", {"fields": {}})),
+                          "a minute of skew between two machines is normal")
+
+
+class PulledSeq(unittest.TestCase):
+    """The peer's seq becomes our cursor: one that does not move forward would make sync_peer ask again for ever."""
+
+    def setUp(self):
+        fresh("puller")
+        import sync.worker
+        self.worker = importlib.reload(sync.worker)
+
+    def pull(self, batches):
+        from unittest import mock
+        calls = []
+
+        def call(p, method, path, body=None):
+            calls.append(path)
+            if method == "GET":
+                return {"ops": batches.pop(0) if batches else []}
+            return {}
+        with mock.patch.object(self.worker.transport, "call", call):
+            return self.worker.sync_peer({"name": "pc"}, lambda *a: None), calls
+
+    def test_a_seq_that_does_not_move_forward_stops_the_round(self):
+        full = [dict(op(H2, "set", {"fields": {}}, oid=f"o{i}"), seq=7) for i in range(self.worker.BATCH)]
+        for bad in ([dict(op(H2, "set", {"fields": {}}), seq=0)], [dict(op(H2, "set", {"fields": {}}), seq="9")],
+                    [dict(op(H2, "set", {"fields": {}}), seq=True)], full):
+            with self.assertRaises(ValueError):
+                self.pull([bad] * 3)
+        self.assertEqual(self.worker.cursors("pc"), (0, 0), "a refused batch moves no cursor")
+
+    def test_increasing_seqs_advance_the_cursor(self):
+        r, _ = self.pull([[dict(op(H2, "set", {"fields": {}}, oid="a"), seq=3), dict(op(H4, "set", {"fields": {}}, oid="b"), seq=5)]])
+        self.assertEqual((r["pulled"], self.worker.cursors("pc")[0]), (2, 5))
+
+
+class PairingShape(unittest.TestCase):
+    """A malformed pairing request is refused before it can burn the code someone is about to type."""
+
+    def setUp(self):
+        fresh("shower")
+        import sync.transport
+        self.t = importlib.reload(sync.transport)
+
+    def good(self):
+        return {"name": "pc", "url": "https://peer.example:8766", "pubkey": "A" * 43 + "=", "fingerprint": "a" * 64,
+                "nonce": "b" * 64, "peer_fingerprint": "c" * 64, "proof": "d" * 64}
+
+    def test_good_shape_passes(self):
+        self.assertEqual(self.t._pairing_shape(self.good()), ("pc", "https://peer.example:8766"))
+
+    def test_malformed_requests_leave_the_code_alone(self):
+        self.t._code.update(value="ABCDEFG", until=time.time() + 60)
+        bad = [[], "x", dict(self.good(), nonce="b" * 31), dict(self.good(), nonce="b" * 129),
+               dict(self.good(), pubkey="A" * 43 + "=!"), dict(self.good(), pubkey="QUJD"),
+               dict(self.good(), proof="z" * 64), dict(self.good(), peer_fingerprint="\u00e9" * 64),
+               {k: v for k, v in self.good().items() if k != "proof"}]
+        for b in bad:
+            with self.assertRaises(ValueError, msg=repr(b)[:60]):
+                self.t.accept_pairing(b)
+        self.assertEqual((self.t._code["value"], self.t._fails), ("ABCDEFG", []))
+
 
 if __name__ == "__main__":
     unittest.main()
