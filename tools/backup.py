@@ -28,6 +28,7 @@ import socket
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -71,6 +72,11 @@ def request(method: str, path: str, body: bytes | None = None, headers: dict | N
     return urllib.request.urlopen(urllib.request.Request(url, data=body, method=method, headers=h), timeout=timeout)
 
 
+def q(name: str) -> str:
+    """A collection or snapshot name as one URL path segment."""
+    return urllib.parse.quote(str(name), safe="")
+
+
 def collections() -> list[str]:
     with request("GET", "/collections", timeout=30) as r:
         names = [c["name"] for c in json.load(r)["result"]["collections"]]
@@ -78,28 +84,31 @@ def collections() -> list[str]:
 
 
 def points(collection: str) -> int:
-    with request("GET", f"/collections/{collection}", timeout=30) as r:
+    with request("GET", f"/collections/{q(collection)}", timeout=30) as r:
         return int(json.load(r)["result"].get("points_count") or 0)
 
 
 def back_up(collection: str, folder: str) -> str:
     """Snapshot one collection into folder/memex-<collection>-<stamp>-<host>.snapshot.gz; returns the path."""
-    with request("POST", f"/collections/{collection}/snapshots?wait=true") as r:
+    with request("POST", f"/collections/{q(collection)}/snapshots?wait=true") as r:
         name = json.load(r)["result"]["name"]
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out = os.path.join(folder, f"memex-{collection}-{stamp}-{socket.gethostname().split('.')[0]}.snapshot.gz")
     part = out + ".part"
     try:
-        with request("GET", f"/collections/{collection}/snapshots/{name}") as r, gzip.open(part, "wb") as fh:
+        # it holds every memory: owner only, like .env, from the moment it exists
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with request("GET", f"/collections/{q(collection)}/snapshots/{q(name)}") as r, os.fdopen(fd, "wb") as raw, \
+                gzip.GzipFile(fileobj=raw, mode="wb") as fh:
             shutil.copyfileobj(r, fh, 1 << 20)
         os.replace(part, out)                 # a half-written file never looks like a backup
         if os.name != "nt":
-            os.chmod(out, 0o600)              # it holds every memory: owner only, like .env
+            os.chmod(out, 0o600)
     finally:
         if os.path.exists(part):
             os.remove(part)
         try:
-            request("DELETE", f"/collections/{collection}/snapshots/{name}", timeout=60).close()
+            request("DELETE", f"/collections/{q(collection)}/snapshots/{q(name)}", timeout=60).close()
         except OSError as e:
             log(f"warning: could not delete snapshot {name} inside Qdrant: {e}")
     return out
@@ -124,6 +133,8 @@ def prune(folder: str, keep_days: int, now: float | None = None) -> list[str]:
 def run() -> int:
     folder = backup_dir()
     os.makedirs(folder, mode=0o700, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(folder, 0o700)               # makedirs' mode is ignored for a folder that already exists
     try:
         names = collections()
     except OSError as e:
@@ -163,7 +174,7 @@ def restore(path: str, collection: str | None, yes: bool) -> int:
             data = fh.read()
         body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"snapshot\"; filename=\"restore.snapshot\"\r\n"
                 f"Content-Type: application/octet-stream\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
-        with request("POST", f"/collections/{collection}/snapshots/upload?priority=snapshot&wait=true", body,
+        with request("POST", f"/collections/{q(collection)}/snapshots/upload?priority=snapshot&wait=true", body,
                      {"Content-Type": f"multipart/form-data; boundary={boundary}"}) as r:
             json.load(r)
     log(f"restored {collection} from {path}: {points(collection)} points")

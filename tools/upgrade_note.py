@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
@@ -58,12 +59,17 @@ def main() -> int:
     if len(text) < 500:
         return 0
 
-    src = "/tmp/lessons_note_input.txt"
-    open(src, "w").write(text)
-    p = subprocess.run([sys.executable, os.path.join(HERE, "local_llm.py"),
-                        "--prompt-file", os.path.join(HERE, "..", "prompts", "note.txt"),
-                        "--input-file", src, "--effort", "low"],
-                       capture_output=True, text=True, timeout=1800)
+    # the transcript is private: a file of our own (mkstemp: 0600, unpredictable name), removed when done
+    fd, src = tempfile.mkstemp(prefix="lessons-note-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        p = subprocess.run([sys.executable, os.path.join(HERE, "local_llm.py"),
+                            "--prompt-file", os.path.join(HERE, "..", "prompts", "note.txt"),
+                            "--input-file", src, "--effort", "low"],
+                           capture_output=True, text=True, timeout=1800)
+    finally:
+        os.remove(src)
     if p.returncode:
         return 0
     m = re.search(r"\{.*\}", p.stdout, re.S)

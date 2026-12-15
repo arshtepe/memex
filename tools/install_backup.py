@@ -30,6 +30,9 @@ SCRIPT = os.path.join(ROOT, "tools", "backup.py")
 def set_env(values: dict) -> None:
     """Set these keys in .env, keeping every other line. Never prints the file (it holds keys)."""
     path = os.path.join(ROOT, ".env")
+    for k, v in values.items():
+        if any(c in f"{k}{v}" for c in "\r\n"):
+            raise ValueError(f"{k}: a value for .env cannot hold a line break")
     lines = open(path).read().splitlines() if os.path.exists(path) else []
     seen = set()
     for i, line in enumerate(lines):
@@ -38,7 +41,8 @@ def set_env(values: dict) -> None:
             lines[i] = f"{k}={values[k]}"
             seen.add(k)
     lines += [f"{k}={v}" for k, v in values.items() if k not in seen]
-    with open(path, "w") as fh:
+    # owner only from the start (it holds keys), not after a moment of the umask's default
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
         fh.write("\n".join(lines) + "\n")
     if platform.system() != "Windows":
         os.chmod(path, 0o600)

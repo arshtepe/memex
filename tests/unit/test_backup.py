@@ -54,5 +54,58 @@ class Env(unittest.TestCase):
                              "QDRANT_API_KEY=secret\nLESSONS_BACKUP=on\nLESSONS_BACKUP_DIR=~/b\n")
 
 
+    def test_set_env_refuses_line_breaks_and_writes_owner_only(self):
+        ib = load("install_backup")
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(ib, "ROOT", d):
+                for bad in ({"LESSONS_BACKUP_DIR": "~/b\nQDRANT_API_KEY=x"}, {"LESSONS_BACKUP_DIR": "~/b\r"}):
+                    with self.assertRaises(ValueError):
+                        ib.set_env(bad)
+                self.assertFalse(os.path.exists(os.path.join(d, ".env")), "nothing written for a refused value")
+                ib.set_env({"LESSONS_BACKUP": "on"})
+            if os.name != "nt":
+                self.assertEqual(os.stat(os.path.join(d, ".env")).st_mode & 0o777, 0o600)
+
+
+class BackUp(unittest.TestCase):
+    def test_names_are_quoted_and_the_file_is_owner_only_while_written(self):
+        import contextlib
+        import io
+        import json
+        b = load("backup")
+        paths, modes = [], []
+
+        def request(method, path, body=None, headers=None, timeout=600):
+            paths.append((method, path))
+            if method == "POST":
+                return contextlib.closing(io.BytesIO(json.dumps({"result": {"name": "snap/../x?y"}}).encode()))
+            if method == "GET":
+                parts = [f for f in os.listdir(d) if f.endswith(".part")]
+                modes.extend(os.stat(os.path.join(d, f)).st_mode & 0o777 for f in parts)
+                return contextlib.closing(io.BytesIO(b"data"))
+            return io.BytesIO(b"")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(b, "request", request):
+            out = b.back_up("a b", d)
+            self.assertTrue(os.path.exists(out))
+            if os.name != "nt":
+                self.assertEqual(modes, [0o600])
+                self.assertEqual(os.stat(out).st_mode & 0o777, 0o600)
+        self.assertEqual(paths, [("POST", "/collections/a%20b/snapshots?wait=true"),
+                                 ("GET", "/collections/a%20b/snapshots/snap%2F..%2Fx%3Fy"),
+                                 ("DELETE", "/collections/a%20b/snapshots/snap%2F..%2Fx%3Fy")])
+
+    def test_the_backup_folder_is_owner_only(self):
+        b = load("backup")
+        with tempfile.TemporaryDirectory() as d:
+            folder = os.path.join(d, "backups")
+            os.makedirs(folder, mode=0o755)
+            os.chmod(folder, 0o755)
+            with mock.patch.object(b, "backup_dir", lambda: folder), mock.patch.object(b, "collections", lambda: []), \
+                    mock.patch.object(b, "log", lambda m: None):
+                b.run()
+            if os.name != "nt":
+                self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+
 if __name__ == "__main__":
     unittest.main()
