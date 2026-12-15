@@ -130,8 +130,7 @@ Rebuild with `docker compose up -d --build lessons`; hooks are plain files, no r
 
 - `cryptography` is pinned to 46.0.3: 47+ exits 132 (SIGILL) in Docker Desktop 20.10's arm64 VM.
 - Docker Desktop has 2 GB RAM; the stack idles around 1 GB. Raise it before enabling `infer=True`.
-- Memory text and auto-written notes are redacted server-side (JWTs, API keys and tokens, `*_API_KEY=`, JSON secret
-  fields, bearer headers, PEM private keys, URL passwords, `password for …`, long base64).
+- Auto-written notes are redacted server-side (JWTs, `*_API_KEY=`, `password for …`, long base64).
 - BM25 hybrid search and spaCy lemmatisation are uninstalled mem0 extras; recall is pure semantic.
 - The offline jobs (mine, note summarising, consolidation) talk to LM Studio at :1234 via
   `tools/local_llm.py`. A 3B-active MoE beats a 27B dense badly on a base M4: memory bandwidth,
