@@ -21,6 +21,8 @@ os.environ.setdefault("LESSONS_SERVER", "http://127.0.0.1:9")      # nothing lis
 # Every hook this file runs is a subprocess that logs through hooklog. Without this it writes into the LIVE
 # logs/hooks.jsonl, and the daily review reads those rows as real sessions (2026-09-11: 75 of 88 recorded
 # stop_check blocks were this file's TSTUNIT-SC01/SC02 fixtures).
+# the shipped example scopes, not this machine's own config/scopes.json: the org and domain cases below are written for it
+os.environ.setdefault("LESSONS_SCOPES_CONFIG", os.path.join(ROOT, "config", "scopes.example.json"))
 os.environ.setdefault("LESSONS_HOOK_LOG_DIR", tempfile.mkdtemp(prefix="lessons-test-logs-"))
 
 import account  # noqa: E402

@@ -29,13 +29,15 @@ export COMPOSE_PROJECT_NAME=lessons-mem0
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 # Hooks run as subprocesses in several stages and log through hooklog, which defaults to ./logs. Point them
 # somewhere throwaway so a test run never adds rows to the live logs/hooks.jsonl the daily review reads.
-export LESSONS_HOOK_LOG_DIR="${LESSONS_HOOK_LOG_DIR:-$(mktemp -d -t lessons-test-logs)}"
+# The shipped example scopes, never this machine's own config/scopes.json: tests are written for the example.
+export LESSONS_SCOPES_CONFIG="$(cd "$(dirname "$0")/.." && pwd)/config/scopes.example.json"
+export LESSONS_HOOK_LOG_DIR="${LESSONS_HOOK_LOG_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/lessons-test-logs.XXXXXX")}"
 # Same for the session-start hook installing the memory-picker agent (tools/picker_agent.py).
-export LESSONS_PICKER_AGENT="${LESSONS_PICKER_AGENT:-$(mktemp -d -t lessons-test-agents)/memory-picker.md}"
+export LESSONS_PICKER_AGENT="${LESSONS_PICKER_AGENT:-$(mktemp -d "${TMPDIR:-/tmp}/lessons-test-agents.XXXXXX")/memory-picker.md}"
 # And from the machine's own Claude login: the hooks read the account from CLAUDE_CONFIG_DIR/.claude.json, and on a
 # machine signed in to a work account (the second Mac, 2026-12-12) every test session became a work-domain session
 # whose prompt hook hid the test memories. An empty config dir means no account, as on a fresh install.
-export CLAUDE_CONFIG_DIR="$(mktemp -d -t lessons-test-claude)"
+export CLAUDE_CONFIG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/lessons-test-claude.XXXXXX")"
 STAGES=("${@:-static unit server integration}")
 [ "${STAGES[*]}" = "fast" ] && STAGES=(static unit)
 STAGES=(${STAGES[*]})
