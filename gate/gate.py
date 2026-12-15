@@ -27,9 +27,13 @@ import sys
 import time
 
 LISTEN_PORT = int(os.environ.get("GATE_LISTEN", "8765"))
-# In its container the gate must listen on every interface (compose publishes it to loopback only). Run natively
-# (tools/gate-native.cmd) it IS the host's socket, and 8765 is the trusted no-token port, so bind loopback there.
-LISTEN_HOST = os.environ.get("GATE_LISTEN_HOST", "0.0.0.0")
+# 8765 is the trusted no-token port, so the gate binds loopback unless told otherwise: run natively
+# (tools/gate-native.cmd, tools/install_gate.py) it IS the host's socket. In its container it must listen on every
+# interface (compose publishes it to the host's loopback only): docker-compose.yml sets GATE_LISTEN_HOST=0.0.0.0. A gate
+# container created before that line existed restarts with the new gate.py but the old environment, so inside a
+# container the default stays every interface; still only reachable through the loopback port compose publishes.
+LISTEN_HOST = os.environ.get("GATE_LISTEN_HOST") or ("0.0.0.0" if os.path.exists("/.dockerenv") else "127.0.0.1")
+MAX_BODY = 8 * 1024 * 1024                                    # largest request body read_request takes
 LOG_FILE = os.environ.get("GATE_LOG", "")                     # pythonw has no stderr; a native gate logs here
 BACKEND_HOST = os.environ.get("GATE_BACKEND_HOST", "lessons")
 BACKEND_PORT = int(os.environ.get("GATE_BACKEND_PORT", "8765"))
@@ -345,8 +349,13 @@ async def recoverer() -> None:
         await asyncio.sleep(RECOVER_EVERY)
 
 
+TOO_LARGE = "too large"
+REPLY_413 = b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+
 async def read_request(r: asyncio.StreamReader):
-    """(raw bytes, http method, path, json body or None) of the next HTTP request, or None on a short read."""
+    """(raw bytes, http method, path, json body or None) of the next HTTP request, None on a short read, or TOO_LARGE
+    when its Content-Length is negative or over MAX_BODY (nothing of the body is read then)."""
     try:
         head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 15)
     except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError, OSError):
@@ -363,6 +372,8 @@ async def read_request(r: asyncio.StreamReader):
                 length = int(v.strip())
             except ValueError:
                 return head, parts[0], parts[1], None
+            if not 0 <= length <= MAX_BODY:
+                return TOO_LARGE
     try:
         body = await asyncio.wait_for(r.readexactly(length), 15) if length else b""
     except (asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
@@ -467,6 +478,14 @@ async def _handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter
     if CACHE_FILE and _cache.get("initialize") and not _backend["up"]:
         req = await read_request(client_r)
         if req is None:
+            client_w.close()
+            return
+        if req == TOO_LARGE:
+            try:
+                client_w.write(REPLY_413)
+                await client_w.drain()
+            except OSError:
+                pass
             client_w.close()
             return
         raw, http_method, path, doc = req

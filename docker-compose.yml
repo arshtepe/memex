@@ -41,6 +41,9 @@ services:
       # gate (tools/gate-native.cmd) owns 8765 so that the port answers even before Docker has started.
       - "127.0.0.1:${GATE_HOST_PORT:-8765}:8765"
     environment:
+      # every interface inside the container (the gate's own default is loopback); the host sees it only on the
+      # loopback port published above
+      - GATE_LISTEN_HOST=0.0.0.0
       - GATE_BACKEND_HOST=lessons
       - GATE_BACKEND_PORT=8765
       - GATE_HOLD_SECONDS=120

@@ -40,6 +40,44 @@ def serve_once(port: int, body: bytes, ready: threading.Event) -> None:
     asyncio.run(run())
 
 
+def load_gate():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gate_under_test", GATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ReadRequest(unittest.TestCase):
+    """The handshake copy reads a request itself while the backend is down: its body size is bounded."""
+
+    def read(self, data: bytes):
+        gate = load_gate()
+
+        async def run():
+            r = asyncio.StreamReader()
+            r.feed_data(data)
+            r.feed_eof()
+            return await gate.read_request(r)
+        return gate, asyncio.run(run())
+
+    def test_a_body_over_the_limit_or_negative_is_refused_unread(self):
+        for n in (8 * 1024 * 1024 + 1, -1):
+            gate, got = self.read(b"POST /mcp HTTP/1.1\r\nContent-Length: %d\r\n\r\n{}" % n)
+            self.assertEqual(got, gate.TOO_LARGE)
+
+    def test_a_normal_body_is_read(self):
+        _, got = self.read(b'POST /mcp HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}')
+        self.assertEqual(got[1:], ("POST", "/mcp", {}))
+
+    def test_it_binds_loopback_unless_told_otherwise_outside_a_container(self):
+        env = {k: v for k, v in os.environ.items() if k != "GATE_LISTEN_HOST"}
+        out = subprocess.run([sys.executable, "-c", "import importlib.util as u, sys; s = u.spec_from_file_location('g', sys.argv[1]); "
+                              "m = u.module_from_spec(s); s.loader.exec_module(m); print(m.LISTEN_HOST)", GATE],
+                             env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+        self.assertEqual(out, "0.0.0.0" if os.path.exists("/.dockerenv") else "127.0.0.1")
+
+
 class Gate(unittest.TestCase):
     def setUp(self):
         self.listen, self.backend = free_port(), free_port()
