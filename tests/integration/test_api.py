@@ -182,6 +182,17 @@ class Memory(unittest.TestCase):
         self.assertIn("[redacted key]", listing)
         self.assertNotIn("Xy12Ab34Cd56Ef78", listing)
 
+    def test_a_note_can_replace_only_a_note(self):
+        rule_id = record(f"Note replaces test {time.time()}", "a rule a note must not supersede", kind="finding")
+        code, body = api.post("/note", {"text": "first raw note", "scope": "repo:test", "tags": ["test"]})
+        self.assertEqual(code, 200, body)
+        code, r = api.post("/note", {"text": "summarised note", "scope": "repo:test", "tags": ["test"], "replaces": body["id"]})
+        self.assertEqual((code, r["replaced"]), (200, body["id"]), r)
+        code, r = api.post("/note", {"text": "hostile note", "scope": "repo:test", "tags": ["test"], "replaces": rule_id})
+        self.assertEqual((code, r["replaced"]), (200, ""), r)
+        self.assertIn("not a note", r["replaces_ignored"])
+        self.assertNotIn("superseded", api.mcp("lessons_get", {"ids": [rule_id[:8]]}), "the rule is untouched")
+
     def test_brief_and_judge_routes(self):
         _, brief = api.get(f"/lessons/brief?ids={self.pref[:8]}")
         self.assertEqual(brief[0]["kind"], "preference")

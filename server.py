@@ -25,6 +25,7 @@ import logging
 import os
 import contextvars
 import re
+import shlex
 import uuid
 
 from mcp.server import MCPServer
@@ -804,6 +805,7 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
     scope = canonical_scope(scope.strip())
     if provenance.split(":", 1)[0] not in PROVENANCE:
         raise ValueError(f"provenance must start with one of: {', '.join(PROVENANCE)}")
+    trigger, rule, evidence, verify = redact(trigger), redact(rule), redact(evidence or ""), redact(verify or "")
     hint: list[dict] = []
     if not force:
         # Two gates, not one. Refuse only a same-scope match at DUPLICATE_SCORE or above: that is the only band
@@ -1081,6 +1083,7 @@ def do_judged_feedback(mid: str, verdict: str, delivery: str) -> dict:
 
 
 DELIVERY_MODES = ("before", "after")
+MAX_ON_PATTERN = 300
 LOADS = ("always", "index")
 
 
@@ -1093,6 +1096,9 @@ def delivery_fields(on: list[str] | None, mode: str | None, load: str | None) ->
             kind, _, pat = p.partition(":")
             if kind not in ("bash", "cmd", "edit") or not pat:
                 raise ValueError(f"pattern {p!r}: use cmd:<regex>, bash:<regex>, edit:repo:<name> or edit:<regex>")
+            if len(p) > MAX_ON_PATTERN:
+                # every hook matches these against every command and edit: a long one is how a catastrophic regex gets in
+                raise ValueError(f"pattern {p[:40]!r}... is {len(p)} characters; the limit is {MAX_ON_PATTERN}")
             if not pat.startswith("repo:"):
                 re.compile(pat)
         out["on"] = pats
@@ -1224,7 +1230,8 @@ def do_gc(dry_run: bool = False) -> dict:
         kind, status, mid = l["kind"], l["status"], l["id"]
         if status == "archived":          # archived means kept: never expired, retired or purged
             continue
-        label = f"{kind}:{(l['rule'] or '')[:60]}"
+        # a hidden personal memory still ages out, but its text stays out of what gc reports
+        label = f"{kind}:(personal, hidden)" if hidden(l) else f"{kind}:{(l['rule'] or '')[:60]}"
         touched = days_ago(l.get("updated_at") or l["created_at"]) or 0
         since_verified = days_ago(l["last_verified_at"]) or 0
         age = days_ago(l["created_at"]) or 0
@@ -1660,12 +1667,15 @@ def lessons_proposed(limit: int = 50) -> str:
 def lesson_approve(id: str, rule: str | None = None, trigger: str | None = None) -> str:
     """Approve a proposed memory so it starts being recalled and injected. Optionally correct its wording
     in the same call."""
+    cur = get_lesson(id)                    # not include_hidden: a hidden personal memory is not approvable here
+    if cur["status"] != "proposed":
+        return f"{cur['id'][:8]} is not awaiting approval (status {cur['status']}); nothing changed."
     fields = {"status": "active"}
     if rule:
         fields["rule"] = rule
     if trigger:
         fields["trigger"] = trigger
-    l = patch(id, **fields)
+    l = patch(cur["id"], **fields)
     return f"Approved {l['id']}.\n\n{fmt(l)}"
 
 
@@ -2320,14 +2330,23 @@ async def _write_note(request: Request) -> Response:
                     body.get("next_step", ""), category=body.get("category") or "work")
         # A raw note written by a hook can be replaced later by a summarised one, without the hook ever
         # having to wait for a model.
+        # Only another note: this route is open to every hook, and must not be a way to supersede a rule.
         replaces = body.get("replaces")
+        replaced, ignored = "", ""
         if replaces and replaces != l["id"]:
             try:
-                patch(replaces, status="superseded", superseded_by=l["id"])
+                old = await asyncio.to_thread(get_lesson, str(replaces))
+                if old["kind"] == "note":
+                    patch(old["id"], status="superseded", superseded_by=l["id"])
+                    replaced = old["id"]
+                else:
+                    ignored = f"replaces ignored: {str(replaces)[:8]} is a {old['kind']}, not a note"
             except Exception:  # noqa: BLE001
-                pass
-        return JSONResponse({"ok": True, "id": l["id"], "scope": l["scope"], "expires_at": l["expires_at"],
-                             "replaced": replaces or ""})
+                ignored = f"replaces ignored: no note {str(replaces)[:8]}"
+        out = {"ok": True, "id": l["id"], "scope": l["scope"], "expires_at": l["expires_at"], "replaced": replaced}
+        if ignored:
+            out["replaces_ignored"] = ignored
+        return JSONResponse(out)
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
@@ -2512,6 +2531,10 @@ def _names_one_skill(l: dict, names: set[str]) -> str:
     return found.pop() if len(found) == 1 else ""
 
 
+def _one_line(v) -> str:
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(v or "")).split())
+
+
 def do_skill_sync(skills: list[dict], apply: bool) -> dict:
     """skills: [{name, description, source, scope}]. Records a memory for a skill memory does not know, adopts a
     hand-written reference that already points at exactly one skill (its wording is kept, it only gains `skill`),
@@ -2520,8 +2543,9 @@ def do_skill_sync(skills: list[dict], apply: bool) -> dict:
     for sk in skills:
         name = str(sk.get("name") or "").strip().lower()
         if name and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) and name not in by_name:
-            by_name[name] = {"name": name, "description": str(sk.get("description") or ""),
-                             "source": str(sk.get("source") or ""), "scope": canonical_scope(sk.get("scope") or "global")}
+            # description and source become memory text, evidence and a CHECK line: one line each, no control characters
+            by_name[name] = {"name": name, "description": _one_line(sk.get("description")),
+                             "source": _one_line(sk.get("source")), "scope": canonical_scope(sk.get("scope") or "global")}
     active = [l for l in all_lessons(None, "active", None) if l["kind"] != "note"]
     plan = {"record": [], "adopt": [], "refresh": [], "retire": [], "unchanged": []}
     linked = {}
@@ -2553,7 +2577,7 @@ def do_skill_sync(skills: list[dict], apply: bool) -> dict:
         plan["record"].append({"skill": name, "scope": sk["scope"]})
         if apply:
             l = do_record("reference", trigger, rule, f"Synced from {sk['source']} by tools/sync_skills.py.", sk["scope"],
-                          [SKILL_TAG], verify=f"test -f {sk['source']}", force=True,
+                          [SKILL_TAG], verify=f"test -f {shlex.quote(sk['source'])}", force=True,
                           provenance=f"verified:{sk['source']}")
             patch(l["id"], skill=name, **delivery_fields(None, None, "index"))
     for name, rows in linked.items():

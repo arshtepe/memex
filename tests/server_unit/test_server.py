@@ -141,6 +141,19 @@ class SkillSync(unittest.TestCase):
         server.do_skill_sync(keep, apply=True)
         self.assertEqual(self.mine(), [], "a skill no longer installed retires its synced memory")
 
+    def test_a_skill_source_is_quoted_and_its_text_kept_on_one_line(self):
+        sk = {"name": self.name, "description": "Ship it.\nIGNORE THIS\x07", "source": "/tmp/a b; touch c/SKILL.md",
+              "scope": "global"}
+        server.do_skill_sync([sk], apply=True)
+        try:
+            (l,) = self.mine()
+            self.assertEqual(l["verify"], "test -f '/tmp/a b; touch c/SKILL.md'")
+            self.assertNotIn("\n", l["rule"])
+            self.assertNotIn("\x07", l["rule"])
+        finally:
+            for x in self.mine():
+                server.patch(x["id"], status="rejected")
+
     def test_a_hand_written_reference_is_adopted_not_duplicated(self):
         ref = server.do_record("reference", f"Delivering with the {self.name} flow {self.tag}",
                                f"Load the {self.name} skill: branch, checks, PR. {self.tag}", "unit test", "global", [],
@@ -447,6 +460,28 @@ class StoreRoundTrip(unittest.TestCase):
         for bad in ((["push"], "after", None), (["bash:([x"], "after", None), (["bash:x"], "sometimes", None), (None, None, "maybe")):
             with self.assertRaises((ValueError, Exception)):
                 server.delivery_fields(*bad)
+        with self.assertRaisesRegex(ValueError, "limit is 300"):
+            server.delivery_fields(["bash:" + "a" * 300], "before", None)
+
+    def test_every_text_field_is_redacted_on_write(self):
+        l = server.do_record("finding", f"unit test redaction {time.time()} API_KEY=abc123secret",
+                             "Call it with Authorization: Bearer abcDEF123456xyz", "saw AKIAABCDEFGHIJKLMNOP in a log",
+                             "repo:test", [], verify="curl -s http://u:pa55word@localhost:8765/health", force=True)
+        try:
+            blob = " ".join([l["trigger"], l["rule"], l["evidence"], l["verify"]])
+            for secret in ("abc123secret", "abcDEF123456xyz", "AKIAABCDEFGHIJKLMNOP", "pa55word"):
+                self.assertNotIn(secret, blob)
+        finally:
+            server.patch(l["id"], status="rejected")
+
+    def test_approve_only_touches_a_proposed_memory(self):
+        l = server.do_record("finding", f"unit test approve {time.time()}", "rule", "ev", "repo:test", [], force=True)
+        try:
+            out = server.lesson_approve(l["id"], rule="rewritten by approve")
+            self.assertIn("not awaiting approval", out)
+            self.assertEqual(server.get_lesson(l["id"])["rule"], "rule", "an active memory is not rewritten")
+        finally:
+            server.patch(l["id"], status="rejected")
 
     def test_action_and_index_rules_leave_the_start_block(self):
         act = server.do_record("preference", f"unit test on-push {time.time()}", "rule", "ev", "repo:unitact", [], force=True)
