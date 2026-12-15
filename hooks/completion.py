@@ -23,7 +23,9 @@ NEVER = re.compile(r"(?!x)x")
 
 PUSH = re.compile(r"^Bash: .*\bgit(?:\s+-[Cc]\s+\S+)*\s+push\b")
 PR_CREATE = re.compile(r"^Bash: .*\bgh pr create\b")
-LIVE_CALL = re.compile(r"(curl .*(localhost|127\.0\.0\.1)|/v4/chats|stream_test|drive.*stream)", re.I)
+# a call to a locally running service; config `live_call` adds a project's own forms (a smoke-test script, a CLI)
+LIVE_CALL_BASE = r"curl .*(localhost|127\.0\.0\.1)"
+LIVE_CALL = re.compile(LIVE_CALL_BASE, re.I)
 GREPTILE_TRIGGER = re.compile(r"@greptileai", re.I)
 PR_WATCH = re.compile(r"^(Monitor: |Bash: .*(gh pr checks|check-runs|gh pr view .*(reviews|comments|body)|greptile))", re.I)
 READY_CLAIM = re.compile(r"(ready (?:for|to) (?:review|merge)|greptile(?:'s)? (?:is )?(?:clean|5/5)|confidence score (?:is )?5/5|"
@@ -73,8 +75,9 @@ def load(path: str = RULES_FILE) -> dict:
 
 def configure(cfg: dict) -> None:
     """Apply a rules config: {"repo": "/monorepo", "service_path": "/monorepo/services/", "ticket_read": <regex>,
-    "rules": {"H1": {"memories": [...], "message": "..."}, ...}}. A rule with no memories never fires."""
-    global REPO_MARK, SERVICE_EDIT, LINEAR_READ
+    "live_call": <regex>, "rules": {"H1": {"memories": [...], "message": "..."}, ...}}. A rule with no memories never
+    fires."""
+    global REPO_MARK, SERVICE_EDIT, LINEAR_READ, LIVE_CALL
     REPO_MARK = (cfg.get("repo") or "").rstrip("/")
     svc = cfg.get("service_path") or ""
     SERVICE_EDIT = re.compile(r"^(Edit|Write|MultiEdit): .*" + re.escape(svc)) if svc else NEVER
@@ -82,6 +85,11 @@ def configure(cfg: dict) -> None:
         LINEAR_READ = re.compile(cfg.get("ticket_read") or r"mcp__[^:]*linear", re.I)
     except re.error:
         LINEAR_READ = re.compile(r"mcp__[^:]*linear", re.I)
+    extra = cfg.get("live_call") or ""
+    try:
+        LIVE_CALL = re.compile(f"({LIVE_CALL_BASE})|({extra})" if extra else LIVE_CALL_BASE, re.I)
+    except re.error:
+        LIVE_CALL = re.compile(LIVE_CALL_BASE, re.I)
     given = cfg.get("rules") or {}
     RULES.clear()
     for code, msg in MESSAGES.items():

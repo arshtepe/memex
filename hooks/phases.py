@@ -16,7 +16,7 @@ FILE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 # (phase, pattern, what the session is about to do) — first match wins; patterns run on the normalized command
 BASH_PHASES = [
-    ("deploy", re.compile(r"(development_tag\.sh|production_tag\.sh|\bdeploy\.sh\b|gcloud\s+run\s+deploy|terraform\s+apply|"
+    ("deploy", re.compile(r"(\bdeploy\.sh\b|gcloud\s+run\s+deploy|terraform\s+apply|"
                           r"kubectl\s+apply|firebase\s+deploy|eas\s+(build|submit)|fastlane\b|xcodebuild\b.*\barchive\b)", re.I),
      "deploy or release"),
     ("pr-create", re.compile(r"\bgh\s+pr\s+create\b", re.I), "open a pull request"),

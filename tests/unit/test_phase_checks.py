@@ -35,10 +35,10 @@ class Phases(unittest.TestCase):
     def test_order_prefers_the_more_specific_phase(self):
         self.assertEqual(self.detect("git add x && git commit -m y && git push"), "push:monorepo")
         self.assertEqual(self.detect("gh pr create --fill"), "pr-create:monorepo")
-        self.assertEqual(self.detect("./tools/development_tag.sh llm"), "deploy:monorepo")
+        self.assertEqual(self.detect("./tools/deploy.sh api"), "deploy:monorepo")
 
     def test_reads_and_local_calls_are_not_phases(self):
-        for cmd in ("grep -rn push src", "ls -la", "curl -s http://localhost:3009/v4/chats", "cat README.md"):
+        for cmd in ("grep -rn push src", "ls -la", "curl -s http://localhost:3009/api/items", "cat README.md"):
             self.assertIsNone(self.detect(cmd), cmd)
 
     def test_external_calls_and_gcp_are(self):
@@ -86,7 +86,9 @@ class RequiredSteps(unittest.TestCase):
         # fixes pushed to a PR with only unit tests
         turn = [SVC, "Bash: pnpm test", "Bash: git -C /x/monorepo push"]
         self.assertIn("H1", self.rules(turn))
-        self.assertNotIn("H1", self.rules([SVC, "Bash: curl -s http://localhost:3009/v4/chats", "Bash: git push"]))
+        self.assertNotIn("H1", self.rules([SVC, "Bash: curl -s http://localhost:3009/api/items", "Bash: git push"]))
+        self.assertNotIn("H1", self.rules([SVC, "Bash: ./scripts/smoke_test.sh", "Bash: git push"]),
+                         "the config's live_call adds a project's own way of calling the running service")
 
     def test_pushed_without_greptile_retrigger_but_not_when_retriggered(self):
         self.assertIn("H2", self.rules(["Bash: git push"]))
@@ -151,7 +153,7 @@ class RequiredSteps(unittest.TestCase):
         live = lambda ids: ["bbbb0001" if i == "aaaa0001" else i for i in ids]  # noqa: E731
         hits = completion.check([SVC, "Bash: git push"], [SVC, "Bash: git push"], "", "fix", CWD, live)
         self.assertIn("bbbb0001", hits[0]["memories"])
-        fb = completion.infer_feedback(["bbbb0001"], [], [SVC, "Bash: curl localhost:3009/v4/chats", "Bash: git push"], live)
+        fb = completion.infer_feedback(["bbbb0001"], [], [SVC, "Bash: curl localhost:3009/api/items", "Bash: git push"], live)
         self.assertEqual(fb["followed"], ["bbbb0001"])
 
 

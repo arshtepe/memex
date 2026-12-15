@@ -442,7 +442,7 @@ class ActionDelivery(unittest.TestCase):
     def test_record_with_on_reaches_the_guard_list_and_leaves_the_start_block(self):
         out = api.mcp("lesson_record", {"trigger": f"About to tag a dev deploy in the test repo {time.time()}",
                                         "rule": "Rebase on fresh main first", "evidence": "test", "kind": "lesson",
-                                        "scope": "repo:test", "force": True, "on": [r"bash:\bdevelopment_tag\.sh\b"],
+                                        "scope": "repo:test", "force": True, "on": [r"bash:\brelease_tag\.sh\b"],
                                         "on_mode": "after"})
         mid = out.split("Recorded ", 1)[1][:8]
         _, rules = api.get("/actions/rules")
@@ -464,10 +464,10 @@ class ActionDelivery(unittest.TestCase):
             p = subprocess.run(["/usr/bin/python3", os.path.join(ROOT, "hooks", "path_guard.py")], env=env, capture_output=True, text=True,
                                timeout=30, input=json.dumps({"session_id": s, "cwd": repo, "tool_name": "Bash", "tool_input": {"command": cmd}}))
             return p.returncode, p.stdout
-        code, out1 = guard("./scripts/development_tag.sh push integration")
+        code, out1 = guard("./scripts/release_tag.sh push integration")
         self.assertEqual(code, 0)
         self.assertIn("Rebase on fresh main first", out1)
-        self.assertEqual(guard("./scripts/development_tag.sh push integration")[1].strip(), "")
+        self.assertEqual(guard("./scripts/release_tag.sh push integration")[1].strip(), "")
 
     def test_lesson_delivery_moves_a_rule_and_index_shows_one_line(self):
         pid = record(f"Test preference to move {time.time()}", "Do the moved thing", kind="preference")

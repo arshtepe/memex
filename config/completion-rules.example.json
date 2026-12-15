@@ -1,8 +1,9 @@
 {
-  "_comment": "Copy to config/completion-rules.json (gitignored) and edit. The stop gate's required-step rules (hooks/completion.py). Each rule fires only while one of its `memories` (8-char memory ids from your store) is active, so retiring the memory retires the rule; a rule with no memories is off. `repo` is a path fragment naming the repo whose delivery flow H2, H3, H7 and H9 check; `service_path` marks edits that count as service changes (H1, H7, H9); `ticket_read` is a regex on tool calls that count as reading the linked ticket (H6). `message` is optional: without it the built-in text is used.",
+  "_comment": "Copy to config/completion-rules.json (gitignored) and edit. The stop gate's required-step rules (hooks/completion.py). Each rule fires only while one of its `memories` (8-char memory ids from your store) is active, so retiring the memory retires the rule; a rule with no memories is off. `repo` is a path fragment naming the repo whose delivery flow H2, H3, H7 and H9 check; `service_path` marks edits that count as service changes (H1, H7, H9); `ticket_read` is a regex on tool calls that count as reading the linked ticket (H6); `live_call` is a regex for commands that count as calling the locally running service (H1), added to the built-in curl to localhost. `message` is optional: without it the built-in text is used.",
   "repo": "/monorepo",
   "service_path": "/monorepo/services/",
   "ticket_read": "mcp__[^:]*linear",
+  "live_call": "scripts/smoke_test\\.sh",
   "rules": {
     "H1": {"memories": ["aaaa0001", "aaaa0002"]},
     "H2": {"memories": ["aaaa0003", "aaaa0004"]},
