@@ -1,0 +1,37 @@
+#!/bin/sh
+# Refuse any push that is not made as the configured GitHub account to a repo that account owns.
+#
+# Why (2026-09-14): on a machine with both a work and a personal GitHub key, the first push of this repo went through
+# `git@github.com`, which authenticated with the work key. A repo holding private memory tooling must never be pushed
+# with, or to, the wrong account. Keep the right key behind its own host alias in ~/.ssh/config (e.g. github-private).
+#
+# The account comes from `git config memex.pushOwner <github-user>` (or MEMEX_PUSH_OWNER). Unset: no check.
+# Checks, from what GitHub itself answers, not from the URL alone:
+#   1. the remote is SSH and its owner is that account
+#   2. `ssh -T git@<host>` greets that account
+# Installed by tools/install-git-hooks.sh. Git passes: $1 = remote name, $2 = remote URL.
+
+WANT="${MEMEX_PUSH_OWNER:-$(git config --get memex.pushOwner 2>/dev/null)}"
+[ -z "$WANT" ] && exit 0
+url="$2"
+
+case "$url" in
+  git@*:*) host="${url#git@}"; host="${host%%:*}"; path="${url#*:}" ;;
+  ssh://git@*/*) rest="${url#ssh://git@}"; host="${rest%%/*}"; path="${rest#*/}" ;;
+  *) echo "pre-push: refusing $url: push only over SSH as $WANT (git@<host-alias>:$WANT/<repo>.git)" >&2; exit 1 ;;
+esac
+
+owner="${path%%/*}"
+if [ "$owner" != "$WANT" ]; then
+  echo "pre-push: refusing: the remote's owner is '$owner', not $WANT" >&2
+  exit 1
+fi
+
+greeting=$(ssh -T -o BatchMode=yes -o ConnectTimeout=10 "git@$host" 2>&1)
+user=$(printf '%s' "$greeting" | sed -n 's/^Hi \([^!]*\)!.*/\1/p' | head -1)
+if [ "$user" != "$WANT" ]; then
+  echo "pre-push: refusing: git@$host authenticates as '${user:-unknown}', not $WANT." >&2
+  echo "          Use a host alias whose key belongs to $WANT: git remote set-url $1 git@<host-alias>:$WANT/${path#*/}" >&2
+  exit 1
+fi
+exit 0

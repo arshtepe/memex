@@ -1,0 +1,11 @@
+{
+ "_comment": "Format example for hand labels of memory deliveries (tools/judge_feedback.py --validate reads eval/judge_cases.json; eval/score_judge.py reads eval/judge_cases_v2.json). Label your own deliveries: session = 8-char session id prefix, id = 8-char memory id, prompt = the start of the prompt the memory was delivered with (as logged), expect = relevant | irrelevant. The v2 fields: n (row number), correction (the user's next message corrects the session), borderline (the labeller was unsure). These rows are synthetic and match no real store.",
+ "cases": [
+  {"n": 1, "session": "1a2b3c4d", "id": "a1000001", "prompt": "tests pass, push it", "expect": "relevant",
+   "correction": false, "borderline": false},
+  {"n": 2, "session": "1a2b3c4d", "id": "a1000004", "prompt": "the CI monitor sent a notification, fix the lint error",
+   "expect": "irrelevant", "correction": false, "borderline": false},
+  {"n": 3, "session": "5e6f7a8b", "id": "a1000006", "prompt": "re-embed the whole store, it takes a while",
+   "expect": "relevant", "correction": true, "borderline": true}
+ ]
+}

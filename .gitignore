@@ -1,0 +1,37 @@
+
+# hand-made backups from before this was a repo; git is the history now
+# runtime output, not source
+# secrets
+# transcript-derived data (distilled from private sessions; memories live in Qdrant, not here)
+*.bak
+*.bak.*
+*.key
+*.pyc
+.env
+.last_gc
+.last_report_seen
+.llm_key
+__pycache__/
+logs/
+reports/
+state/
+state/account-cache.json
+tools/import-*.json
+logs-test/
+.venv/
+secrets/
+.server_token
+logs-test-b/
+config/selector/models.json
+.last_image_sha
+docker-compose.override.yml
+config/completion-rules.json
+
+# your own eval labels and results (built from your memory store)
+eval/cases.json
+eval/judge_cases.json
+eval/judge_cases_v2.json
+eval/results-*.json
+
+# this machine's scopes and domains (copy config/scopes.example.json)
+config/scopes.json

@@ -1,0 +1,25 @@
+{
+ "_comment": "Synthetic memory store for trying the eval without a live store: python3 run_eval.py --cases cases.example.json --memories memories.example.json. Rows have the fields the selector index uses; ids are 8 hex chars.",
+ "memories": [
+  {"id": "a1000001", "kind": "lesson", "scope": "global", "status": "active", "confidence": 0.8,
+   "trigger": "About to push a branch in any repo",
+   "rule": "Run the repo's fast test stage before pushing; a push with failing unit tests costs a CI round trip."},
+  {"id": "a1000002", "kind": "finding", "scope": "repo:monorepo", "status": "active", "confidence": 0.7,
+   "trigger": "A database migration fails with 'column contains null values' when adding a NOT NULL column",
+   "rule": "Add the column nullable, backfill it, then set NOT NULL in a second migration; one step fails on existing rows."},
+  {"id": "a1000003", "kind": "fact", "scope": "repo:mobile-app", "status": "active", "confidence": 0.7,
+   "trigger": "Preparing an iOS release build of the mobile app",
+   "rule": "Bump CFBundleVersion in the app and in every extension target; App Store Connect rejects a reused build number."},
+  {"id": "a1000004", "kind": "lesson", "scope": "global", "status": "active", "confidence": 0.8,
+   "trigger": "Integrating with the mail provider's push notifications (watch / history cursor)",
+   "rule": "Store the history cursor after processing, not before; a crash in between otherwise skips messages for good."},
+  {"id": "a1000005", "kind": "finding", "scope": "repo:monorepo", "status": "active", "confidence": 0.6,
+   "trigger": "Server cache hit ratio drops after a deploy",
+   "rule": "Cache keys include the build id; a deploy empties the Redis cache by design, so judge the ratio after an hour."},
+  {"id": "a1000006", "kind": "preference", "scope": "global", "status": "active", "confidence": 0.9,
+   "trigger": "Running a job expected to take longer than a few minutes",
+   "rule": "Start it detached with a log file and a watch, instead of blocking the session on it."},
+  {"id": "a1000007", "kind": "note", "scope": "repo:monorepo", "status": "active", "confidence": 0.5,
+   "trigger": "Handoff for the next session", "rule": "Notes never appear in the selector index."}
+ ]
+}

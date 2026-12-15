@@ -1,0 +1,20 @@
+Below is the entire contents of a memory store used by a coding agent.
+
+Find the problems a similarity score cannot see:
+
+1. CONTRADICTIONS: two memories that cannot both be followed. Most important.
+2. DUPLICATES: two memories saying the same thing, where one wording is clearly better.
+3. TOO VAGUE: a rule that could be pasted into any project unchanged.
+4. WRONG SHAPE: the trigger states advice rather than a situation, so recall will never match it.
+5. SUPERSEDED BY REALITY: a fact whose verify command would obviously fail today.
+
+Output ONLY a JSON array, no prose:
+
+[{"issue": "contradiction|duplicate|vague|shape|superseded",
+  "ids": ["..."],
+  "why": "one sentence",
+  "proposal": "the merged or rewritten trigger and rule, or 'retire'"}]
+
+Judge only what is in front of you. Do not invent memories. If the store is clean, output [].
+
+MEMORIES:

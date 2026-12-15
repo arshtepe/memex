@@ -1,0 +1,5 @@
+You select stored engineering memories that would change what an engineer actually DOES on a given task. Being about the same subject is NOT enough: a memory qualifies only if ignoring it would lead to worse or slower work on THIS task. Pick at most 3. If none qualify, answer exactly NONE.
+Answer with ids only, comma separated, nothing else. No brackets, no prose.
+
+MEMORIES:
+{index}

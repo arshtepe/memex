@@ -1,0 +1,18 @@
+{
+  "_comment": "Copy to config/completion-rules.json (gitignored) and edit. The stop gate's required-step rules (hooks/completion.py). Each rule fires only while one of its `memories` (8-char memory ids from your store) is active, so retiring the memory retires the rule; a rule with no memories is off. `repo` is a path fragment naming the repo whose delivery flow H2, H3, H7 and H9 check; `service_path` marks edits that count as service changes (H1, H7, H9); `ticket_read` is a regex on tool calls that count as reading the linked ticket (H6). `message` is optional: without it the built-in text is used.",
+  "repo": "/monorepo",
+  "service_path": "/monorepo/services/",
+  "ticket_read": "mcp__[^:]*linear",
+  "rules": {
+    "H1": {"memories": ["aaaa0001", "aaaa0002"]},
+    "H2": {"memories": ["aaaa0003", "aaaa0004"]},
+    "H3": {"memories": ["aaaa0004"]},
+    "H4": {"memories": ["aaaa0004", "aaaa0003", "aaaa0005"]},
+    "H5": {"memories": ["aaaa0006"]},
+    "H6": {"memories": ["aaaa0007"]},
+    "H7": {"memories": ["aaaa0008"],
+           "message": "You changed services in an implementation task and ended with nothing committed and no reason given. Follow the feature flow (the ship-feature skill) or say why it stops here."},
+    "H9": {"memories": ["aaaa0008", "aaaa0009"],
+           "message": "You changed services for an implementation task and are finishing with nothing pushed and no PR. \"Fix it\" means deliver: load the ship-feature skill (Skill tool) and follow it to a green PR. Opening the PR needs no further go-ahead. If this task should stop before a PR, say why in one line."}
+  }
+}

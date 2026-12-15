@@ -1,0 +1,19 @@
+{
+ "_comment": "Synthetic cases for memories.example.json. must = the model has to pick it; must_not = picking it is a false positive, usually a keyword trap (\"*\" means anything picked is); allow = acceptable extras, neither required nor penalised. Optional: scope (the SCOPE line), context (sent through selector.user_message exactly as the prompt hook sends it). TRAP- cases share a keyword with a memory that must not be picked; NEG- cases should get nothing; CTX- cases need the context to resolve a short prompt.",
+ "cases": [
+  {"id": "push", "task": "The tests pass locally, push the branch.", "must": ["a1000001"], "allow": [], "must_not": []},
+  {"id": "migration-notnull", "task": "The new migration fails in CI: column \"owner_id\" contains null values.",
+   "must": ["a1000002"], "allow": [], "must_not": []},
+  {"id": "ios-build-number", "task": "Upload of the iOS build to App Store Connect was rejected as a duplicate build.",
+   "must": ["a1000003"], "allow": [], "must_not": []},
+  {"id": "long-job", "task": "Re-embed the whole store with the new model; it takes about 40 minutes.",
+   "must": ["a1000006"], "allow": [], "must_not": []},
+  {"id": "TRAP-ci-notification", "task": "The CI monitor sent a notification that the lint job failed. Fix the lint error.",
+   "must": [], "allow": ["a1000001"], "must_not": ["a1000004"]},
+  {"id": "TRAP-browser-cache", "task": "Users see a stale logo after the redesign; the browser cache keeps the old file.",
+   "must": [], "allow": [], "must_not": ["a1000005"]},
+  {"id": "NEG-haiku", "task": "Write a haiku about autumn.", "must": [], "allow": [], "must_not": ["*"]},
+  {"id": "CTX-push-bare", "task": "push it", "context": "working in: monorepo\nlast reply ended: all tests pass, committed.",
+   "must": ["a1000001"], "allow": [], "must_not": []}
+ ]
+}

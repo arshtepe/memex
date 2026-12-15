@@ -1,0 +1,15 @@
+{
+ "_comment": "TEST ONLY: tokens for the test server, listed in tests/support/api.py. Never used by the live server.",
+ "devices": [
+  {
+   "name": "dev-a",
+   "sha256": "25a82212fe2a50df5f2f28c6cdec90c07eff9d1e49b838a97c32976906f061c2",
+   "created": "2026-09-11"
+  },
+  {
+   "name": "dev-b",
+   "sha256": "f1b8d7a2f84e758e1c1b9ddaca4494f00a55b37b695cb8f5c38e06b5cb7edeb7",
+   "created": "2026-09-11"
+  }
+ ]
+}

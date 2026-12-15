@@ -1,0 +1,90 @@
+{
+  "_comment": "Example: edit for your own orgs and repos. Scope from a repo's git remote, so a clone anywhere (another machine, Windows, any folder) maps to the same memory scope. `remotes` rules are tried in order on the remote's owner/name; `repo_aliases` keeps scope names that predate a rename. Repos with no remote fall back to `paths`, then org:side-projects. `scope_aliases` maps retired scope names to current ones on every read and write. `categories` gives the default category of a memory recorded in that scope when the session names none (work otherwise). `retired_scopes` lists finished projects whose memories were archived; the weekly cleanup archives anything still active there. `domains` walls a work context off: a session on one of its accounts (email suffix), or in one of its orgs, gets only that domain's memories plus global ones (server.domain_filter); other sessions are unaffected. `mentions` maps paths or repo names a prompt can mention (regex) to the scopes they belong to. `project_names` (regex fragments) mark a global memory as probably about one project in the daily hygiene report. `review_scopes` lists the scopes whose session-start block size the daily review tracks; `scope_dirs` says where a scope's CHECK lines run (tools/volatile_sweep.py).",
+  "remotes": [
+    {
+      "match": "Globex/",
+      "org": "org:globex"
+    },
+    {
+      "match": "AcmeCorp/",
+      "org": "org:acme"
+    },
+    {
+      "match": "myname/myapp-",
+      "org": "org:myapp"
+    },
+    {
+      "match": "myname/",
+      "org": "org:side-projects"
+    }
+  ],
+  "repo_aliases": {
+    "myname/myapp-mobile": "repo:mobile-app",
+    "myname/memex": "repo:memex"
+  },
+  "paths": [
+    {
+      "match": "/src/globex(/|$)",
+      "org": "org:globex"
+    },
+    {
+      "match": "/src/acme(/|$)",
+      "org": "org:acme"
+    },
+    {
+      "match": "/src/myapp(/|$)",
+      "org": "org:myapp"
+    }
+  ],
+  "scope_aliases": {
+    "org:personal": "org:side-projects"
+  },
+  "categories": {
+    "org:side-projects": "project",
+    "repo:memex": "project"
+  },
+  "retired_scopes": [
+    "repo:old-project"
+  ],
+  "domains": {
+    "globex": {
+      "orgs": [
+        "org:globex"
+      ],
+      "accounts": [
+        "@globex.example"
+      ]
+    }
+  },
+  "mentions": [
+    {
+      "match": "/src/acme/monorepo\\b|AcmeCorp/monorepo\\b|\\bmonorepo repo\\b",
+      "scopes": "repo:monorepo,org:acme"
+    },
+    {
+      "match": "/src/myapp/mobile-app\\b",
+      "scopes": "repo:mobile-app,org:myapp"
+    }
+  ],
+  "project_names": [
+    "monorepo",
+    "acme",
+    "myapp",
+    "memex"
+  ],
+  "review_scopes": [
+    "global",
+    "repo:monorepo"
+  ],
+  "scope_dirs": {
+    "repo:monorepo": [
+      "~/src/acme/monorepo"
+    ],
+    "org:acme": [
+      "~/src/acme"
+    ],
+    "repo:mobile-app": [
+      "~/src/myapp/mobile-app"
+    ]
+  }
+}

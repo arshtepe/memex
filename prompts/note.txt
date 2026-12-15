@@ -1,0 +1,19 @@
+Summarise this session into a short handoff note for the next session in the same repo.
+
+Output ONLY a JSON object, no prose:
+
+{
+  "constraints": ["instructions still in force: read-only, don't touch X until confirmed, use checkout Y, which key or tenant is in use"],
+  "decisions":   ["choices made and why, one line each"],
+  "artifacts":   ["branch, PR, files written, where output landed"],
+  "next_step":   "the single concrete next action"
+}
+
+Rules:
+- constraints matter most: they are what a context compaction destroys first. Include anything that
+  constrains what may be run, touched, read or deployed, and anything about which environment is in use.
+- Keep every entry under 20 words. Omit a field entirely rather than padding it.
+- Say nothing about what was merely discussed. Only what was decided, produced, or forbidden.
+- Never include a token, key, password or any long opaque string.
+
+SESSION:

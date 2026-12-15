@@ -1,0 +1,12 @@
+{
+  "_comment": "The memory hooks per Claude Code event: which script, for which tools (matcher, a regex on the tool name), and the time it may take. A front end that runs them itself (loom's hook.py) reads this; config/settings.hooks.json is the same list written as Claude Code settings.",
+  "SessionStart":       [{"script": "session_start.py", "timeout": 25}],
+  "UserPromptSubmit":   [{"script": "user_prompt.py", "timeout": 30}],
+  "PreCompact":         [{"script": "write_handoff.py", "timeout": 20}],
+  "SessionEnd":         [{"script": "write_handoff.py", "timeout": 20}, {"script": "session_end.py", "timeout": 8}],
+  "Stop":               [{"script": "stop_check.py", "timeout": 10}, {"script": "stop_feedback.py", "timeout": 10},
+                         {"script": "stop_gate.py", "timeout": 10}],
+  "PreToolUse":         [{"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|Agent|Task", "script": "path_guard.py", "timeout": 5},
+                         {"matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash", "script": "phase_recall.py", "args": ["pre"], "timeout": 5}],
+  "PostToolUseFailure": [{"matcher": "Bash", "script": "phase_recall.py", "args": ["fail"], "timeout": 5}]
+}
