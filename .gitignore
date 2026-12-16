@@ -26,6 +26,8 @@ config/selector/models.json
 .last_image_sha
 docker-compose.override.yml
 config/completion-rules.json
+# this machine's hook switches, e.g. {"constraint_capture": false}
+config/hooks.json
 
 # your own eval labels and results (built from your memory store)
 eval/cases.json

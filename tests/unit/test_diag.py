@@ -164,6 +164,19 @@ class HookFields(unittest.TestCase):
         for text, want in cases.items():
             self.assertEqual(user_prompt.prompt_source(text), want, text)
 
+    def test_constraint_capture_switch(self):
+        import user_prompt
+        old = os.environ.get("MEMEX_CONSTRAINT_CAPTURE")
+        try:
+            for val, want in (("0", False), ("off", False), ("1", True)):
+                os.environ["MEMEX_CONSTRAINT_CAPTURE"] = val
+                self.assertEqual(user_prompt.capture_enabled(), want, val)
+        finally:
+            if old is None:
+                os.environ.pop("MEMEX_CONSTRAINT_CAPTURE", None)
+            else:
+                os.environ["MEMEX_CONSTRAINT_CAPTURE"] = old
+
     def test_turn_usage_counts_the_last_turn_and_names_a_checkin(self):
         import stop_gate
         rows = [

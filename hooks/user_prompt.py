@@ -244,6 +244,21 @@ def post(path: str, body: dict, timeout: float = 5.0) -> str:
         return r.read().decode()
 
 
+def capture_enabled() -> bool:
+    """Constraint capture is on unless this machine's config/hooks.json says {"constraint_capture": false} or the
+    environment sets MEMEX_CONSTRAINT_CAPTURE=0. Off is a trial on one user's machines (2026-12-16): compaction
+    summaries were found to keep 94% of typed constraints, and captured notes reach other sessions."""
+    env = os.environ.get("MEMEX_CONSTRAINT_CAPTURE")
+    if env is not None:
+        return env.strip().lower() not in ("0", "false", "off", "no")
+    try:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "hooks.json")
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh).get("constraint_capture", True) is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
 def prompt_source(text: str) -> str:
     """Where a prompt came from, as a label for the diagnostic log (diag.py): never the text itself."""
     t = (text or "").lstrip()
@@ -335,8 +350,8 @@ if __name__ == "__main__":
     else:
         run.set(decision="skipped_short")
 
-    # 2. constraint capture (silent)
-    hits = constraints_in(text)
+    # 2. constraint capture (silent); a machine can turn it off in config/hooks.json (untracked)
+    hits = constraints_in(text) if capture_enabled() else []
     if hits:
         try:
             # filed where the work is, not where the terminal opened (WHERE is set by session_context above)
