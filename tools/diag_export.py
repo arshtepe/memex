@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bundle the diagnostic log (logs/diag/, see diag.py and docs/diagnostics.md) into one file you can send.
 
-    python3 tools/diag_export.py                 # last 14 days -> ./memex-diag-<date>.jsonl
+    python3 tools/diag_export.py                 # last 7 days -> ./memex-diag-<date>.jsonl
     python3 tools/diag_export.py --days 3 --out /tmp/d.jsonl
 
 Every line is checked again before it is written: a line with a field or value the allowlist does not permit

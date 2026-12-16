@@ -7,7 +7,7 @@ account names, so they never leave your machine. The diagnostic log is a reduced
 ## What it is
 
 Every hook run and every server event writes one extra line to `logs/diag/YYYY-MM-DD.<hooks|server>.jsonl`.
-Day files older than 14 days are deleted. The folder is readable only by you (0700, files 0600).
+Day files older than 7 days are deleted. The folder is readable only by you (0700, files 0600).
 
 A line keeps only fields whose kind is on an allowlist (`diag.py`):
 
@@ -45,7 +45,7 @@ What the lines answer, among others:
 python3 ~/.memex/memex/tools/diag_export.py
 ```
 
-This writes `memex-diag-<date>.jsonl` in the current folder (last 14 days; `--days N` for fewer). Before writing,
+This writes `memex-diag-<date>.jsonl` in the current folder (last 7 days; `--days N` for fewer). Before writing,
 it checks every line against the allowlist again; if any line fails, it writes nothing and says which lines.
 It prints a summary that lists every text value in the file, so you can see exactly what you would send. Nothing
 is uploaded: send the file yourself.

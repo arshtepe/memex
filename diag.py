@@ -28,7 +28,7 @@ import os
 import re
 import secrets
 
-KEEP_DAYS = 14
+KEEP_DAYS = 7
 VERSION = 1
 
 LABELS = frozenset({
