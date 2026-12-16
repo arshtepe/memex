@@ -80,6 +80,11 @@ def emit(event: str, **fields) -> None:
                 fh.write(line + "\n")
     except Exception as e:  # noqa: BLE001
         _log.warning("event log write failed: %s", e)
+    try:                                    # the shareable copy: counts, labels, ids and hashed names only
+        import diag
+        diag.record("server", LOG_DIR, rec)
+    except Exception:  # noqa: BLE001
+        pass
     # a compact echo so `docker logs` tells the same story
     short = {k: rec[k] for k in ("ms", "ok", "path", "reason", "error", "n", "ids") if k in rec}
     _log.info("%s %s", event, json.dumps(short, default=str) if short else "")

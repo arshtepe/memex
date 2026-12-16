@@ -87,6 +87,7 @@ services:
       # personal memories (private life, not work or projects): off unless setup turned them on in .env
       - LESSONS_PERSONAL_MEMORIES=${LESSONS_PERSONAL_MEMORIES:-false}
       - LESSONS_LOG_DIR=/logs
+      - MEMEX_DIAG=${MEMEX_DIAG:-1}                     # the shareable diagnostic log (docs/diagnostics.md); 0 = off
       - LESSONS_TOKENS_FILE=/run/secrets/lessons/tokens.json
       - LESSONS_DEVICE_NAME=${LESSONS_DEVICE_NAME:-this-mac}
     volumes:

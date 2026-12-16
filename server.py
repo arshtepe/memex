@@ -1917,6 +1917,9 @@ def _context(request: Request) -> Response:
         if rows:
             sections.append(title + "\n\n" + "\n\n".join(fmt(l, brief=True) for l in rows))
         events.note(**{f"inj_{kind}": len(rows), f"avail_{kind}": avail})
+        if kind == "note" and rows:          # which notes a session start showed, so the diagnostic log can tell a
+            events.note(note_ids=[l["id"][:8] for l in rows],     # session's own notes from another session's
+                        inj_note_auto=sum(1 for l in rows if "auto" in str(l.get("tags") or "")))
     if sel["index"]:
         sections.append("## Also in memory, one line each\n\nWhen one of these applies to what you are doing, fetch it "
                         "in full with `lessons_get(ids)` before acting.\n\n"

@@ -43,6 +43,54 @@ def key(session: str) -> str:
     return hashlib.sha1((session or "nosession").encode()).hexdigest()[:16]
 
 
+def turn_usage(path: str, tail_bytes: int = 8 << 20) -> dict:
+    """API usage of the turn that just ended, for the diagnostic log: tokens per kind, API calls, and whether the turn
+    was a prompt, a memory check-in or another Stop-hook follow-up. Reads only the end of the transcript."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - tail_bytes))
+            lines = fh.read().decode("utf-8", "ignore").splitlines()
+    except OSError:
+        return {}
+    start = None
+    for i in range(len(lines) - 1, -1, -1):
+        if '"type":"user"' not in lines[i].replace(" ", ""):
+            continue
+        try:
+            m = json.loads(lines[i])
+        except ValueError:
+            continue
+        c = (m.get("message") or {}).get("content")
+        if m.get("isSidechain") or not isinstance(c, str) and not (isinstance(c, list) and any(
+                isinstance(b, dict) and b.get("type") == "text" for b in c)):
+            continue                                  # a tool result, not the start of a turn
+        text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict))
+        kind = ("checkin" if text.startswith("Stop hook feedback:\nMemory check-in") else
+                "stop_hook" if text.startswith("Stop hook feedback:") else
+                None if m.get("isMeta") else
+                "notification" if text.lstrip().startswith(("<task-notification", "<system-reminder")) else "prompt")
+        if kind:
+            start = (i, kind)
+            break
+    if start is None:
+        return {}
+    usage: dict = {}                                  # one API call can span several lines; the last has the totals
+    for line in lines[start[0] + 1:]:
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        msg = m.get("message") or {}
+        if m.get("type") == "assistant" and not m.get("isSidechain") and msg.get("usage"):
+            usage[msg.get("id") or len(usage)] = msg["usage"]
+    out = {"turn_kind": start[1], "turn_calls": len(usage)}
+    for name, field in (("turn_input", "input_tokens"), ("turn_cache_read", "cache_read_input_tokens"),
+                        ("turn_cache_write", "cache_creation_input_tokens"), ("turn_output", "output_tokens")):
+        out[name] = sum(int(u.get(field) or 0) for u in usage.values())
+    return out
+
+
 def parse(path: str) -> dict:
     """This turn's and the session's compact actions, the latest ask and how many human prompts led to it, feedback
     already given, the last text."""
@@ -182,7 +230,8 @@ def main() -> int:
              rules=[h["rule"] for h in hits] or None, repeated_rules=repeated or None,
              rule_memories=sorted({m for h in hits for m in h["memories"]}) or None,
              claim_block=claim["block"] or None, feedback_missed=fb["missed"] or None, feedback_followed=fb["followed"] or None,
-             feedback_unknown=len(fb["unknown"]) or None, turn_actions=len(t["turn"]),
+             feedback_unknown=len(fb["unknown"]) or None, feedback_unknown_ids=fb["unknown"] or None,
+             turn_actions=len(t["turn"]), **turn_usage(path),
              report_tail=" ".join(report.split())[-200:] if reason else None)
     if blocks:
         print(json.dumps({"decision": "block", "reason": reason}))

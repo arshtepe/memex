@@ -47,3 +47,7 @@ front of it.
 
 It needs Docker and Python 3; setup checks both. Your memories stay on your machines, and setup offers a daily
 compressed backup outside Docker. Restore with `python3 tools/backup.py restore <file> --yes`.
+
+Something not working? `python3 tools/diag_export.py` writes a diagnostic log you can send: counts, decisions and
+memory ids only, with repo and session names replaced by hashes, never your prompts or memories. See
+[docs/diagnostics.md](docs/diagnostics.md).

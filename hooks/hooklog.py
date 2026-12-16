@@ -50,7 +50,17 @@ class Run:
             os.makedirs(LOG_DIR, exist_ok=True)
             if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > MAX_BYTES:
                 os.replace(LOG_FILE, LOG_FILE + ".1")
+            rec = {"ts": self.rec.pop("ts"), **self.rec}
             with open(LOG_FILE, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"ts": self.rec.pop("ts"), **self.rec}, default=str) + "\n")
+                fh.write(json.dumps(rec, default=str) + "\n")
         except Exception:
+            return
+        try:                                  # the shareable copy (diag.py, repo root)
+            import sys
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if root not in sys.path:
+                sys.path.append(root)
+            import diag
+            diag.record("hooks", LOG_DIR, rec)
+        except Exception:  # noqa: BLE001
             pass

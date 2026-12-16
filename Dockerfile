@@ -7,7 +7,7 @@ ENV OPENSSL_armcap=0x7d
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY server.py selector.py events.py redaction.py migrations.py presence.py pathkey.py auth.py memory_sync.py ./
+COPY server.py selector.py events.py diag.py redaction.py migrations.py presence.py pathkey.py auth.py memory_sync.py ./
 # the shipped scopes example; a machine's own config/scopes.json comes in with the ./config mount (docker-compose.yml)
 COPY config/scopes.example.json ./config/
 COPY sync ./sync

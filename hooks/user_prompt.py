@@ -244,6 +244,23 @@ def post(path: str, body: dict, timeout: float = 5.0) -> str:
         return r.read().decode()
 
 
+def prompt_source(text: str) -> str:
+    """Where a prompt came from, as a label for the diagnostic log (diag.py): never the text itself."""
+    t = (text or "").lstrip()
+    m = MACHINE.match(t)
+    if m:
+        return m.group(1).lower()
+    if t.startswith("<cross-session-message"):
+        return "cross_session"
+    if t.startswith("/"):
+        return "slash_command"
+    if "<pasted_content" in t:
+        return "typed_with_paste"
+    if t.startswith("<"):
+        return "other_tagged"
+    return "typed"
+
+
 if __name__ == "__main__":
     from hooklog import Run, preview
     try:
@@ -254,7 +271,7 @@ if __name__ == "__main__":
     text = (payload.get("prompt") or "").strip()
     cwd = payload.get("cwd") or os.getcwd()
     sess = payload.get("session_id") or ""
-    run.set(**preview(text))
+    run.set(**preview(text), prompt_source=prompt_source(text))
     if not text or len(text) > 20000:
         run.done(decision="skipped_empty_or_too_long")
         raise SystemExit(0)
@@ -328,7 +345,7 @@ if __name__ == "__main__":
             post("/note", {"scope": note_scope, "constraints": hits, "ttl_days": 1,
                            "tags": ["constraint", "auto"], "text": "",
                            "session_id": sess, "hook": "user_prompt"})
-            run.set(constraints_captured=len(hits))
+            run.set(constraints_captured=len(hits), capture_source=prompt_source(text))
         except Exception as e:
             run.set(constraint_error=f"{type(e).__name__}: {e}"[:200])
     run.done()
