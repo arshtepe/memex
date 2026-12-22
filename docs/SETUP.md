@@ -134,8 +134,8 @@ Loom (8) keeps its default (not installed) unless the user brings it up.
    of the Claude account the session runs under (e.g. a work account `@example.com`).
 8. **Loom** [no]. The entry point agents talk to, in its own repo (arshtepe/loom): it runs these
    memory hooks and adds coordination between sessions in a shared checkout, shared machine resources (a GPU), the
-   background-jobs board, PR watching, and Codex / Copilot support. Install it? If yes, follow its docs/MIGRATION.md
-   after section 6 here.
+   background-jobs board, PR watching, and Codex / Copilot / Antigravity support. Install it? If yes, follow its
+   docs/MIGRATION.md after section 6 here.
 9. **Other devices** *(host)*. Will other machines use this server over the LAN? Their names (one token each). Is
     the network trusted, or should they connect over a VPN such as Tailscale (the LAN port is plain HTTP)?
 10. **A second server** *(host)*. Should this machine keep its own full copy and sync with another host (e.g. a Mac
