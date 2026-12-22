@@ -28,10 +28,13 @@ What the lines answer, among others:
 - **prompt** (`hook: user_prompt`, `event: http.prompt`): where the prompt came from (`prompt_source`: typed,
   cross_session, task-notification, ...), how memories were picked (`path`: selector or cosine, `outage_block`),
   which ids were delivered, latency.
-- **constraint capture** (`constraints_captured`, `capture_source`) and the note it wrote (`event: http.note`,
-  `id`, `session`).
+- **notes written by hooks** (`event: http.note`, `id`, `session`): the handoff written at compaction and session
+  end. Constraint capture from prompts was removed on 2026-12-18; `constraints_captured` stays in the allowed
+  fields so older logs still export.
 - **session start** (`event: http.context`): how many notes, rules and facts were shown, and which notes
   (`note_ids`, `inj_note_auto`); joined with `http.note` this tells a session's own notes from another session's.
+  `own_handoff` and `own_handoff_scope` name the session's own handoff when one came back (from any scope, after a
+  compaction or resume), and the hook's `own_handoff_chars` how much of it was printed after the trim.
 - **turn end** (`hook: stop_gate`, `stop_feedback`): whether the memory check-in was asked or why not, the ids
   pending, what the gate inferred per memory (`feedback_followed`, `feedback_missed`, `feedback_unknown_ids`),
   and the turn's API usage (`turn_kind`: prompt, checkin, stop_hook, notification; `turn_calls`, `turn_input`,

@@ -26,6 +26,7 @@ import server_auth  # noqa: E402  adds this device's token to memory-server requ
 
 SERVER = server_auth.SERVER          # LESSONS_SERVER; the token for it is added by server_auth
 OUT: list = []
+OWN = ""                             # the session's own handoff, printed after the trim (budget.split_own)
 
 
 def emit(text: str) -> None:
@@ -63,7 +64,9 @@ try:
     t = time.perf_counter()
     with urllib.request.urlopen(url, timeout=4) as r:
         body = r.read().decode()
+    body, OWN = budget.split_own(body)      # printed after the trim, never cut by it
     emit(body)
+    run.set(own_handoff_chars=len(OWN) or None)
     run.set(context_chars=len(body), context_tok_est=len(body) // 4,
             context_ms=round((time.perf_counter() - t) * 1000))
 except Exception as e:
@@ -142,6 +145,8 @@ except Exception:
 # oversized block is persisted to a file and replaced by a ~2,000-byte preview, which on 2026-09-18 meant four
 # sessions started with 2,194 visible bytes of a 62,000-byte block and not one standing rule among them.
 block = budget.fit("\n".join(x for x in OUT if x and x.strip()))
+if OWN:
+    block = (block + "\n\n" + OWN).strip()
 run.set(collected_chars=sum(len(x) for x in OUT), printed_chars=len(block), printed_cut="did not fit" in block)
 run.done()
 sys.stdout.write(block + "\n")

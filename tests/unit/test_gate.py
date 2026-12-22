@@ -21,6 +21,17 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def lan_address() -> str:
+    """This machine's address on its default route, or "" with no network. Not gethostbyname(gethostname()): on
+    2026-12-18 the second Mac's own name did not resolve (gaierror), which failed the deploy's unit stage."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))     # TEST-NET-1; a UDP connect only picks the route, it sends nothing
+            return s.getsockname()[0]
+    except OSError:
+        return ""
+
+
 def serve_once(port: int, body: bytes, ready: threading.Event) -> None:
     """A backend that answers one HTTP request with `body` and exits."""
     async def handle(r, w):
@@ -162,8 +173,8 @@ class NativeGate(unittest.TestCase):
             else:
                 self.fail("the gate never wrote its start line to GATE_LOG")
             socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            lan = socket.gethostbyname(socket.gethostname())
-            if not lan.startswith("127."):
+            lan = lan_address()
+            if lan and not lan.startswith("127."):
                 with self.assertRaises(OSError):
                     socket.create_connection((lan, port), timeout=1).close()
         finally:

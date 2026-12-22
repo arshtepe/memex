@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 import urllib.request
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -182,6 +183,73 @@ class Memory(unittest.TestCase):
         self.assertIn("[redacted key]", listing)
         self.assertNotIn("Xy12Ab34Cd56Ef78", listing)
 
+    def test_auto_notes_reach_only_the_session_that_wrote_them(self):
+        """A handoff a hook wrote for session A comes back when A resumes or compacts, and nowhere else; a note saved
+        on purpose reaches every session in the scope (2026-12-18: handoffs reached 237 other sessions vs 30 own)."""
+        a, b = api.sid("NA"), api.sid("NB")
+        scope = f"repo:notetest{uuid.uuid4().hex[:8]}"
+        mark = uuid.uuid4().hex[:8]
+        code, own = api.post("/note", {"text": f"handoff {mark}", "scope": scope, "tags": ["auto", "handoff"],
+                                       "constraints": [f"do not push branch {mark}"], "session_id": a,
+                                       "hook": "write_handoff"})
+        self.assertEqual(code, 200, own)
+        api.mcp("note_record", {"scope": scope, "text": f"shared on purpose {mark}"})
+        api.post("/note", {"text": f"ownerless {mark}", "scope": scope, "tags": ["auto", "handoff"]})
+        _, ctx_a = api.get(f"/context?scope={scope}&session={a}")
+        _, ctx_b = api.get(f"/context?scope={scope}&session={b}")
+        self.assertIn(f"do not push branch {mark}", ctx_a)
+        self.assertNotIn(f"do not push branch {mark}", ctx_b)
+        for ctx in (ctx_a, ctx_b):
+            self.assertIn(f"shared on purpose {mark}", ctx)
+            self.assertNotIn(f"ownerless {mark}", ctx, "an auto note with no session has no owner to show it to")
+        # tools/upgrade_note.py rewrites the handoff without a session: the rewrite keeps A as its owner
+        code, rw = api.post("/note", {"scope": scope, "tags": ["auto", "handoff", "summarised"],
+                                      "constraints": [f"rewritten {mark}"], "replaces": own["id"]})
+        self.assertEqual(code, 200, rw)
+        self.assertIn(f"rewritten {mark}", api.get(f"/context?scope={scope}&session={a}")[1])
+        self.assertNotIn(f"rewritten {mark}", api.get(f"/context?scope={scope}&session={b}")[1])
+
+    def test_own_handoff_comes_back_from_another_scope_as_the_last_section(self):
+        """A handoff is filed under the project the session worked in, and session start loads the folder it opened
+        in: on 2026-12-21 a session opened in mobile-app that worked in memex never got its handoff back."""
+        a, b = api.sid("OA"), api.sid("OB")
+        worked, opened = (f"repo:{p}{uuid.uuid4().hex[:8]}" for p in ("work", "open"))
+        mark = uuid.uuid4().hex[:8]
+        api.post("/note", {"text": f"Handoff written at manual (6 prompts).\nRECENT ASKS:\n  - fix both {mark}\n"
+                                   f"LAST REPORT: tests pass {mark}", "scope": worked,
+                           "tags": ["auto", "handoff"], "constraints": [f"don't push {mark}"],
+                           "session_id": a, "hook": "write_handoff"})
+        _, ctx_a = api.get(f"/context?scope={opened}&session={a}")
+        _, ctx_b = api.get(f"/context?scope={opened}&session={b}")
+        title = "## Your own handoff from before this compaction"
+        self.assertIn(title, ctx_a)
+        own = ctx_a[ctx_a.index(title):]
+        for part in (f"don't push {mark}", f"tests pass {mark}", f"fix both {mark}", worked):
+            self.assertIn(part, own)
+        self.assertNotIn("\n## ", own[len(title):], "it is the last section, where the hook lifts it out")
+        self.assertNotIn("## recent notes", ctx_a, "and not listed a second time")
+        self.assertNotIn(mark, ctx_b)
+
+    def test_session_start_hook_prints_the_own_handoff_whole_after_the_trim(self):
+        a = api.sid("OH")
+        mark = uuid.uuid4().hex[:8]
+        api.post("/note", {"text": f"Handoff written at manual (6 prompts).\nLAST REPORT: done {mark}",
+                           "scope": "repo:elsewhere", "tags": ["auto", "handoff"],
+                           "constraints": [f"keep it local {mark}"], "session_id": a, "hook": "write_handoff"})
+        code, out, _ = hook("session_start.py", {"session_id": a, "cwd": ROOT, "source": "compact"})
+        self.assertEqual(code, 0)
+        self.assertIn("## Your own handoff from before this compaction", out)
+        self.assertIn(f"keep it local {mark}", out)
+        self.assertIn(f"done {mark}", out)
+
+    def test_the_prompt_hook_keeps_the_ids_it_printed_for_the_selector(self):
+        """The hook sends the ids it already printed as `given`; the server accepts them (and any older hook's lack)."""
+        s = api.sid("GV")
+        for given in (["aaaa1111"], None, "junk"):
+            code, _ = api.post("/prompt", {"text": "about to push the branch", "scope": "repo:test", "session_id": s,
+                                           "hook": "user_prompt", "given": given})
+            self.assertEqual(code, 200)
+
     def test_brief_and_judge_routes(self):
         _, brief = api.get(f"/lessons/brief?ids={self.pref[:8]}")
         self.assertEqual(brief[0]["kind"], "preference")
@@ -254,6 +322,13 @@ class Hooks(unittest.TestCase):
         self.assertEqual(code, 0)
         for part in ("# Memories from past sessions", "**Account:**", "Your session id"):
             self.assertIn(part, out)
+
+    def test_user_prompt_no_longer_saves_constraints_as_notes(self):
+        mark = uuid.uuid4().hex[:8]
+        hook("user_prompt.py", {"session_id": api.sid("CP"), "cwd": ROOT, "transcript_path": "",
+                                "prompt": f"don't push anything, answer only for now {mark}"})
+        listing = api.mcp("lessons_list", {"kind": "note", "limit": 2000})
+        self.assertNotIn(mark, listing)
 
     def test_user_prompt_delivers_and_skips_machine_turns(self):
         mid = record(f"Hook delivery test {time.time()}", "rule", kind="finding")

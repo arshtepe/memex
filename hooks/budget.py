@@ -40,7 +40,8 @@ def clip(text: str, limit: int) -> str:
 
 def condense(block: str) -> str:
     """Same memories, less of each: id, kind and scope, the WHEN line, and the instruction. What is dropped is the
-    provenance tail (confidence, dates, WHY, CHECK, WRONG) - readable any time with lessons_get(id), and not what a
+    provenance tail (confidence, dates, WHY, CHECK, WRONG, and the user's quoted words, SAID: 1.1 KB of the session
+    start block on 2026-12-22, room for two more rules) - readable any time with lessons_get(id), and not what a
     session needs in order to follow the rule. Twelve rules a session can see beat four it cannot."""
     out = []
     # Continuation lines (indented deeper) belong to the field above them: dropped with a dropped field or a clipped
@@ -60,7 +61,7 @@ def condense(block: str) -> str:
             head, _, rest = stripped.partition(":")
             out.append(f"  {head}: " + clip(rest.strip(), 260))
             dropping = True                   # clipped: its continuation lines are part of what was cut
-        elif stripped.startswith(("WHY:", "CHECK:", "WRONG:")):
+        elif stripped.startswith(("WHY:", "CHECK:", "WRONG:", "SAID:")):
             dropping = True                   # provenance, readable any time with lessons_get(id)
         elif dropping and line.startswith("    "):
             continue
@@ -68,6 +69,30 @@ def condense(block: str) -> str:
             out.append(line)
             dropping = False
     return "\n".join(out)
+
+
+# The session's own handoff, which the server sends as the last section of /context (server.OWN_HANDOFF_TITLE). The
+# session-start hook lifts it out, trims the rest, and prints it after: it is the one part written for this session
+# alone, and on 2026-12-21 the trim dropped it whole. The server caps it at 1,200 bytes; OWN_MAX re-checks that here.
+OWN_HANDOFF = "## Your own handoff from before this compaction"
+OWN_MAX = 1300
+
+
+def split_own(body: str) -> tuple[str, str]:
+    """(body without the own-handoff section, that section capped at OWN_MAX bytes by whole lines, or "")."""
+    at = (body or "").find("\n" + OWN_HANDOFF)
+    if at < 0:
+        return body or "", ""
+    rest, own = body[:at], body[at + 1:]
+    nxt = SECTION.search(own, len(OWN_HANDOFF))      # anything after it is not part of the handoff
+    if nxt:
+        rest, own = rest + own[nxt.start():], own[:nxt.start()]
+    lines = []
+    for line in own.rstrip().splitlines():
+        if size("\n".join(lines + [line])) > OWN_MAX:
+            break
+        lines.append(line)
+    return rest, "\n".join(lines)
 
 
 def fit(block: str, budget: int = DEFAULT, note: str = "lessons_get(id) brings any of them") -> str:

@@ -53,6 +53,13 @@ class Fit(unittest.TestCase):
         self.assertIn("Never delete the production bucket.", do)
         self.assertRegex(do, r"[.;:] …\[shortened", "the text before the marker ends at a sentence boundary")
 
+    def test_quoted_words_make_room_for_rules(self):
+        b = block(6).replace("\n  DO:", '\n  SAID:  "' + "word " * 80 + '"\n  DO:')
+        out = budget.fit(b, 2300)
+        self.assertNotIn("SAID:", out)
+        self.assertNotIn("did not fit", out, "all six rules fit once the quotes are gone")
+        self.assertIn("SAID:", budget.fit(b, 20000), "a block that fits keeps them")
+
     def test_prose_with_no_items_is_cut_with_a_marker(self):
         out = budget.fit("## Guidance\n\n" + "sentence. " * 500, 400)
         self.assertLessEqual(budget.size(out), 400)
@@ -65,6 +72,39 @@ class Fit(unittest.TestCase):
 
     def test_empty_stays_empty(self):
         self.assertEqual(budget.fit("", 7000), "")
+
+
+class OwnHandoff(unittest.TestCase):
+    """2026-12-21: a compacted session's own handoff came back from the server and the 7,000-byte trim dropped it whole.
+    The hook lifts that section out before trimming and prints it after."""
+
+    OWN = (budget.OWN_HANDOFF + "\n\nWritten by this session at 2026-12-21 13:17 UTC (`2a536698`, repo:x).\n"
+           "CONSTRAINTS IN FORCE:\n  - don't push to main while we test\nLAST REPORT: tests pass")
+
+    def test_the_own_handoff_is_lifted_out_and_survives_the_trim(self):
+        body = block(40) + "\n\n" + self.OWN + "\n"
+        rest, own = budget.split_own(body)
+        self.assertNotIn(budget.OWN_HANDOFF, rest)
+        self.assertIn("don't push to main while we test", own)
+        out = budget.fit(rest, 2000) + "\n\n" + own
+        self.assertIn("more memories did not fit", out, "the rest was trimmed")
+        self.assertTrue(out.endswith("LAST REPORT: tests pass"), "and the handoff is all there, after it")
+
+    def test_a_section_after_it_stays_with_the_rest(self):
+        rest, own = budget.split_own(block(2) + "\n\n" + self.OWN + "\n\n## Sessions\n\nboard")
+        self.assertIn("## Sessions", rest)
+        self.assertNotIn("## Sessions", own)
+
+    def test_an_oversized_handoff_is_cut_by_whole_lines(self):
+        own = self.OWN + "\nRECENT ASKS:\n" + "\n".join(f"  - ask number {i} " + "x" * 100 for i in range(40))
+        _, out = budget.split_own(block(1) + "\n\n" + own)
+        self.assertLessEqual(budget.size(out), budget.OWN_MAX)
+        self.assertIn("don't push to main", out)
+        self.assertTrue(out.splitlines()[-1].endswith("x" * 100), "no line cut in half")
+
+    def test_no_handoff_leaves_the_body_alone(self):
+        b = block(3)
+        self.assertEqual(budget.split_own(b), (b, ""))
 
 
 if __name__ == "__main__":

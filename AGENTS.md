@@ -4,7 +4,8 @@ Humans start with [README.md](README.md). Installing on a new machine: [docs/SET
 Claude Code session doing the install). Two machines that sync: [docs/two-servers.md](docs/two-servers.md). Devices that
 use another machine's server: [docs/other-devices.md](docs/other-devices.md). Memex is memory only: loom
 (arshtepe/loom, cloned to ~/.loom) is the entry point agents talk to. It runs these memory hooks
-(hooks/manifest.json), forwards the memory MCP tools, adds session coordination, and adapts Codex and Copilot.
+(hooks/manifest.json), forwards the memory MCP tools, adds session coordination, and adapts Codex, Copilot and
+Antigravity.
 
 ## How it works
 

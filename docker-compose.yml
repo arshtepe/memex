@@ -12,16 +12,18 @@ services:
     restart: unless-stopped
 
   ollama:
-    image: ollama/ollama:0.33.3
+    # OLLAMA_TAG and EMBED_MODEL in .env switch one machine to another embedder (EmbeddingGemma 2 needs Ollama
+    # 0.40.4+); docs/embeddings.md has the steps, including re-embedding into a new collection.
+    image: ollama/ollama:${OLLAMA_TAG:-0.33.3}
     entrypoint: ["/bin/sh", "/entrypoint.sh"]
     environment:
       - OLLAMA_KEEP_ALIVE=24h
-      - EMBED_MODEL=nomic-embed-text
+      - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
     volumes:
       - ollama_models:/root/.ollama
       - ./ollama-entrypoint.sh:/entrypoint.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "ollama list | grep -q nomic-embed-text"]
+      test: ["CMD-SHELL", "ollama list | grep -q \"$${EMBED_MODEL}\""]
       interval: 10s
       timeout: 5s
       retries: 90
@@ -72,7 +74,8 @@ services:
       - LESSONS_LOCAL_TOKEN=${LESSONS_LOCAL_TOKEN:-required}
       - LESSONS_SYNC=${LESSONS_SYNC:-off}                # on only where a second machine shares the memory
       - OLLAMA_URL=http://ollama:11434
-      - EMBED_MODEL=nomic-embed-text
+      - EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
+      - LESSONS_COLLECTION=${LESSONS_COLLECTION:-lessons}   # one collection per embedder; the old one is the rollback
       - EMBED_DIMS=768
       - LLM_MODEL=qwen2.5:0.5b
       - MEM0_TELEMETRY=false
@@ -80,6 +83,7 @@ services:
       - LESSONS_SELECTOR_URL=${LM_STUDIO_URL}          # set in .env, the one place the LM Studio address lives
       - LESSONS_SELECTOR_VIA=${LESSONS_SELECTOR_VIA:-}  # .env: a paired peer on the model box selects for this server
       - LESSONS_SELECTOR_MODEL=${LESSONS_SELECTOR_MODEL:-swift-qwen3.8-27b}   # 2026-09-15: switched from qwen/qwen3.8-27b after an eval run
+      - LESSONS_SELECTOR_GIVEN=${LESSONS_SELECTOR_GIVEN:-1}   # 0: do not tell a work model what the session was already shown
       - LESSONS_SELECTOR_KEY_FILE=/run/secrets/llm_key
       # The ordered list of models to pick memories with (config/selector/models.json, see models.example.json):
       # the first that answers serves, the next ones are fallbacks. Without that file, the URL and model above.

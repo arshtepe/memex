@@ -40,6 +40,34 @@ def no_save_requested(text: str) -> bool:
     return bool(NO_SAVE.search(text or ""))
 
 
+PASTED = re.compile(r"<pasted_content[^>]*>.*?(?:</pasted_content[^>]*>|\Z)", re.S)
+# "answer first", "just answer for now": about the one reply it was typed with, not something still in force
+ONE_REPLY = re.compile(r"\W*(?:(?:ok|okey|okay|please|just|jsut|but)\W+)*answer(?:\s+(?:first|only|for now))+\W*", re.I)
+
+
+def _plain(s: str) -> str:
+    return re.sub(r"[\W_]+", " ", s.lower()).strip()
+
+
+def own_words(found: list[tuple[str, int]], replies: list[str]) -> list[str]:
+    """Of the (sentence, number of assistant replies before it) pairs, the ones that are the user's own standing words.
+
+    People paste the assistant's text back to ask about it, often with no paste tag, and its sentences then read as
+    instructions: 2026-12-21, 4 of 6 "CONSTRAINTS IN FORCE" lines in one handoff were such quotes. A sentence of 25+
+    characters that an earlier reply already contains is a quote. Replayed 2026-12-22 on two weeks of transcripts:
+    16 of 189 sentences were pasted or quoted, and none of the 16 was an instruction."""
+    keep = [(s, n) for s, n in found if not ONE_REPLY.fullmatch(s)]
+    if not any(n and len(_plain(s)) >= 25 for s, n in keep):
+        return [s for s, _ in keep]
+    parts, ends, size = [], [], 0
+    for r in replies:
+        parts.append(_plain(r) + " ")
+        size += len(parts[-1])
+        ends.append(size)
+    said = "".join(parts)
+    return [s for s, n in keep if not (n and len(_plain(s)) >= 25 and said.find(_plain(s), 0, ends[n - 1]) >= 0)]
+
+
 def constraints_in(text: str, limit: int = 3) -> list[str]:
     out = []
     for m in CONSTRAINT.finditer(text or ""):

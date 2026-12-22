@@ -341,6 +341,30 @@ class ViaPeer(unittest.TestCase):
         self.peer({"ids": ["ffff6666"]})
         self.assertEqual(self.ask(), ["ffff6666"])
 
+    def test_the_retry_window_grows_with_each_failure_in_a_row(self):
+        self.peer(raises=TimeoutError("timed out"))
+        fake_llm.control(mode="none")
+        waits = []
+        for _ in range(4):
+            selector._via["down_until"] = 0.0
+            self.ask()
+            waits.append(round(selector._via["down_until"] - time.time()))
+        self.assertEqual(len(self.sent), 4)
+        self.assertEqual(waits, [round(selector.VIA_RETRY_S * f) for f in (1, 2, 4, 8)])
+        for _ in range(10):
+            selector._via["down_until"] = 0.0
+            self.ask()
+        self.assertLessEqual(selector._via["down_until"] - time.time(), selector.VIA_RETRY_MAX_S + 1)
+
+    def test_a_peer_the_sync_loop_cannot_reach_is_not_asked(self):
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        up = {"ok": False}
+        selector.set_remote(lambda body: self.sent.append(body) or {"ids": ["ffff6666"]}, up=lambda: up["ok"])
+        self.assertEqual(self.ask(), ["aaaa1111"])
+        self.assertEqual(self.sent, [], "no prompt waits on a peer the sync loop already knows is away")
+        up["ok"] = True
+        self.assertEqual(self.ask(), ["ffff6666"])
+
     def test_serving_a_peer_never_passes_the_request_on(self):
         self.peer({"ids": ["ffff6666"]})
         fake_llm.control(mode="ids", ids=["aaaa1111"])
@@ -551,6 +575,22 @@ class DomainModels(unittest.TestCase):
         system = json.dumps(reqs[0])
         self.assertIn("aaaa1111", system)
         self.assertNotIn("ffff6666", system, "memories outside the domain never reach its model")
+
+    def test_the_work_model_is_told_what_the_session_was_shown(self):
+        """2026-12-22: 207 of 508 work prompts printed nothing, every pick being one the hook had already printed."""
+        selector._set_box(False, "unreachable")
+        fake_llm.control(mode="ids", ids=["aaaa1111"])
+        self.assertEqual(self.ask(domain="globex", given=["aaaa1111", "ffff6666"]), [], "a repeat is dropped")
+        system, user = (m["content"] for m in fake_llm.requests()[-1]["messages"])
+        self.assertIn("ALREADY SHOWN", user)
+        self.assertIn("aaaa1111", user)
+        self.assertNotIn("ffff6666", user, "an id outside the domain's index is not sent")
+        self.assertNotIn("ALREADY SHOWN", system, "the cached index prefix stays the same")
+        self.assertEqual(self.ask(domain="globex", given=["ffff6666"]), ["aaaa1111"])
+        self.assertNotIn("ALREADY SHOWN", fake_llm.requests()[-1]["messages"][1]["content"])
+        old, selector.GIVEN = selector.GIVEN, False
+        self.addCleanup(setattr, selector, "GIVEN", old)
+        self.assertEqual(self.ask(domain="globex", given=["aaaa1111"]), ["aaaa1111"], "switched off: as before")
 
     def test_shared_down_other_sessions_get_nothing_from_the_work_model(self):
         selector._set_box(False, "unreachable")

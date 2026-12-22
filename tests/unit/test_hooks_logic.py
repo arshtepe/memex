@@ -271,6 +271,34 @@ class StopCheck(unittest.TestCase):
         self.assertIsNone(self.run_hook("All done.", mutated=False))
 
 
+class HandoffOwnWords(unittest.TestCase):
+    """A handoff's constraints are what the user said, not text pasted back (2026-12-21: 4 of 6 lines were quotes)."""
+
+    REPLY = "**TL;DR:** memex saves anything you type that sounds like an instruction, e.g. don't push to main, as a note."
+
+    def test_quotes_of_earlier_replies_are_dropped(self):
+        from patterns import own_words
+        quote = "memex saves anything you type that sounds like an instruction, e.g. don't push to main, as a note"
+        self.assertEqual(own_words([(quote, 1)], [self.REPLY]), [])
+        self.assertEqual(own_words([(quote, 0)], [self.REPLY]), [quote], "said before the reply: the user's own")
+        self.assertEqual(own_words([("don't push to main", 1)], [self.REPLY]), ["don't push to main"],
+                         "a short instruction is kept even when a reply happens to contain it")
+
+    def test_one_reply_phrases_are_not_standing(self):
+        from patterns import own_words
+        for s in ("? answer first", "okey, just answer for now", "answer only for now"):
+            self.assertEqual(own_words([(s, 0)], []), [], s)
+        for s in ("don't implement yet, answer first", "but don't push it yet"):
+            self.assertEqual(own_words([(s, 0)], []), [s], s)
+
+    def test_pasted_blocks_are_stripped(self):
+        from patterns import PASTED, constraints_in
+        text = 'check this <pasted_content id="1">\ndo not touch prod\n</pasted_content id="1"> but don\'t push it yet'
+        got = constraints_in(PASTED.sub(" [pasted text] ", text))
+        self.assertEqual(got, ["check this  [pasted text]  but don't push it yet"])
+        self.assertNotIn("prod", PASTED.sub(" ", '<pasted_content id="1"> never closed, do not touch prod'))
+
+
 class HandoffNoSave(unittest.TestCase):
     """write_handoff.py skips a session whose user said not to keep it (2026-10-07: a chat that said "don't save this
     chat to memory" was stored as an auto handoff note anyway)."""

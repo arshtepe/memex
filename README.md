@@ -5,7 +5,8 @@
 Long-term memory for AI coding agents. It remembers how you like to work, what went wrong before, and what is true
 about your machines and projects, and it brings the right pieces into every new session. It runs on your own
 computer, macOS or Windows, and two computers can share one memory. It works with Claude Code directly, and through
-[loom](https://github.com/arshtepe/loom), the entry point for coding agents, also with OpenAI Codex and GitHub Copilot.
+[loom](https://github.com/arshtepe/loom), the entry point for coding agents, also with OpenAI Codex, GitHub Copilot
+and Google Antigravity.
 
 ## Get started
 

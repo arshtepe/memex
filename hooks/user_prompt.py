@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""UserPromptSubmit hook, two jobs, both cheap and usually silent.
+"""UserPromptSubmit hook: cheap and usually silent.
 
-1. Guardrails: when the prompt is about to do something risky, or names a repo this session did not
-   start in, inject the few memories that bear on it. Session-start injection is long gone by prompt 100.
-2. Constraint capture: a sentence like "don't run it", "read-only", "answer first", "use the checkout at
-   X" is stored verbatim as a short-lived note, because compaction drops exactly these first.
+Guardrails: when the prompt is about to do something risky, or names a repo this session did not start in,
+inject the few memories that bear on it. Session-start injection is long gone by prompt 100.
+
+It no longer stores constraint-like sentences as notes (removed 2026-12-18). The reason for that capture,
+"compaction drops exactly these first", did not hold: compaction summaries kept 94% of typed constraints, and
+of 22 lines the capture showed a session again after its compaction, 21 were in the summary already. Meanwhile
+the notes reached other sessions in the repo 111 times against 16 for their own session, relayed messages from
+other sessions included. A session's own constraints still travel through the compaction summary and its
+handoff note (write_handoff.py), which only that session is shown.
 """
 from __future__ import annotations  # hooks may run under macOS system python 3.9
 
@@ -23,7 +28,7 @@ except (AttributeError, ValueError):
     pass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from patterns import RISK, constraints_in  # noqa: E402
+from patterns import RISK  # noqa: E402
 import budget  # noqa: E402  an oversized block reaches the model as a 2KB preview, so print what fits
 from scopes import dirs_in, mentioned_scopes, org_for, repo_for, work_roots  # noqa: E402
 import server_auth  # noqa: E402  adds this device's token to memory-server requests
@@ -100,6 +105,16 @@ def drop_seen(block: str, path: str) -> str:
     except OSError:
         pass
     return "\n\n".join(kept_sections)
+
+
+def shown_ids(path: str) -> list[str]:
+    """8-char ids drop_seen would drop, oldest first. The work selector is told them, so it does not spend its picks on
+    memories this hook then throws away. Only these, not known_ids: a rule the start block printed shortened may still
+    be picked once and arrive in full, and compaction clears this file."""
+    try:
+        return list(dict.fromkeys(i[:8] for i in open(path).read().split()))
+    except OSError:
+        return []
 
 
 FULL_ID = re.compile(r"\[([0-9a-f]{8})-[0-9a-f]{4}-")
@@ -244,21 +259,6 @@ def post(path: str, body: dict, timeout: float = 5.0) -> str:
         return r.read().decode()
 
 
-def capture_enabled() -> bool:
-    """Constraint capture is on unless this machine's config/hooks.json says {"constraint_capture": false} or the
-    environment sets MEMEX_CONSTRAINT_CAPTURE=0. Off is a trial on one user's machines (2026-12-16): compaction
-    summaries were found to keep 94% of typed constraints, and captured notes reach other sessions."""
-    env = os.environ.get("MEMEX_CONSTRAINT_CAPTURE")
-    if env is not None:
-        return env.strip().lower() not in ("0", "false", "off", "no")
-    try:
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "hooks.json")
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh).get("constraint_capture", True) is not False
-    except (OSError, ValueError, AttributeError):
-        return True
-
-
 def prompt_source(text: str) -> str:
     """Where a prompt came from, as a label for the diagnostic log (diag.py): never the text itself."""
     t = (text or "").lstrip()
@@ -316,6 +316,7 @@ if __name__ == "__main__":
                                    # copilot, codex: no memory-picker agent there, so no ask to spawn one
                                    "client": os.environ.get("MEMEX_CLIENT") or "claude-code",
                                    "seen": known_ids(payload.get("transcript_path") or "", seen_path(sess)),
+                                   "given": shown_ids(seen_path(sess)),
                                    "account": run.rec.get("account"),
                                    "presence": {**{k: WHERE.get(k) for k in ("root", "branch", "cwd")},
                                                 "account": run.rec.get("account")},
@@ -350,17 +351,4 @@ if __name__ == "__main__":
     else:
         run.set(decision="skipped_short")
 
-    # 2. constraint capture (silent); a machine can turn it off in config/hooks.json (untracked)
-    hits = constraints_in(text) if capture_enabled() else []
-    if hits:
-        try:
-            # filed where the work is, not where the terminal opened (WHERE is set by session_context above)
-            root = WHERE.get("root") or ""
-            note_scope = f"{repo_for(root)},{org_for(root)}" if root else scope
-            post("/note", {"scope": note_scope, "constraints": hits, "ttl_days": 1,
-                           "tags": ["constraint", "auto"], "text": "",
-                           "session_id": sess, "hook": "user_prompt"})
-            run.set(constraints_captured=len(hits), capture_source=prompt_source(text))
-        except Exception as e:
-            run.set(constraint_error=f"{type(e).__name__}: {e}"[:200])
     run.done()

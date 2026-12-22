@@ -42,11 +42,11 @@ ERRORS = frozenset({"error", "selector_error", "prompt_error", "constraint_error
                     "presence_error"})
 IDS = frozenset({"id", "note_id", "ids", "ids_returned", "ids_deduped", "injected_ids", "picked_raw",
                  "outage_shortlist", "fallback_dropped", "dropped_kind_ids", "feedback_followed", "feedback_missed",
-                 "feedback_unknown_ids", "rule_memories", "asked", "pending", "note_ids", "near_not_refused"})
+                 "feedback_unknown_ids", "rule_memories", "asked", "pending", "note_ids", "near_not_refused", "own_handoff"})
 HASHED = {"session": "s", "session_from": "s", "account": "acct", "device": "dev", "domain": "dom",
           "caller_index_domain": "dom"}
 HEAD_ONLY = frozenset({"phase", "provenance"})  # "push:<repo>" -> "push", "verified:<source>" -> "verified"
-SCOPES = frozenset({"scope", "scopes", "cross_scope", "extra_scopes"})
+SCOPES = frozenset({"scope", "scopes", "cross_scope", "extra_scopes", "own_handoff_scope"})
 # Labels that some callers fill with their own words (a job's purpose, a job's source): only known values pass.
 ENUMS = {
     "purpose": frozenset({"phase", "prompt", "recall", "warm", "index", "judge", "enrich", "review", "check"}),

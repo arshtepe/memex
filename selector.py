@@ -244,6 +244,10 @@ BACKGROUND = {"phase"}     # lookups no session waits on: their failures must no
 # box itself while the peer answers, and calls the box directly only when the peer cannot be reached.
 VIA = os.environ.get("LESSONS_SELECTOR_VIA", "").strip()
 VIA_RETRY_S = float(os.environ.get("LESSONS_SELECTOR_VIA_RETRY", "60"))   # after a failed peer, go direct this long
+# ... doubling with each failure in a row, up to VIA_RETRY_MAX_S. A flat 60 s cost nearly every prompt the whole peer
+# timeout while the peer was away: 2026-12-18, prompts came more than 60 s apart, so 10 of 10 waited 14 s on a peer
+# that was unreachable.
+VIA_RETRY_MAX_S = float(os.environ.get("LESSONS_SELECTOR_VIA_RETRY_MAX", "900"))
 _remote = None                  # set_remote(fn): fn(body) -> {"ids": [...] or None}; raises when the peer is unreachable
 _via = {"ok": 0, "failed": 0, "last_error": "", "down_until": 0.0, "undecided_until": 0.0, "streak": 0, "inflight": 0}
 _via_lock = threading.Lock()
@@ -334,14 +338,28 @@ def _learn_ratio(chars: int, prompt_tokens) -> None:
         _ctx["ratio"] = max(2.0, min(6.0, chars / prompt_tokens))
 
 
-def set_remote(fn) -> None:
-    global _remote
-    _remote = fn
+_peer_up = None                 # set_remote(fn, up=fn): () -> False while the sync loop cannot reach the peer
+
+
+def set_remote(fn, up=None) -> None:
+    """fn(body) asks the peer to select. up(), when given, is the sync loop's view of that peer: it reaches the peer
+    over the same transport every SYNC_EVERY seconds in the background (retrying with a growing wait), so while it
+    says the peer is away no prompt spends its time finding that out again."""
+    global _remote, _peer_up
+    _remote, _peer_up = fn, up
+
+
+def peer_reachable() -> bool:
+    try:
+        return _peer_up is None or bool(_peer_up())
+    except Exception:  # noqa: BLE001  no opinion is not a reason to stop delegating
+        return True
 
 
 def delegating() -> bool:
-    """True while selection goes to the VIA peer; False with no peer, or for a while after the peer failed."""
-    return bool(VIA and _remote) and time.time() >= _via["down_until"]
+    """True while selection goes to the VIA peer; False with no peer, for a while after the peer failed, or while
+    the sync loop cannot reach it."""
+    return bool(VIA and _remote) and time.time() >= _via["down_until"] and peer_reachable()
 
 
 def _claim_peer() -> bool:
@@ -369,8 +387,9 @@ def _delegate(situation: str, limit: int | None, context: str | None, timeout: f
         r = _remote({"situation": situation, "limit": limit, "context": context, "timeout": timeout, "kind": kind,
                      "purpose": purpose})
     except Exception as e:  # noqa: BLE001
-        _via.update(failed=_via["failed"] + 1, last_error=f"{type(e).__name__}: {e}"[:200],
-                    down_until=time.time() + VIA_RETRY_S, streak=_via["streak"] + 1)
+        streak = _via["streak"] + 1
+        _via.update(failed=_via["failed"] + 1, last_error=f"{type(e).__name__}: {e}"[:200], streak=streak,
+                    down_until=time.time() + min(VIA_RETRY_MAX_S, VIA_RETRY_S * 2 ** min(streak - 1, 10)))
         if events:
             events.emit("selector.via", ok=False, peer=VIA, purpose=purpose, error=_via["last_error"], fallback="direct",
                         ms=round((time.perf_counter() - t0) * 1000))
@@ -927,7 +946,14 @@ def vague(task: str) -> bool:
     return len(words) <= 3 or bool(VAGUE.search(task))
 
 
-def user_message(task: str, context: str | None = None, kind: str | None = None) -> str:
+# Tell a domain's own model which memories the session was already shown. Measured 2026-12-15..22 on the work model:
+# 207 of 508 prompts printed nothing, because every pick was one the prompt hook then dropped as already shown, and
+# 74% of answers filled all 3 slots. In the user turn, not the system prompt: the cached index prefix stays the same.
+GIVEN = os.environ.get("LESSONS_SELECTOR_GIVEN", "1").strip().lower() not in ("", "0", "false", "no")
+GIVEN_MAX = 150                 # newest kept; 8 characters each
+
+
+def user_message(task: str, context: str | None = None, kind: str | None = None, given: list[str] | None = None) -> str:
     """The user turn. Imported by eval/run_eval.py: the eval scored a system nobody ran twice already, once
     through a copied prompt and once through a copied index builder."""
     ctx = context.strip()[:1800] if context and context.strip() else ""
@@ -942,19 +968,24 @@ def user_message(task: str, context: str | None = None, kind: str | None = None)
             msg += f"\n\nCONTEXT (only to resolve what the TASK refers to):\n{ctx}"
     if kind:
         msg += f"\n\nONLY memories of kind: {kind}"
+    if given:
+        msg += ("\n\nALREADY SHOWN to this session, never pick these again; pick others only if they fit the TASK as well, "
+                "otherwise answer NONE: " + ", ".join(given))
     return msg
 
 
 def select(situation: str, scopes: list[str], loader, limit: int | None = None, context: str | None = None,
            timeout: float | None = None, kind: str | None = None, purpose: str = "recall",
-           delegate: bool = True, domain: str | None = None, domain_loader=None) -> list[str] | None:
+           delegate: bool = True, domain: str | None = None, domain_loader=None,
+           given: list[str] | None = None) -> list[str] | None:
     """Return chosen 8-char id prefixes, [] for 'nothing relevant', or None meaning 'could not decide',
     which the caller must treat as a signal to fall back to cosine. The distinction matters: [] is an
     answer, None is an outage.
 
     `domain` is the calling session's domain (scopes.json). When the shared chain cannot decide and that domain has
     models of its own (`domains` in the model list), they answer instead, from an index of that domain's and global
-    memories only (`domain_loader`), so other projects' memories never reach that domain's API."""
+    memories only (`domain_loader`), so other projects' memories never reach that domain's API. `given`: ids the
+    session was already shown, oldest first; the domain's model is told to leave them out, and they are dropped."""
     t0 = time.time()
     out = _select_shared(situation, scopes, loader, limit, context, timeout, kind, purpose, delegate)
     if out is not None or not ENABLED or not situation.strip() or not domain or not DOMAIN_MODELS.get(domain) \
@@ -962,7 +993,7 @@ def select(situation: str, scopes: list[str], loader, limit: int | None = None, 
         return out
     left = (timeout or TIMEOUT) - (time.time() - t0)
     return _select_domain(domain, situation, domain_loader or loader, limit, context, max(DOMAIN_MIN_S, left), kind,
-                          purpose)
+                          purpose, given)
 
 
 def _parse_ids(text: str, limit: int | None) -> list[str] | None:
@@ -1008,11 +1039,13 @@ def _domain_system(domain: str, loader) -> str | None:
     return text
 
 
-def _select_domain(domain: str, situation: str, loader, limit, context, timeout: float, kind, purpose):
+def _select_domain(domain: str, situation: str, loader, limit, context, timeout: float, kind, purpose, given=None):
     system = _domain_system(domain, loader)
     if not system:
         return None
-    umsg = user_message(situation, context, kind)
+    # only ids this index holds: the rest mean nothing to the model
+    given = [i for i in dict.fromkeys(str(x)[:8] for x in given or []) if i in system][-GIVEN_MAX:] if GIVEN else []
+    umsg = user_message(situation, context, kind, given)
     t0 = time.perf_counter()
     for m in DOMAIN_MODELS.get(domain) or []:
         br = _dom_breaker.setdefault(m["name"], {"fails": 0, "open_until": 0.0, "last_error": ""})
@@ -1045,8 +1078,10 @@ def _select_domain(domain: str, situation: str, loader, limit, context, timeout:
                             raw=" ".join(d["text"].split())[:120], ms=round((time.perf_counter() - t0) * 1000))
             continue
         br.update(fails=0, open_until=0.0, last_error="")
+        repeated = [i for i in out if i in given]           # told not to, but a repeat is dropped either way
+        out = [i for i in out if i not in given]
         if events:
-            events.emit("selector.call", ok=True, domain=domain, model=d["model"], provider=m["provider"],
+            events.emit("selector.call", ok=True, domain=domain, given=len(given), repeated=len(repeated), model=d["model"], provider=m["provider"],
                         model_name=m["name"], purpose=purpose, kind=kind, context_chars=len(context or ""),
                         user_msg=umsg, index_sha1=_dom_cache.get(domain, {}).get("sha1"),
                         ms=round((time.perf_counter() - t0) * 1000), prompt_tokens=d["prompt_tokens"],

@@ -32,6 +32,8 @@ from mem0 import Memory
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
+import embedfmt
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("lessons")
 
@@ -47,6 +49,9 @@ LOCAL_DEVICE = os.environ.get("LESSONS_DEVICE_NAME", "this-mac")
 COLLECTION = os.environ.get("LESSONS_COLLECTION", "lessons")   # the test server uses its own
 PORT = int(os.environ.get("PORT", "8765"))
 EMBED_DIMS = int(os.environ.get("EMBED_DIMS", "768"))
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
+# Score thresholds below are properties of the model's score scale; EmbeddingGemma gets its own, refitted values.
+FRAMED = embedfmt.framed(EMBED_MODEL)
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://ollama:11434")
 
 CONFIG = {
@@ -65,7 +70,7 @@ CONFIG = {
     "embedder": {
         "provider": "ollama",
         "config": {
-            "model": os.environ.get("EMBED_MODEL", "nomic-embed-text"),
+            "model": EMBED_MODEL,
             "embedding_dims": EMBED_DIMS,
             "ollama_base_url": OLLAMA_URL,
         },
@@ -79,6 +84,7 @@ CONFIG = {
 }
 
 _real_memory = Memory.from_config(CONFIG)
+embedfmt.wrap(_real_memory.embedding_model, EMBED_MODEL)   # task prefixes + title for EmbeddingGemma
 log.info("mem0 ready (user=%s, dims=%d)", USER, EMBED_DIMS)
 import memory_sync  # noqa: E402
 
@@ -206,6 +212,22 @@ PROMPT_FALLBACK_MAX = 5
 # its own: sessions act on it ~8% of the time (543 shown, 81 followed by a fetch of a listed id, 36 of those
 # coincidental).
 STRICT_MIN_SCORE = RECALL_MIN_SCORE
+# Everything above is on nomic's score scale. EmbeddingGemma (embedfmt.framed) scores higher and closer together, so
+# each number was refitted on 2026-12-16 to do the same job on its scale, from the live store (1,301 active memories,
+# 389 supersede pairs) and 260 real queries (130 prompts, 130 situations):
+#   NEAR_SCORE 0.80 -> 0.79 and the 0.72 lint check: the same number of memory pairs score above it (5,380; 64,828)
+#   DUPLICATE_SCORE 0.94 -> 0.92: nomic's highest distinct pair (0.901) maps to 0.886; 97% of rewrites clear 0.94
+#     under nomic and 0.911 under Gemma; the five same-scope pairs nomic would refuse are the five Gemma's top
+#     (0.921 to 0.997)
+#   RECALL_MIN_SCORE 0.55 -> 0.69: 90% of prompts had a hit above 0.55 under nomic, 92% above 0.69 under Gemma
+#   PROMPT_FALLBACK_GAP 0.07 -> 0.035 and RECALL_MAX_GAP 0.10 -> 0.12: the same mean number of items delivered
+#     on prompts (4.05 vs 4.06) and on situations (13.1 vs 13.0)
+#   PICKER_NEW_SCORE 0.6 -> 0.72 (below): the same number of top-5 prompt hits above it (407)
+# Matching rates keeps behaviour as it was; it does not tune anything for the better.
+if FRAMED:
+    DUPLICATE_SCORE, NEAR_SCORE = 0.92, 0.79
+    RECALL_MIN_SCORE = STRICT_MIN_SCORE = 0.69
+    RECALL_MAX_GAP, PROMPT_FALLBACK_GAP = 0.12, 0.035
 
 # ---- garbage collection ------------------------------------------------------
 # A stale memory is worse than no memory: it is confidently wrong about a world that moved on.
@@ -238,7 +260,7 @@ FIELDS = ("kind", "scope", "tags", "trigger", "rule", "evidence", "verify", "pro
           "created_at", "last_verified_at", "expires_at", "updated_at",
           "judged", "judge_helped", "judge_noise", "judge_contradicted", "needs_review", "pinned",
           "times_unused", "judge_misfit", "judge_checked", "on", "on_mode", "load", "category", "skill",
-          "ages", "breaks_when", "when_ok", "ages_source", "said")
+          "ages", "breaks_when", "when_ok", "ages_source", "said", "session")
 
 # ---- secret redaction (auto-written notes carry raw prompt text): redaction.py, shared with loom ------------
 from redaction import redact  # noqa: E402
@@ -788,7 +810,7 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
               verify: str = "", force: bool = False, expires_at: str | None = None,
               provenance: str = "observed", wrong_prior: str = "", status: str = "active",
               category: str | None = None, ages: str | None = None, breaks_when: str = "",
-              ages_source: str | None = None, said: str = "") -> dict | list[dict]:
+              ages_source: str | None = None, said: str = "", session: str = "") -> dict | list[dict]:
     if kind not in KINDS:
         raise ValueError(f"kind must be one of: {', '.join(KINDS)}")
     category = check_category(category, canonical_scope(scope))
@@ -832,6 +854,8 @@ def do_record(kind: str, trigger: str, rule: str, evidence: str, scope: str, tag
         # Without this a defaulted class looks decided and never reaches the hygiene worklist.
         "ages_source": ages_source or ("session" if ages else "kind"),
     }
+    if session:
+        md["session"] = session[:64]      # the session a hook wrote this note for: see note_shown_to
     res = memory.add([{"role": "user", "content": memory_text(kind, trigger, rule)}],
                      user_id=USER, metadata=md, infer=False)
     results = res.get("results") or []
@@ -869,14 +893,15 @@ def note_body(text: str, constraints: list[str], decisions: list[str], artifacts
 
 def do_note(text: str, scope: str, ttl_days: int, tags: list[str], constraints: list[str] | None = None,
             decisions: list[str] | None = None, artifacts: list[str] | None = None, next_step: str = "",
-            category: str | None = None) -> dict:
+            category: str | None = None, session: str = "") -> dict:
     body = note_body(text, constraints or [], decisions or [], artifacts or [], next_step)
     if not body.strip():
         raise ValueError("empty note")
     # Identical auto-written notes (same session re-firing a hook) are collapsed rather than duplicated.
     digest = hashlib.sha1(body.encode()).hexdigest()[:12]
     for existing in all_lessons([scope], "active", "note"):
-        if hashlib.sha1(str(existing["rule"]).encode()).hexdigest()[:12] == digest:
+        if (hashlib.sha1(str(existing["rule"]).encode()).hexdigest()[:12] == digest
+                and (existing.get("session") or "")[:12] == (session or "")[:12]):
             events.note(written=False, reason="identical_note", id=existing["id"][:8], scope=scope)
             return existing
     exp = (now_dt() + dt.timedelta(days=max(1, ttl_days))).isoformat(timespec="seconds")
@@ -885,7 +910,22 @@ def do_note(text: str, scope: str, ttl_days: int, tags: list[str], constraints: 
     gist = " ".join(re.sub(r"\s+", " ", body).split()[:14])
     trigger = f"Recent work in {scope} around {now()[:10]}: {gist}"
     return do_record("note", trigger, body, "", scope, tags, "", force=True, expires_at=exp,
-                     provenance="observed", category=category)
+                     provenance="observed", category=category, session=session)
+
+
+def note_shown_to(l: dict, session: str) -> bool:
+    """A note a hook wrote on its own (tag `auto`: the compaction / session-end handoff) is shown only to the session
+    it was written for, when that session resumes or compacts. A note someone saved on purpose (note_record, /note)
+    is shown to every session in its scope.
+
+    Measured 2026-12-18 over every session start in one user's transcripts: handoffs reached 237 other sessions against
+    30 of their own and carried 251 constraint lines plus 1,042 lines of recent prompts there; other sessions reused
+    a detail from one in 4 of 237 cases (2%), the writing session in 6 of 30 (20%). An auto note with no session
+    (written before 2026-12-18) has no owner to match and is shown to nobody; it expires within two days."""
+    if not is_auto_note(l):
+        return True
+    mine = (l.get("session") or "")[:12]
+    return bool(mine) and mine == (session or "")[:12]
 
 
 def cosine_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
@@ -930,7 +970,8 @@ def do_recall(*args, **kwargs) -> list[dict]:
 def _do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
               min_score: float = RECALL_MIN_SCORE, count: bool = True, timeout: float | None = None,
               cosine_fallback: bool = True, purpose: str = "recall", context: str | None = None,
-              outage: dict | None = None, fallback: tuple[int, float] | None = None) -> list[dict]:
+              outage: dict | None = None, fallback: tuple[int, float] | None = None,
+              given: list[str] | None = None) -> list[dict]:
     """Ask the selector model which memories bear on this situation; fall back to cosine if it cannot
     answer. A `kind` filter always goes to cosine: the selector's index deliberately excludes notes and
     is not built per kind.
@@ -953,7 +994,7 @@ def _do_recall(situation: str, scopes: list[str], limit: int, kind: str | None,
     dom = REQ_DOMAIN.get() or None
     picked = selector.select(redact(situation), scopes, lambda: all_lessons(None, "active", None), limit,
                              context=redact(context) if context else None, timeout=timeout, kind=kind,
-                             purpose=purpose, domain=dom,
+                             purpose=purpose, domain=dom, given=given,
                              domain_loader=(lambda: domain_filter(all_lessons(None, "active", None), dom)) if dom else None)
     if picked is None:
         err = selector.index_status()["last_error"]
@@ -1837,7 +1878,7 @@ def lessons_review_done(batch_id: str) -> str:
 # These handlers run on the event loop, so anything slow goes through asyncio.to_thread (which carries the event
 # span along). Before that, one 10s selector call on /prompt held up every /lock/check behind it: on 2026-09-10 the
 # path guard of a live session gave up after 2.5s and let a Bash command through unchecked.
-def startup_selection(scopes: list[str]) -> dict:
+def startup_selection(scopes: list[str], session: str = "") -> dict:
     """What session start loads for these scopes: {"pinned": [...], "kinds": {kind: (rows shown, number available)}}.
     Shared by /context and by the outage index, which lists only what a session was not already given."""
     specific = [s for s in scopes if s != "global"]
@@ -1861,12 +1902,80 @@ def startup_selection(scopes: list[str]) -> dict:
         index += [l for l in rows if not l.get("on") and one_line(l)]
         rows = [l for l in rows if not l.get("on") and not one_line(l)]
         if kind == "note":
+            # the session's own handoff gets its own section (own_handoff below), not a place in this list
+            rows = [l for l in rows if note_shown_to(l, session) and not is_auto_note(l)]
             rows.sort(key=lambda l: l["created_at"] or "", reverse=True)
         else:
             rows.sort(key=lambda l: (specific.index(l["scope"]) if l["scope"] in specific else 99, -l["confidence"]))
         kinds[kind] = (rows[:cap], len(rows))
     index.sort(key=lambda l: (specific.index(l["scope"]) if l["scope"] in specific else 99, -l["confidence"]))
-    return {"pinned": pinned, "kinds": kinds, "index": index, "actions": actions}
+    return {"pinned": pinned, "kinds": kinds, "index": index, "actions": actions, "own": own_handoff(session)}
+
+
+def is_auto_note(l: dict) -> bool:
+    tags = l.get("tags") or []
+    tags = tags if isinstance(tags, list) else str(tags).split(",")
+    return "auto" in [str(t).strip() for t in tags]
+
+
+def own_handoff(session: str) -> dict | None:
+    """The newest live handoff this session wrote, from ANY scope. A handoff is filed under the project the session
+    worked in, and session start loads the folder it was opened in: on 2026-12-21 a session opened in mobile-app that
+    worked in memex wrote both its handoffs to repo:lessons-mem0, so neither came back after its compactions."""
+    mine = (session or "")[:12]
+    if not mine:
+        return None
+    rows = [l for l in all_lessons(None, "active", "note")
+            if is_auto_note(l) and (l.get("session") or "")[:12] == mine]
+    return max(rows, key=lambda l: l["created_at"] or "") if rows else None
+
+
+# The hook (hooks/session_start.py) splits this section off and prints it after trimming the rest to its budget, so it
+# is never the part that gets cut: on 2026-12-21 a compacted session's own handoff came back from the server
+# and was dropped whole by the 7,000-byte trim. Keep the title in step with budget.OWN_HANDOFF.
+OWN_HANDOFF_TITLE = "## Your own handoff from before this compaction"
+OWN_HANDOFF_MAX = 1200      # bytes; whole start blocks up to 9,320 chars arrived unpersisted (2026-12-17), today ~7,400
+OWN_HANDOFF_ORDER = ("CONSTRAINTS IN FORCE", "NEXT", "DECIDED", "ARTIFACTS", "LAST REPORT", "RECENT ASKS")
+
+
+def own_handoff_block(l: dict, limit: int = OWN_HANDOFF_MAX) -> str:
+    """The handoff, most useful part first, cut to `limit` bytes by whole lines. The compaction summary already
+    carries most of the session, so what earns the room is what it tends to lose: the user's standing instructions
+    (CONSTRAINTS), the next step, and the last report; the recent asks come last and are cut first."""
+    parts: dict[str, list[str]] = {}
+    lead, cur = [], None
+    for line in str(l["rule"]).splitlines():
+        label = next((x for x in OWN_HANDOFF_ORDER if line.startswith(x + ":")), None)
+        if label:
+            cur = label
+            rest = line[len(label) + 1:].strip()
+            parts[cur] = [rest] if rest else []
+        elif cur:
+            parts[cur].append(line.strip())
+        elif line.strip():
+            lead.append(line.strip())
+    if "RECENT ASKS" in parts:          # newest first, so the cap below drops the oldest
+        parts["RECENT ASKS"] = [x for x in parts["RECENT ASKS"] if x][-3:][::-1]
+    if parts.get("LAST REPORT"):
+        parts["LAST REPORT"] = [" ".join(parts["LAST REPORT"])[:300]]
+    head = (f"{OWN_HANDOFF_TITLE}\n\nWritten by this session at {str(l['created_at'])[:16].replace('T', ' ')} UTC "
+            f"(`{l['id'][:8]}`, {l['scope']}). " + " ".join(lead)[:160]).rstrip()
+    lines = [head]
+    for label in OWN_HANDOFF_ORDER:
+        items = [x for x in parts.get(label, []) if x]
+        if not items:
+            continue
+        if label == "LAST REPORT":
+            lines.append(f"{label}: {items[0]}")
+        else:
+            lines.append(label + (" (newest first):" if label == "RECENT ASKS" else ":"))
+            lines += [f"  {x if x.startswith('- ') else '- ' + x}" for x in items]
+    out = []
+    for line in lines:
+        if len("\n".join(out + [line]).encode()) > limit:
+            break
+        out.append(line)
+    return "\n".join(out)
 
 
 def _context(request: Request) -> Response:
@@ -1890,7 +1999,8 @@ def _context(request: Request) -> Response:
             f"`repo:monorepo,org:acme`. Pass `scope=\"all\"` to search every project at once.\n"
             f"- `lesson_record` / `note_record` take ONE scope: the project the memory is about. A list is "
             f"accepted and the most specific entry wins.\n"
-            + (f"- Other projects in the store: {', '.join(others)}\n" if others else "")
+            # a count, not ~600 bytes of names: with the quotes budget.condense drops, 8 rules fit instead of 5 (2026-12-22)
+            + (f"- {len(others)} other project scopes are in the store, named `repo:<name>` or `dir:<folder>`.\n" if others else "")
             + (f"- **{n_find} findings for these scopes are stored but deliberately NOT loaded below.** A "
                f"finding is how a specific system actually behaves (a flag's real semantics, a bug, a "
                f"config quirk). It is only useful when you are in that code, so it is not worth context "
@@ -1899,7 +2009,7 @@ def _context(request: Request) -> Response:
                f"is how the same bug gets rediscovered.\n" if n_find else "")
             + f"\n{GUIDANCE}\n")
     sections = []
-    sel = startup_selection(scopes)
+    sel = startup_selection(scopes, request.query_params.get("session") or "")
     pinned = sel["pinned"]
     if pinned:
         sections.append("## Always, before anything else\n\n" + "\n\n".join(fmt(l, brief=True) for l in pinned))
@@ -1928,6 +2038,9 @@ def _context(request: Request) -> Response:
     if sel["actions"]:
         sections.append(f"_{sel['actions']} more rules arrive with the action they are about (a push, a gcloud call, the "
                         f"first edit in a repo): the path guard shows each one once, at that moment._")
+    if sel["own"]:
+        sections.append(own_handoff_block(sel["own"]))       # last: the hook lifts it out before trimming
+        events.note(own_handoff=sel["own"]["id"][:8], own_handoff_scope=sel["own"]["scope"])
     events.note(index_lines=len(sel["index"]) or None, action_rules=sel["actions"] or None)
     events.note(scopes=scopes, findings_not_loaded=n_find)
     if not sections:
@@ -2101,7 +2214,7 @@ PICKER_EVERY_S = float(os.environ.get("LESSONS_PICKER_EVERY_S", "0"))
 # The embedding test cannot see what the picker finds below PICKER_NEW_SCORE. LESSONS_PICKER_NOVELTY=1 turns it on.
 PICKER_NOVELTY = os.environ.get("LESSONS_PICKER_NOVELTY", "0") == "1"
 PICKER_MIN_WORDS = int(os.environ.get("LESSONS_PICKER_MIN_WORDS", "5"))
-PICKER_NEW_SCORE = float(os.environ.get("LESSONS_PICKER_NEW_SCORE", "0.6"))
+PICKER_NEW_SCORE = float(os.environ.get("LESSONS_PICKER_NEW_SCORE", "0.72" if FRAMED else "0.6"))  # see FRAMED
 PICKER_HEADING = "## Memory selector is down: spawn the memory picker before you act"
 # A session that was already running when agents/memory-picker.md was installed does not have the agent type
 # (checked 2026-09-21: "Agent type 'memory-picker' not found"). It used to spawn general-purpose with this file as its
@@ -2267,10 +2380,12 @@ async def _prompt(request: Request) -> Response:
     if text.strip():
         trigger = body.get("trigger") or "risk"      # older hooks send none; treat them as the old gated path
         outage: dict = {}
+        given = body.get("given")                    # ids the prompt hook already printed here and would drop again
         hits = await asyncio.to_thread(do_recall, text, scopes, 3, None, min_score=STRICT_MIN_SCORE, count=False,
                          fallback=(PROMPT_FALLBACK_MAX, PROMPT_FALLBACK_GAP),
                          timeout=selector.PROMPT_TIMEOUT, cosine_fallback=True, purpose="prompt",
-                         context=(body.get("context") or "")[:2000] or None, outage=outage)
+                         context=(body.get("context") or "")[:2000] or None, outage=outage,
+                         given=[str(i)[:8] for i in given[-500:]] if isinstance(given, list) else None)
         events.note(trigger=trigger)
         # Only notes are held back: they are session carry-over, and on 2026-09-09 a 2-day-old handoff note
         # was the top prompt-time match 21 times. This used to pass only preference/lesson/finding, a cosine-era
@@ -2314,16 +2429,23 @@ async def _prompt(request: Request) -> Response:
 
 
 async def _write_note(request: Request) -> Response:
-    """Automatic note writing for the PreCompact / SessionEnd / constraint-capture hooks."""
+    """Automatic note writing for the PreCompact / SessionEnd hooks (write_handoff.py, upgrade_note.py)."""
     body = await request.json()
     try:
+        session = str(body.get("session_id") or "")
+        replaces = body.get("replaces")
+        if not session and replaces:
+            # tools/upgrade_note.py rewrites a handoff without knowing its session: the rewrite keeps the owner
+            try:
+                session = (await asyncio.to_thread(get_lesson, replaces, True) or {}).get("session") or ""
+            except Exception:  # noqa: BLE001
+                session = ""
         l = await asyncio.to_thread(do_note, body.get("text", ""), primary_scope(parse_scopes(body.get("scope"))),
                     int(body.get("ttl_days", 2)), body.get("tags") or ["auto"],
                     body.get("constraints"), body.get("decisions"), body.get("artifacts"),
-                    body.get("next_step", ""), category=body.get("category") or "work")
+                    body.get("next_step", ""), category=body.get("category") or "work", session=session)
         # A raw note written by a hook can be replaced later by a summarised one, without the hook ever
         # having to wait for a model.
-        replaces = body.get("replaces")
         if replaces and replaces != l["id"]:
             try:
                 patch(replaces, status="superseded", superseded_by=l["id"])
@@ -2757,7 +2879,14 @@ memory_sync.setup(mcp, _real_memory, user=USER, collection=COLLECTION, on_change
                   trusted=_trusted, failed=_auth_failed, emit=events.emit,
                   accept=lambda fields: PERSONAL_ENABLED or fields.get("category") != "personal",
                   select=select_for_peer)
-selector.set_remote(_select_via_peer)
+def _peer_up() -> bool:
+    """False while the sync loop's last try at the VIA peer failed and nothing has succeeded since (sync/worker.py)."""
+    from sync import worker
+    st = worker.status["peers"].get(selector.VIA) or {}
+    return not st.get("fails")
+
+
+selector.set_remote(_select_via_peer, up=_peer_up)
 
 
 @mcp.custom_route("/health", methods=["GET"])

@@ -13,7 +13,7 @@ PY="${LESSONS_PY:-$(for p in python3.14 python3.13 python3.12 python3; do comman
 # The full suite first, against the test server built from this same code. --quick skips the slow stages for an
 # urgent fix, never the compile and unit checks.
 if [ "${1:-}" = "--quick" ]; then tests/run.sh fast; else tests/run.sh; fi || { echo "NOT DEPLOYED: tests failed"; exit 1; }
-"$PY" -m py_compile server.py selector.py events.py diag.py redaction.py migrations.py presence.py pathkey.py
+"$PY" -m py_compile server.py selector.py events.py diag.py embedfmt.py redaction.py migrations.py presence.py pathkey.py
 # The memory-picker agent (the outage fallback spawns it) lives in the user's agents dir, not in the image.
 # With the index snapshot inside it (tools/picker_agent.py), so picker spawns share the prompt cache.
 "$PY" tools/picker_agent.py
@@ -23,7 +23,7 @@ if [ "${1:-}" = "--quick" ]; then tests/run.sh fast; else tests/run.sh; fi || { 
 # breaks every session that already holds an MCP connection to this server: on 2026-09-18 the 23:06 restart left a
 # live desktop session unable to call lesson_feedback ("the lessons MCP server is refusing connections"), while
 # sessions started afterwards were fine. The only change that day was in hooks/.
-IMAGE_FILES="server.py selector.py events.py diag.py redaction.py migrations.py presence.py pathkey.py auth.py memory_sync.py config/scopes.example.json \
+IMAGE_FILES="server.py selector.py events.py diag.py embedfmt.py redaction.py migrations.py presence.py pathkey.py auth.py memory_sync.py config/scopes.example.json \
 requirements.txt Dockerfile sync"
 STAMP=".last_image_sha"                      # written after each real rebuild; labels cannot be set after creation
 RUNNING_SHA=$(cat "$STAMP" 2>/dev/null || true)

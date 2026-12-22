@@ -13,7 +13,7 @@ import sys
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from patterns import constraints_in, no_save_requested  # noqa: E402
+from patterns import PASTED, constraints_in, no_save_requested, own_words  # noqa: E402
 from scopes import dirs_in, org_for, repo_for, work_roots  # noqa: E402
 
 NOISE = re.compile(r"<system-reminder>.*?</system-reminder>|<local-command-[^>]*>.*?</local-command-[^>]*>|"
@@ -49,7 +49,7 @@ if not path or not os.path.exists(path):
     sys.exit(0)
 
 import collections  # noqa: E402
-prompts, last_assistant, constraints, no_save = [], "", [], False
+prompts, last_assistant, found, replies, no_save = [], "", [], [], False
 touched = collections.Counter()
 for line in open(path, errors="ignore"):
     try:
@@ -66,16 +66,19 @@ for line in open(path, errors="ignore"):
     else:
         text = c if isinstance(c, str) else ""
     if m.get("type") == "user":
+        text = PASTED.sub(" [pasted text] ", text)          # someone else's words, or the assistant's own
         t = clean(text, 220)
         if not t or t.startswith("<") or t.startswith("This session is being continued"):
             continue
         prompts.append(t)
         no_save = no_save or no_save_requested(text[:4000])
         for s in constraints_in(text[:4000], limit=5):
-            if s not in constraints:
-                constraints.append(s)
+            if s not in [x for x, _ in found]:
+                found.append((s, len(replies)))
     elif m.get("type") == "assistant" and text.strip():
         last_assistant = clean(text, 700)
+        replies.append(text)
+constraints = own_words(found, replies)
 
 # The user said not to keep this chat ("don't save this chat to memory"): no note, whatever else it holds.
 if no_save:
