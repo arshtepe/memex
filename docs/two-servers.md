@@ -85,6 +85,7 @@ Check on both machines: `python3 tools/pair.py status` lists the other one with 
   container (`docker exec -i lessons-mem0-lessons-1 python3 -c "import server; print(server.NEAR_SCORE)"`): compose
   reports "Running" and `/health` answers ok even when it kept the old image. After changing `gate/gate.py`, restart
   the native gate (macOS `launchctl kickstart -k gui/$(id -u)/com.lessons-mem0.gate`; Windows: end the process
-  listening on 127.0.0.1:8765, then `schtasks /Run /TN LessonsGate`).
+  listening on 127.0.0.1:8765; its supervisor starts the new code within seconds, and if the supervisor is gone too, the
+  `LessonsGateCheck` task starts it within 5 minutes).
 - One machine can pick memories for both: if only one has the selector model, set `LESSONS_SELECTOR_VIA=<that peer's
   name>` in the other's `.env`, and it asks its peer to select.

@@ -186,7 +186,8 @@ Check: all commands above succeed.
   regex replace, write) so secrets in the file never reach the conversation.
 - The native gate starts from `tools/gate-native.cmd`, registered as the `LessonsGate` logon task by
   `tools/install_gate.py`. It runs only while the user is logged in, so Docker Desktop must start at login too (the
-  installer sets that).
+  installer sets that). A second task, `LessonsGateCheck`, looks every 5 minutes and starts the gate again when nothing
+  listens on 8765; it writes a `check:` line to `logs/gate-native.log` when it had to.
 - Over ssh (a session on another machine doing the work remotely), `docker compose build` fails on the Windows
   credential helper; build with `docker build -t lessons-mem0-lessons:latest .` instead, then `docker compose up -d
   --force-recreate lessons`. Compose on Windows names things with hyphens (`lessons-mem0-lessons-1`); on macOS it may

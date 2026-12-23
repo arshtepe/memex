@@ -471,6 +471,54 @@ class Installer(unittest.TestCase):
             self.assertIn(k, cmd, "the PC's starter sets the same")
 
 
+class Check(unittest.TestCase):
+    """tools/gate_check.py: starts the gate's task when nothing listens on the port, and only then."""
+
+    def run_check(self, port: int) -> tuple:
+        import importlib.util
+        import tempfile
+        spec = importlib.util.spec_from_file_location("gate_check", os.path.join(os.path.dirname(os.path.dirname(GATE)),
+                                                                                 "tools", "gate_check.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        started: list = []
+        mod.start = lambda task: started.append(task) or "started"
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "gate.log")
+            mod.main(port, "SomeTask", log, gap=0.05)
+            return started, open(log, encoding="utf-8").read() if os.path.exists(log) else ""
+
+    def test_a_missing_gate_is_started_and_logged(self):
+        port = free_port()
+        started, log = self.run_check(port)
+        self.assertEqual(started, ["SomeTask"])
+        self.assertIn(f"nothing listens on 127.0.0.1:{port}", log)
+
+    def test_a_gate_that_is_there_is_left_alone(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen()
+            self.assertEqual(self.run_check(s.getsockname()[1]), ([], ""))
+
+    def test_a_second_supervisor_leaves(self):
+        """The check may start the task while a supervisor lives (its gate is between two starts)."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            gate = load_gate()
+            gate.LOG_FILE = os.path.join(tmp, "gate.log")
+            first = gate.supervisor_lock()
+            self.assertTrue(first)
+            env = dict(os.environ, GATE_SUPERVISE="1", GATE_LOG=gate.LOG_FILE, GATE_LISTEN=str(free_port()),
+                       GATE_LISTEN_HOST="127.0.0.1", GATE_MCP_CACHE="", GATE_RECOVER_DIR="")
+            second = subprocess.run([sys.executable, GATE], env=env, timeout=60)
+            self.assertEqual(second.returncode, 0)
+            self.assertIn("another supervisor is running", open(gate.LOG_FILE).read())
+            first.close()
+            again = gate.supervisor_lock()
+            self.assertTrue(again, "free again once the first one is gone")
+            again.close()
+
+
 @unittest.skipUnless(os.name == "nt", "process priority classes are a Windows thing")
 class Priority(unittest.TestCase):
     """2026-12-23 on the PC: below normal, as Task Scheduler starts it, the gate got no processor time on a busy machine."""

@@ -640,11 +640,36 @@ async def main() -> None:
         log(f"gate ended (active={STATS['active']}, held={STATS['held']})")
 
 
+def supervisor_lock():
+    """The open, locked file that makes this the only supervisor, None when another one holds it. The system lets go of
+    it when the process dies, however it dies. Without a log file (tests) there is nothing to lock."""
+    if not LOG_FILE:
+        return True
+    fh = open(os.path.join(os.path.dirname(LOG_FILE), "gate-native.lock"), "a")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
 def supervise() -> None:
     """GATE_SUPERVISE=1 (the Windows starter, tools/gate-native.cmd): run the gate as a child and start it again whenever
     it exits, as launchd's KeepAlive does on the Mac. A gate that is not listening is the one failure sessions never get
     over: Claude Code does not reconnect after a refused call, so before this a crashed PC gate stayed down until the
-    next logon and every session that called meanwhile lost its memory tools for good."""
+    next logon and every session that called meanwhile lost its memory tools for good. When the supervisor itself goes,
+    tools/gate_check.py starts it again within 5 minutes."""
+    lock = supervisor_lock()
+    if lock is None:
+        log("another supervisor is running: leaving the gate to it")
+        return
     env = {k: v for k, v in os.environ.items() if k != "GATE_SUPERVISE"}
     # Normal priority, said outright: Task Scheduler runs its tasks below normal and children inherit that. With every
     # core busy (2026-12-23) a gate below normal did not get to open its port in 45 s, at normal it took 2.6 s;

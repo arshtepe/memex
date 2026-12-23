@@ -6,7 +6,8 @@ memory container's own gate moves to 127.0.0.1:8764 behind it (GATE_HOST_PORT in
 point: a Docker restart or a reboot never leaves 8765 dark, a session that connects meanwhile gets its tools from the
 copy, and its memory calls wait in the gate until the server is back (see the docstring in gate/gate.py).
 
-The only per-machine part is the starter: a launchd agent on macOS, a logon scheduled task on Windows. Docker Desktop
+The only per-machine part is the starter: a launchd agent on macOS, a logon scheduled task on Windows (plus one that
+checks every 5 minutes that the gate is there; to keep the gate stopped, disable LessonsGateCheck first). Docker Desktop
 must also start at login, since the containers only come back (restart: unless-stopped) once Docker runs; this
 checks that setting and turns it on if it is off.
 
@@ -327,16 +328,24 @@ def install_windows() -> list[str]:
     sh(["schtasks", "/Create", "/TN", "LessonsGate", "/SC", "ONLOGON", "/TR", cmd, "/F"])
     # schtasks cannot set a priority and gives tasks 7, below normal: with every core busy the gate then got no processor
     # time at all (2026-12-23). 5 is normal.
+    # Nor can it clear the default that keeps a task from starting on battery. LessonsGateCheck starts the gate again when
+    # its supervisor is gone (tools/gate_check.py); pythonw, so nothing flashes on the desktop every 5 minutes.
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    sh(["schtasks", "/Create", "/TN", "LessonsGateCheck", "/SC", "MINUTE", "/MO", "5", "/F",
+        "/TR", f'"{pythonw if os.path.exists(pythonw) else "pythonw"}" "{os.path.join(ROOT, "tools", "gate_check.py")}"'])
     sh(["powershell", "-NoProfile", "-Command",
-        "$t = Get-ScheduledTask -TaskName LessonsGate; $t.Settings.Priority = 5; $t | Set-ScheduledTask | Out-Null"])
+        "foreach ($n in 'LessonsGate', 'LessonsGateCheck') { $t = Get-ScheduledTask -TaskName $n; $t.Settings.Priority = 5; "
+        "$t.Settings.DisallowStartIfOnBatteries = $false; $t.Settings.StopIfGoingOnBatteries = $false; "
+        "$t | Set-ScheduledTask | Out-Null }"])
     stamp = gate_stamp(open(cmd).read())
     if gate_current(stamp):
         sh(["docker", "compose", "up", "-d", "gate"])
         return ["scheduled task LessonsGate registered; the gate on 8765 runs this code: left running"]
     sh(["docker", "compose", "up", "-d", "gate"])         # before the native gate stops, not while it is down
-    # every gate process (the supervisor and its child), so the supervisor does not start the old code again
+    # every gate process (the supervisor and its child), so the supervisor does not start the old code again; not this
+    # PowerShell, whose own command line matches too
     sh(["powershell", "-NoProfile", "-Command",
-        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*gate\\gate.py*' } | "
+        "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*gate\\gate.py*' -and $_.ProcessId -ne $PID } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])
     for line in sh(["cmd", "/c", "netstat -ano | findstr LISTENING | findstr 127.0.0.1:8765"]).stdout.splitlines():
         sh(["taskkill", "/PID", line.split()[-1], "/F"])
