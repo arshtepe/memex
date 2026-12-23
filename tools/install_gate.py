@@ -325,6 +325,10 @@ def install_mac() -> list[str]:
 def install_windows() -> list[str]:
     cmd = os.path.join(ROOT, "tools", "gate-native.cmd")
     sh(["schtasks", "/Create", "/TN", "LessonsGate", "/SC", "ONLOGON", "/TR", cmd, "/F"])
+    # schtasks cannot set a priority and gives tasks 7, below normal: with every core busy the gate then got no processor
+    # time at all (2026-12-23). 5 is normal.
+    sh(["powershell", "-NoProfile", "-Command",
+        "$t = Get-ScheduledTask -TaskName LessonsGate; $t.Settings.Priority = 5; $t | Set-ScheduledTask | Out-Null"])
     stamp = gate_stamp(open(cmd).read())
     if gate_current(stamp):
         sh(["docker", "compose", "up", "-d", "gate"])

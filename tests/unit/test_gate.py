@@ -6,6 +6,7 @@ socket client that connects while nothing is listening behind the gate yet.
 import asyncio
 import os
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -30,6 +31,21 @@ def lan_address() -> str:
             return s.getsockname()[0]
     except OSError:
         return ""
+
+
+RESET_ON_CLOSE = struct.pack("hh" if os.name == "nt" else "ii", 1, 0)   # SO_LINGER 0: close() sends a reset
+
+
+def answers(port: int, within: float) -> bool:
+    """Whether something accepts connections on the port, waiting up to `within` seconds for it."""
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return True
+        except OSError:
+            time.sleep(0.1)
+    return False
 
 
 def serve_once(port: int, body: bytes, ready: threading.Event) -> None:
@@ -357,6 +373,85 @@ class HandshakeWhileDown(unittest.TestCase):
             proc.wait(timeout=5)
 
 
+class ReopensItsPort(unittest.TestCase):
+    """2026-12-23 on the PC: a client reset its connection just before it was accepted, asyncio on Windows closed the
+    listening socket, and the gate ran on for eight hours refusing every caller."""
+
+    def test_clients_that_hang_up_before_they_are_accepted_do_not_cost_the_port(self):
+        """The real failure: on Windows this kills the port of a gate without the fix; elsewhere it is harmless."""
+        port, back = free_port(), free_port()
+        env = dict(os.environ, GATE_LISTEN=str(port), GATE_LISTEN_HOST="127.0.0.1", GATE_BACKEND_HOST="127.0.0.1",
+                   GATE_BACKEND_PORT=str(back), GATE_HOLD_SECONDS="1", GATE_LOG="", GATE_MCP_CACHE="", GATE_RECOVER_DIR="")
+        gate = subprocess.Popen([sys.executable, GATE], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (gate.kill(), gate.wait()))
+        self.assertTrue(answers(port, 10), "the gate never started")
+
+        def hang_up():
+            for _ in range(40):
+                with socket.socket() as s:
+                    s.settimeout(3)
+                    try:
+                        s.connect(("127.0.0.1", port))
+                        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, RESET_ON_CLOSE)
+                    except OSError:
+                        pass
+        crowd = [threading.Thread(target=hang_up) for _ in range(8)]
+        for t in crowd:
+            t.start()
+        for t in crowd:
+            t.join()
+        self.assertTrue(answers(port, 5), "the port is gone and the gate did not open it again")
+        self.assertIsNone(gate.poll(), "the gate must survive it, not be restarted: that drops the callers it holds")
+
+    def closed_then(self, report: bool, wait_for_watch: bool = False) -> None:
+        """Close the gate's listening socket under it, as asyncio does, and expect the port back with the connection
+        that was already accepted still served."""
+        gate = load_gate()
+        port, back = free_port(), free_port()
+        gate.LISTEN_HOST, gate.LISTEN_PORT, gate.BACKEND_HOST, gate.BACKEND_PORT = "127.0.0.1", port, "127.0.0.1", back
+        gate.CACHE_FILE = gate.RECOVER_DIR = ""
+        gate.HOLD, gate.WATCH_EVERY = 10, 0.2 if wait_for_watch else 60
+        lines: list = []
+        gate.log = lines.append
+
+        async def backend(r, w):
+            await r.readuntil(b"\r\n\r\n")
+            w.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            await w.drain()
+            w.close()
+
+        async def scenario():
+            running = asyncio.ensure_future(gate.main())
+            await asyncio.sleep(0.2)
+            r, w = await asyncio.open_connection("127.0.0.1", port)      # accepted before the port is lost, and held
+            w.write(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            await w.drain()
+            await asyncio.sleep(0.2)
+            loop = asyncio.get_event_loop()
+            sock = gate._listener["server"].sockets[0]
+            if report:
+                loop.call_exception_handler({"message": "Accept failed on a socket", "socket": sock,
+                                             "exception": OSError("[WinError 64]")})
+            loop._stop_serving(sock._sock)                                # closes the socket; the server is not told
+            for _ in range(50):
+                await asyncio.sleep(0.1)
+                if any("again" in x and x.startswith("listening on") for x in lines):
+                    break
+            self.assertEqual(await loop.run_in_executor(None, gate.listening, "127.0.0.1", port), "ok", lines)
+            srv = await asyncio.start_server(backend, "127.0.0.1", back)
+            self.assertIn(b"200 OK", await asyncio.wait_for(r.read(), 5), "the held caller was dropped")
+            w.close()
+            srv.close()
+            running.cancel()
+        asyncio.run(scenario())
+
+    def test_the_port_is_opened_again_at_once_and_held_callers_keep_their_connection(self):
+        self.closed_then(report=True)
+
+    def test_the_minute_check_opens_a_port_that_closed_without_a_word(self):
+        self.closed_then(report=False, wait_for_watch=True)
+
+
 class Installer(unittest.TestCase):
     """tools/install_gate.py: one layout on every machine; the Mac's launch agent must match the PC's task."""
 
@@ -374,6 +469,44 @@ class Installer(unittest.TestCase):
             cmd = fh.read()
         for k in ("GATE_LISTEN=8765", "GATE_LISTEN_HOST=127.0.0.1", "GATE_BACKEND_PORT=8764", "GATE_MCP_CACHE="):
             self.assertIn(k, cmd, "the PC's starter sets the same")
+
+
+@unittest.skipUnless(os.name == "nt", "process priority classes are a Windows thing")
+class Priority(unittest.TestCase):
+    """2026-12-23 on the PC: below normal, as Task Scheduler starts it, the gate got no processor time on a busy machine."""
+
+    def test_the_starter_brings_the_gate_up_at_normal_priority(self):
+        """The real tools/gate-native.cmd, started below normal like the task, with its own port and folder."""
+        import ctypes
+        import shutil
+        import tempfile
+        root = os.path.dirname(os.path.dirname(GATE))
+        port, tmp = free_port(), tempfile.mkdtemp(prefix="gate-priority-")
+        for d in ("gate", "tools", "logs"):
+            os.mkdir(os.path.join(tmp, d))
+        shutil.copy(GATE, os.path.join(tmp, "gate"))
+        with open(os.path.join(root, "tools", "gate-native.cmd"), encoding="utf-8") as fh:
+            lines = fh.read().replace("GATE_LISTEN=8765", f"GATE_LISTEN={port}").replace(
+                "GATE_BACKEND_PORT=8764", f"GATE_BACKEND_PORT={free_port()}").splitlines()
+        starter = os.path.join(tmp, "tools", "gate-native.cmd")
+        with open(starter, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(x for x in lines if "GATE_RECOVER_DIR" not in x))   # no docker steps from a test
+
+        def clean_up():
+            subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe'\" | Where-Object { $_.CommandLine "
+                            f"-like '*{os.path.basename(tmp)}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}"],
+                           capture_output=True)
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.addCleanup(clean_up)
+        subprocess.run(["cmd", "/c", starter], creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS, timeout=90)
+        self.assertTrue(answers(port, 45), "the gate never started")
+        out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True).stdout
+        pid = next(int(x.split()[4]) for x in out.splitlines() if f"127.0.0.1:{port} " in x and "LISTENING" in x)
+        k = ctypes.windll.kernel32
+        handle = k.OpenProcess(0x1000, False, pid)                       # PROCESS_QUERY_LIMITED_INFORMATION
+        self.addCleanup(k.CloseHandle, handle)
+        self.assertEqual(k.GetPriorityClass(handle), subprocess.NORMAL_PRIORITY_CLASS)
 
 
 @unittest.skipIf(os.name == "nt", "finds the child with pgrep")

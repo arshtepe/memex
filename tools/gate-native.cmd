@@ -14,4 +14,5 @@ set "GATE_RECOVER_DIR=%~dp0.."
 set "GATE_TOKEN_FILE=%USERPROFILE%\.memex\token"
 rem pythonw runs a supervisor that restarts the gate whenever it exits (gate.py supervise())
 set "GATE_SUPERVISE=1"
-start "" pythonw "%~dp0..\gate\gate.py"
+rem /normal: a task made by schtasks alone runs below normal, and on a busy machine that starves the gate
+start "" /normal pythonw "%~dp0..\gate\gate.py"

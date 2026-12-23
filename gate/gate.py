@@ -103,8 +103,14 @@ def log(msg: str) -> None:
 # Instrumentation only (2026-10-13): on the PC the gate's process stayed alive and kept logging recovery while its own
 # port refused connections (a fresh gate bound 8765 at 20:17:23 without a conflict), and nothing said why. These
 # counters, the self-probe in watch(), the asyncio exception handler and the child's stderr file are there to show
-# what happens next time. None of them changes how the gate behaves.
+# what happens next time.
 STATS = {"active": 0, "held": 0, "handled": 0, "errors": 0}
+# They showed it on 2026-12-23. When a client resets its connection just before it is accepted, asyncio on Windows
+# (proactor_events._start_serving) logs "Accept failed on a socket" (WinError 64) and closes the LISTENING socket. The
+# server object still says is_serving(), so the process lived on for eight hours and refused every caller. "lost" is set
+# when that happens, and serve() opens the port again; connections already accepted are not touched.
+_listener: dict = {"server": None, "lost": None}
+WATCH_EVERY = 60.0
 
 
 async def connect_backend():
@@ -449,21 +455,34 @@ def listening(host: str, port: int) -> str:
         return type(e).__name__
 
 
-async def watch(server) -> None:
-    """Instrumentation: once a minute, check that this gate's own port still accepts connections, and log the counters
-    when that changes and every 10 minutes."""
+def port_lost(why: str) -> None:
+    """The listening socket is gone: have serve() open it again."""
+    lost = _listener["lost"]
+    if lost is not None and not lost.is_set():
+        log(f"{why}: opening {LISTEN_HOST}:{LISTEN_PORT} again")
+        lost.set()
+
+
+async def watch() -> None:
+    """Once a minute, check that this gate's own port still accepts connections, and log the counters when that changes
+    and every 10 minutes. A listening socket found closed is opened again, whatever closed it. A refusal alone is only
+    logged: Windows also refuses when the queue of a healthy socket is full."""
     loop = asyncio.get_event_loop()
     last, n = None, 0
     while True:
-        await asyncio.sleep(60)
+        await asyncio.sleep(WATCH_EVERY)
         n += 1
         own = await loop.run_in_executor(None, listening, LISTEN_HOST, LISTEN_PORT)
-        line = (f"own port {LISTEN_HOST}:{LISTEN_PORT} {own}, serving={server.is_serving()}, active={STATS['active']}, "
+        socks = _listener["server"].sockets
+        is_open = bool(socks) and all(s.fileno() != -1 for s in socks)
+        line = (f"own port {LISTEN_HOST}:{LISTEN_PORT} {own}, listener={'open' if is_open else 'closed'}, active={STATS['active']}, "
                 f"held={STATS['held']}, handled={STATS['handled']}, errors={STATS['errors']}, "
                 f"tasks={len(asyncio.all_tasks())}")
         if own != last or n % 10 == 0:
             log(("WATCH ALERT: " if own != "ok" else "watch: ") + line)
         last = own
+        if not is_open:
+            port_lost("the listening socket is closed")
 
 
 async def _handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
@@ -573,11 +592,38 @@ async def _handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter
 def on_loop_error(loop, ctx: dict) -> None:
     exc = ctx.get("exception")
     log(f"asyncio error: {ctx.get('message')}" + (f": {type(exc).__name__}: {exc}" if exc else ""))
+    sock = ctx.get("socket")
+    if ctx.get("message") == "Accept failed on a socket" and sock is not None:
+        # asyncio closes the socket right after this call, so look once it has
+        loop.call_soon(lambda: port_lost("the listening socket was closed") if sock.fileno() == -1 else None)
+
+
+async def open_port() -> None:
+    _listener["lost"] = asyncio.Event()
+    _listener["server"] = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
+
+
+async def serve() -> None:
+    """Keep the port open for as long as the gate runs. main() has opened it once already."""
+    while True:
+        await _listener["lost"].wait()
+        try:
+            _listener["server"].close()      # what is left of the old one; its accepted connections carry on
+        except (OSError, ValueError):        # its socket is closed already, and a selector loop objects to that
+            pass
+        while True:
+            try:
+                await open_port()
+                log(f"listening on {LISTEN_HOST}:{LISTEN_PORT} again")
+                break
+            except OSError as e:
+                log(f"could not open {LISTEN_HOST}:{LISTEN_PORT} again ({type(e).__name__}: {e}); trying once a second")
+                await asyncio.sleep(1)
 
 
 async def main() -> None:
     asyncio.get_event_loop().set_exception_handler(on_loop_error)
-    server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
+    await open_port()
     log(f"gate on {LISTEN_HOST}:{LISTEN_PORT} -> {BACKEND_HOST}:{BACKEND_PORT}, holding up to {HOLD:.0f}s while it restarts"
         + (f"; MCP handshake copy in {CACHE_FILE}" if CACHE_FILE else ""))
     if CACHE_FILE:
@@ -587,12 +633,11 @@ async def main() -> None:
         log(f"recovery on: probing /health every {RECOVER_EVERY:.0f}s, acting after {RECOVER_AFTER:.0f}s of failure "
             f"(compose project {COMPOSE_PROJECT} in {RECOVER_DIR})")
         asyncio.ensure_future(recoverer())
-    asyncio.ensure_future(watch(server))
+    asyncio.ensure_future(watch())
     try:
-        async with server:
-            await server.serve_forever()
+        await serve()
     finally:
-        log(f"serve_forever ended (serving={server.is_serving()}, active={STATS['active']}, held={STATS['held']})")
+        log(f"gate ended (active={STATS['active']}, held={STATS['held']})")
 
 
 def supervise() -> None:
@@ -601,7 +646,10 @@ def supervise() -> None:
     over: Claude Code does not reconnect after a refused call, so before this a crashed PC gate stayed down until the
     next logon and every session that called meanwhile lost its memory tools for good."""
     env = {k: v for k, v in os.environ.items() if k != "GATE_SUPERVISE"}
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # Normal priority, said outright: Task Scheduler runs its tasks below normal and children inherit that. With every
+    # core busy (2026-12-23) a gate below normal did not get to open its port in 45 s, at normal it took 2.6 s;
+    # a running one kept callers waiting until they hung up.
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0)
     while True:
         started = time.time()
         # the child's stderr goes to a file: pythonw drops it, and a traceback that kills the gate lands there
